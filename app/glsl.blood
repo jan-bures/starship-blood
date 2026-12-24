@@ -1,0 +1,236 @@
+namespace app
+
+/// Vertex shader of the scene: whole numbers to metres, material record, light.
+const VERT: str = r#"
+precision highp float; precision highp int;
+layout(location=0) in uvec4 aP; layout(location=1) in vec2 aN; layout(location=2) in uvec4 aT; layout(location=3) in vec2 aU; layout(location=4) in vec4 aL;
+#ifdef INST
+layout(location=5) in vec4 aI0; layout(location=6) in vec4 aI1; layout(location=7) in vec4 aI2;
+#endif
+layout(std140) uniform Mats { vec4 uMat[955]; };
+uniform mat4 uVP; uniform vec4 uM[3]; uniform vec4 uOrg, uStep, uEye;
+out highp vec3 vW; out highp vec3 vL; out vec3 vN; out vec3 vT; out vec4 vA; out highp vec2 vU;
+out vec4 m0, m1, m2, m3;
+void main() {
+  vec3 p = uOrg.xyz + vec3(aP.xyz) * uStep.xyz, n = vec3(aN, 1. - abs(aN.x) - abs(aN.y)); if (n.z < 0.) n.xy = (1. - abs(n.yx)) * vec2(n.x < 0. ? -1. : 1., n.y < 0. ? -1. : 1.);
+  int k = int(aT.w) * 5; m0 = uMat[k]; m1 = uMat[k + 1]; m2 = uMat[k + 2]; m3 = uMat[k + 3]; vec4 r = uMat[k + 4];
+  vec4 q = vec4(p, 1.); vL = p; vT = vec3(aT.xyz) * (2. / 255.); vU = r.xy + aU * r.zw; vA = vec4(aL.rgb * aL.rgb * uOrg.w, aL.a);
+#ifdef INST
+  // plants shrink away before they become finer than a pixel
+  q.xyz *= clamp((1. - distance(uEye.xyz, vec3(aI0.w, aI1.w, aI2.w)) / uStep.w) * 2.5, 0., 1.);
+  q = vec4(dot(aI0, q), dot(aI1, q), dot(aI2, q), 1.); n = vec3(dot(aI0.xyz, n), dot(aI1.xyz, n), dot(aI2.xyz, n)); vL = q.xyz; vU = vec2(fract(dot(vec3(aI0.w, aI1.w, aI2.w), vec3(12.9898, 78.233, 37.719)) * .013));
+#endif
+  vW = vec3(dot(uM[0], q), dot(uM[1], q), dot(uM[2], q)); vN = normalize(vec3(dot(uM[0].xyz, n), dot(uM[1].xyz, n), dot(uM[2].xyz, n)));
+  gl_Position = uVP * vec4(vW, 1.);
+#ifndef INST
+  // thin layers lie closer together than coarse triangles are true: each one counts as a little nearer than the one below it, and stays where it is on the screen
+  float b = float(aP.w) - 3.; if (b != 0.) { vec3 v = uEye.xyz - vW; float l = length(v); v /= l; vec4 o = uVP * vec4(vW + v * b * (uStep.w + 1.2 * uEye.w * l) * 1.4, 1.); if (o.w > .1) gl_Position.z = o.z / o.w * gl_Position.w; }
+#endif
+}
+"#
+/// Depth only, for the shadow maps.
+const VDEPTH: str = r#"
+precision highp float; precision highp int;
+layout(location=0) in uvec4 aP; uniform mat4 uVP; uniform vec4 uM[3]; uniform vec4 uOrg, uStep; out highp vec3 vL;
+void main() { vec4 q = vec4(uOrg.xyz + vec3(aP.xyz) * uStep.xyz, 1.); vL = q.xyz; gl_Position = uVP * vec4(dot(uM[0], q), dot(uM[1], q), dot(uM[2], q), 1.); gl_Position.z = max(gl_Position.z, -gl_Position.w); }
+"#
+const FDEPTH: str = r#"
+precision highp float; void main() { }
+"#
+const FDEPTHCUT: str = r#"
+precision highp float; in highp vec3 vL; void main() { if (max(step(fract(vL.x * 30.), .3), step(fract(vL.y * 10.), .16)) < .5) discard; }
+"#
+/// None of the values is `flat`, although the ones of the material are the same at all three corners: Metal and Direct3D take a flat value from another corner than OpenGL, and the browser would rewrite the list of triangles for every single call.
+/// Everything the surface shaders share: noise, shadow, reflection, film curve.
+const COMMON: str = r#"
+precision highp float; precision highp int; precision highp sampler3D; precision highp sampler2D; precision highp sampler2DShadow; precision highp samplerCube;
+uniform vec4 uEye, uSun, uMode, uSt, uPr; uniform mat4 uS0, uS1; uniform vec4 uM[3];
+uniform sampler2DShadow tS0, tS1; uniform samplerCube tEnv, tPr; uniform sampler3D tNz, tNg;
+in highp vec3 vW; in highp vec3 vL; in vec3 vN; in vec3 vT; in vec4 vA; in highp vec2 vU; in vec4 m0, m1, m2, m3; out vec4 oC;
+float gD, gW; // distance and size of a pixel there
+float rg(float v, float a, float b, float c, float d) { return mix(c, d, clamp((v - a) / (b - a), 0., 1.)); }
+float h13(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float h12(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+// r, g, b: three independent four-octave noises; a: two octaves; s is the largest scale of q against metres
+vec4 N4(vec3 q, float s) { return textureLod(tNz, q * .125, log2(max(gW * s * 16., 1e-3))); }
+vec3 perturb(vec3 n, float h) { vec3 sx = dFdx(vW), sy = dFdy(vW), r1 = cross(sy, n), r2 = cross(n, sx); float d = dot(sx, r1); vec3 g = sign(d) * (dFdx(h) * r1 + dFdy(h) * r2); return normalize(abs(d) * n - clamp(g, -abs(d) * .6, abs(d) * .6)); }
+float tent(sampler2DShadow t, vec3 q, float px) {
+  vec2 uv = q.xy / px, b = floor(uv + .5), f = uv + .5 - b; b = (b - .5) * px;
+#ifdef FINE
+  vec3 wx = vec3(4. - 3. * f.x, 7., 1. + 3. * f.x), wy = vec3(4. - 3. * f.y, 7., 1. + 3. * f.y), ox = vec3((3. - 2. * f.x) / wx.x - 2., (3. + f.x) / 7., f.x / wx.z + 2.) * px, oy = vec3((3. - 2. * f.y) / wy.x - 2., (3. + f.y) / 7., f.y / wy.z + 2.) * px; float s = 0.;
+  s += wx.x * wy.x * texture(t, vec3(b + vec2(ox.x, oy.x), q.z)); s += wx.y * wy.x * texture(t, vec3(b + vec2(ox.y, oy.x), q.z)); s += wx.z * wy.x * texture(t, vec3(b + vec2(ox.z, oy.x), q.z));
+  s += wx.x * wy.y * texture(t, vec3(b + vec2(ox.x, oy.y), q.z)); s += wx.y * wy.y * texture(t, vec3(b + vec2(ox.y, oy.y), q.z)); s += wx.z * wy.y * texture(t, vec3(b + vec2(ox.z, oy.y), q.z));
+  s += wx.x * wy.z * texture(t, vec3(b + vec2(ox.x, oy.z), q.z)); s += wx.y * wy.z * texture(t, vec3(b + vec2(ox.y, oy.z), q.z)); s += wx.z * wy.z * texture(t, vec3(b + vec2(ox.z, oy.z), q.z));
+  return s / 144.;
+#else
+  vec2 wx = vec2(3. - 2. * f.x, 1. + 2. * f.x), wy = vec2(3. - 2. * f.y, 1. + 2. * f.y), ox = vec2((2. - f.x) / wx.x - 1., f.x / wx.y + 1.) * px, oy = vec2((2. - f.y) / wy.x - 1., f.y / wy.y + 1.) * px;
+  return (wx.x * wy.x * texture(t, vec3(b + vec2(ox.x, oy.x), q.z)) + wx.y * wy.x * texture(t, vec3(b + vec2(ox.y, oy.x), q.z)) + wx.x * wy.y * texture(t, vec3(b + vec2(ox.x, oy.y), q.z)) + wx.y * wy.y * texture(t, vec3(b + vec2(ox.y, oy.y), q.z))) / 16.;
+#endif
+}
+// sunlight that arrives: the sharp map round the point of interest, otherwise the one of the whole scene; a surface at a coarser level may lie up to two pixels under the one that cast the shadow
+float sunlit(vec3 n, float nl) {
+  float k = sqrt(max(1. - nl * nl, 0.)) / max(nl, .12); vec3 q = (uS1 * vec4(vW + n * (uSt.w * (1. + .6 * k) + 2. * gW), 1.)).xyz; vec2 e = abs(q.xy - .5); float m = max(e.x, e.y), a = uSt.y > 0. ? clamp((.485 - m) * 40., 0., 1.) : 0., s = 0.;
+  if (a > 0.) s += a * tent(tS1, vec3(q.xy, q.z - .00002), uSt.y);
+  if (a < 1.) { q = (uS0 * vec4(vW + n * (uSt.z * (1. + .6 * k) + 2. * gW), 1.)).xyz; e = abs(q.xy - .5); s += (1. - a) * (max(e.x, e.y) > .495 ? 1. : tent(tS0, vec3(q.xy, q.z - .00003), uSt.x)); }
+  return s;
+}
+vec3 film(vec3 c) {
+  c *= .555; c = mat3(.6274, .0691, .0164, .3293, .9195, .0880, .0433, .0113, .8956) * c;
+  c = mat3(.856627153315983, .137318972929847, .11189821299995, .0951212405381588, .761241990602591, .0767994186031903, .0482516061458583, .101439036467562, .811302368396859) * c;
+  c = clamp((log2(max(c, 1e-10)) + 12.47393) / 16.5, 0., 1.); vec3 x2 = c * c, x4 = x2 * x2; c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + .4298 * x2 + .1191 * c - .00232;
+  vec3 x = clamp(c, 0., 1.); c = mix(.45 * pow(x / .45, vec3(1.42)), 1. - .55 * pow((1. - x) / .55, vec3(1.42)), step(.45, x)); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, 1.08);
+  c = mat3(1.1271005818144368, -.1413297634984383, -.14132976349843826, -.11060664309660323, 1.157823702216272, -.11060664309660294, -.016493938717834573, -.016493938717834257, 1.2519364065950405) * c;
+  c = pow(max(c, 0.), vec3(2.2)); c = mat3(1.6605, -.1246, -.0182, -.5876, 1.1329, -.1006, -.0728, -.0083, 1.1187) * c; c = clamp(c, 0., 1.);
+  return mix(1.055 * pow(c, vec3(.41666)) - .055, c * 12.92, vec3(lessThanEqual(c, vec3(.0031308))));
+}
+// surface point: base colour, roughness, metal, strength of the mirror part, normal, light it receives
+vec3 lit(vec3 c, float r, float m, float sp, vec3 n, vec4 am, float wrap) {
+  vec3 V = (uEye.xyz - vW) / gD, dx = dFdx(n), dy = dFdy(n); r = clamp(r, .06, 1.); float nv = abs(dot(n, V)) + 1e-4, nl = dot(n, uSun.xyz), a = r * r; a = sqrt(min(a * a + min(.5 * (dot(dx, dx) + dot(dy, dy)), .12), 1.)); r = sqrt(a);
+  vec3 f0 = mix(vec3(.08 * sp), c, m), df = c * (1. - m), o = df * am.rgb; float f90 = clamp(dot(f0, vec3(16.)), 0., 1.);
+  float w = max(nl, 0.); if (wrap > 0.) w = max(w, wrap * max(-nl, 0.));
+  if (w > 0.) { float s = sunlit(nl > 0. ? n : -n, max(nl, .05)); if (s > 0.) {
+    vec3 E = vec3(14.99, 12.487, 9.303) * w * s, H = normalize(V + uSun.xyz); float nh = max(dot(n, H), 0.), vh = max(dot(V, H), 0.), a2 = a * a, d = nh * nh * (a2 - 1.) + 1., D = a2 / (3.14159 * d * d), G = .5 / (w * sqrt(nv * nv * (1. - a2) + a2) + nv * sqrt(w * w * (1. - a2) + a2)); vec3 F = f0 + (f90 - f0) * exp2((-5.55473 * vh - 6.98316) * vh);
+    o += E * (df * .31831 + (nl > 0. ? min(D * G, 60.) * F : vec3(0.))); } }
+  // mirror part of the surroundings: the picture of the sky and the ground where the point is open, the light of the neighbours elsewhere
+  vec4 q = r * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float t = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * t + q.zw;
+  vec3 R = reflect(-V, n); float ref = .5 + .5 * n.z, op = clamp(am.a / max(ref, .16), 0., 1.), so = clamp(pow(nv + op, exp2(-16. * a - 1.)) - 1. + op, 0., 1.); so *= smoothstep(-.02, .10, dot(R, normalize(vN)));
+  vec3 L = mix(am.rgb, textureLod(tEnv, R, r * 6.).rgb, so);
+  // inside an engine bay the mirror shows the bay: a small picture of the surroundings taken there
+  if (uPr.w > 0.) { vec3 d = vW - uPr.xyz; float g = length(d) / uPr.w; if (g < 1.) { float b = dot(d, R); vec3 h = d + R * (sqrt(max(b * b - dot(d, d) + uPr.w * uPr.w, 0.)) - b); const vec3 Y = vec3(.2126, .7152, .0722); L = mix(L, textureLod(tPr, h, r * 6.).rgb * clamp(dot(am.rgb, Y) / max(dot(textureLod(tPr, n, 6.).rgb, Y), .002), 0., 1.4), 1. - smoothstep(.7, 1., g)); } } o += L * (f0 * ab.x + f90 * ab.y) * (1. + f0 * (1. / (ab.x + ab.y) - 1.));
+  return o;
+}
+void finish(vec3 c) {
+  c = mix(c, vec3(1.22, 1.40, 1.48), 1. - exp(-gD / 28000.)); if (uMode.y > .5) { oC = vec4(pow(min(c * .125, 1.), vec3(.41667)), 1.); return; } c = film(c * uSun.w); oC = vec4(c + (h12(gl_FragCoord.xy + uMode.z) - .5) / 255., 1.);
+}
+void start() { gD = distance(uEye.xyz, vW); gW = gD * uEye.w; }
+"#
+/// Plain and weathered surfaces; m1.y is the pattern of the wear.
+const FSTD: str = r#"
+void main() { start(); int k = int(m1.y + .5); vec3 p = vL, n = normalize(vN), c = m0.rgb * vT, o = c; float r = m0.a, m = m1.x, ns = m2.z;
+  if (m2.x + m2.y > 0.) { float q = rg(N4(p * ns + 3.7, ns).a, .3, .7, 0., 1.); o *= 1. - m2.x * q; r += mix(-m2.y, m2.y, q); }
+  c = o; vec4 am = vA;
+  if (k == 1) { float f = rg(N4(p * 1.1, 1.1).r, .5, .72, 0., 1.) * rg(N4(p * vec3(4.2, 4.2, 8.4), 8.4).g, .46, .7, 0., 1.), e = rg(N4(p * 38., 38.).a, .6, .78, 0., .22); c = mix(c, vec3(.46, .47, .50), f * .015 + e * .025); r += f * .04; float w = smoothstep(.007, .032, gW); c = mix(c, vec3(.016, .0185, .024), w); r = mix(r, .32, w); if (m2.z > 2.5) { vec3 fc = cross(dFdx(vW), dFdy(vW)); n = normalize(mix(fc / max(length(fc), 1e-12), n, w)); am *= mix(.6, 1., w); } }
+  else if (k == 2) { float w = smoothstep(.005, .02, gW); c = mix(c * (.4 + .2 * N4(p * 3., 3.).a), vec3(.016, .0185, .024), w); r = mix(r, .32, w); am *= mix(.4, 1., w); }
+  else if (k == 3) { float a = N4(p * vec3(21.6, 21.6, 1.2), 21.6).r, b = N4(p * 1.4, 1.4).g, f = rg(a, .47, .7, 0., 1.) * rg(b, .35, .6, .2, 1.); c = mix(c, vec3(.27, .23, .185), f * .6); r += rg(a, .35, .7, -.05, .14); }
+  else if (k == 4) { float a = N4(p * vec3(1.54, 1.54, .126), 1.54).r, b = N4(p * .7, .7).g, f = rg(a, .48, .74, 0., 1.) * rg(b, .35, .65, .15, 1.), g = rg(N4(p * 3.1, 3.1).b, .56, .72, 0., 1.); vec3 d = c * vec3(.42, .33, .25) + vec3(.02, .012, .008); c = mix(mix(c, d, f * m1.w), c * vec3(.6, .55, .5), g * m1.w * .4); r += rg(b, .3, .7, -.08, .1); }
+  else if (k == 5) { float s = m1.w, a = N4(p * .33, .33).r, b = N4(p * vec3(2.21, 2.21, .143), 2.21).g, e = N4(p * vec3(.72, .72, .24), .72).b, d = N4(p * 2.3, 2.3).r; c = mix(c, o * vec3(.66, .665, .68), rg(a, .4, .66, 0., 1.) * s * .55); c = mix(c, o * vec3(.50, .42, .33), rg(b, .5, .7, 0., 1.) * rg(e, .4, .6, .1, 1.) * s * .8); c = mix(c, o * 1.21 + .02, rg(d, .60, .78, 0., s * .34)); c = mix(c, o * vec3(.55, .50, .44), rg(d, .42, .26, 0., s * .24)); r += rg(a, .3, .7, -.05, .08); }
+  else if (k == 6) { float a = N4(p * .55, .55).r, d = N4(p * 3.1, 3.1).g, e = N4(p * 14., 14.).a; c = o * (.78 + .30 * a + .10 * (d - .5) + .12 * (e - .5)); c = mix(c, o * vec3(.58, .54, .48), rg(N4(p * vec3(.9, .9, .12), .9).b,   .48, .76, 0., .42)); r += rg(d, .3, .7, -.05, .08); }
+  else if (k == 7) { float f = rg(N4(p * 1.3, 1.3).r, .46, .72, 0., .34) * rg(n.z, -.1, .8, .25, 1.); c = mix(c, vec3(.21, .175, .13), f); r += f * .6; }
+  else if (k == 8) { float q = N4(p * 5., 5.).r; c = mix(c, vec3(.11, .075, .055), rg(q, .54, .8, 0., .7)); r += rg(q, .4, .7, -.05, .14); }
+  else if (k == 18) { float w = clamp(gW * 160. - .3, 0., 1.); c = mix(c, vec3(.016, .0185, .024), w); r = mix(r, .3, w); }
+  float hf = m3.w > 0. ? clamp(1.5 - gW * m3.w * 3., 0., 1.) : 0., h = hf > 0. ? N4(p * m3.w, m3.w).a * m2.w * hf : 0.; n = perturb(n, h);
+  vec3 e = k == 9 ? m3.rgb : vec3(0.); finish(lit(c, r, m, m1.z, n, am, 0.) + e); }
+"#
+/// Painted and welded steel of the hulls, from the painted maps.
+const FHULL: str = r#"
+uniform sampler2D tCol, tOrm;
+void main() { start(); vec3 p = vL, n = normalize(vN); vec2 u = vec2(vU.x, 1. - vU.y);
+  // far away the hull is perfectly round, whatever the triangles say; only the nose (m1.y) leans
+  vec2 q = p.xy / max(length(p.xy), 1e-3); vec3 cy = vec3(dot(uM[0].xy, q), dot(uM[1].xy, q), dot(uM[2].xy, q)), up = vec3(uM[0].z, uM[1].z, uM[2].z); float ht = m1.y > .5 ? dot(n, up) : 0.; cy = cy * sqrt(max(1. - ht * ht, 0.)) + up * ht; n = normalize(mix(n, cy, smoothstep(.975, .99, dot(n, cy)) * clamp(gW * 60. - .3, 0., 1.)));
+  vec4 a = texture(tCol, u), b = texture(tOrm, u); vec3 c = a.rgb;
+  float l = log2(max(gW * 8., 1e-3)); vec3 g = (textureLod(tNg, p * .55 / 8., l + log2(.55)).rgb - .5) * 4. * .0075 + (textureLod(tNg, p * 2.1 / 8., l + 1.07).rgb - .5) * 4. * .0060; g = vec3(dot(uM[0].xyz, g), dot(uM[1].xyz, g), dot(uM[2].xyz, g)); n = normalize(n - (g - dot(g, n) * n));
+  n = perturb(n, b.r * .0045); finish(lit(c * vT, b.g, b.b, .5, n, vA, 0.)); }
+"#
+/// The heat shield: hexagon tiles, gaps with felt, rounded edges, pins, drawn on a smooth skin. The table gives rows and columns for every height; on the flat faces of the flaps the grid is even.
+const FSHIELD: str = r#"
+uniform highp sampler2D tRow;
+void main() { start(); vec3 n = normalize(vN), p = vL;
+  // the ship is round: across the axis the direction is known better than the triangles tell
+  bool flat_ = m1.y > .5; if (!flat_) { vec2 q = p.xy / max(length(p.xy), 1e-3); vec3 cy = vec3(dot(uM[0].xy, q), dot(uM[1].xy, q), dot(uM[2].xy, q)), up = vec3(uM[0].z, uM[1].z, uM[2].z); float h = dot(n, up); cy = cy * sqrt(max(1. - h * h, 0.)) + up * h; n = normalize(mix(n, cy, smoothstep(.95, .98, dot(n, cy)))); }
+  float z = vU.y; ivec2 i = ivec2(clamp(int(z * 64.), 0, 3455), 0); vec4 s = texelFetch(tRow, i + ivec2(0, 1), 0);
+  // an entry of the table is taller than the gap between two bands: next to a border the band on this side counts
+  int side = z < s.x ? -1 : z > s.y ? 1 : 0; if (side != 0) { i.x += side; s = texelFetch(tRow, i + ivec2(0, 1), 0); } vec4 t = texelFetch(tRow, i, 0);
+  if (flat_) { t = vec4(0., 4.901165, .2356, 0.); s = vec4(-99., 99., 0., 0.); }
+  float v = t.x + t.y * z, u = vU.x / t.z, best = 9., r0 = floor(v); vec2 id = vec2(0.), at = vec2(0.);
+  for (int k = 0; k < 2; k++) { float r = r0 + float(k), o = mod(r, 2.) * .5, cu = floor(u - o + .5) + o; vec2 q = vec2((u - cu) * 1.7320508, (v - r) * 1.5); float d = max(abs(q.x), abs(q.x) * .5 + abs(q.y) * .8660254); if (d < best) { best = d; id = vec2(cu, r); at = q; } }
+  float R = 1. / (1.5 * t.y), bd = min(z - s.x, s.y - z), e = min((.8660254 - best) * R, bd), h1 = h12(id + 17.3), h2 = h12(id * 1.7 + 71.9), h3 = h12(id.yx + 5.1), gap = .0048, w = gW * 1.2;
+  // tone of each tile, wear, and the light felt between them
+  float k = .78 + .44 * h1; vec3 tint = h2 < .02 ? vec3(k * .6) : h2 < .07 ? k * vec3(1.4, 1.36, 1.3) : k * vec3(1., 1., 1.04); vec3 c = m0.rgb * tint; float r = m0.a, q = rg(N4(p * 1.6, 1.6).a, .3, .7, 0., 1.); c *= 1. - .08 * q; r += mix(-.02, .02, q);
+  float f = rg(N4(p * 1.1, 1.1).r, .5, .72, 0., 1.) * rg(N4(p * vec3(4.2, 4.2, 8.4), 8.4).g, .46, .7, 0., 1.), fi = rg(N4(p * 38., 38.).a, .6, .78, 0., .22); c = mix(c, vec3(.46, .47, .50), f * .010 + fi * .02); r += f * .03;
+  float cover = clamp((e - gap) / w + .5, 0., 1.); cover = mix(cover, 1. - 2. * gap / (.8660254 * R), smoothstep(.5, 3., w / (R * .3)));
+  // every tile sits a little differently: height and tilt, and its edge is rounded
+  vec3 ax = vec3(-n.y, n.x, 0.) + vec3(1e-5, 0., 0.); if (flat_) ax = dFdx(vW) * dFdy(vU.y) - dFdy(vW) * dFdx(vU.y); ax = normalize(ax + vec3(1e-9, 0., 0.)); vec3 ay = cross(n, ax); float near = clamp(1.6 - gW * 90., 0., 1.); n = normalize(n + (ax * (h1 - .5) + ay * (h3 - .5)) * .016 * clamp(1.4 - gW * 18., 0., 1.));
+  vec2 g = abs(at.x) > abs(at.x) * .5 + abs(at.y) * .8660254 ? vec2(sign(at.x), 0.) : vec2(sign(at.x) * .5, sign(at.y) * .8660254); if (bd == e) g = vec2(0., z - s.x < s.y - z ? -1. : 1.); float b = smoothstep(gap + .0035, gap, e) * near; n = normalize(n + (ax * g.x + ay * g.y) * b * .75);
+  vec2 pin = abs(at) * R; float rr = min(min(length(vec2(pin.x, at.y * R - R * .965 + .012)), length(vec2(pin.x - R * .42, at.y * R - R * .24))), length(vec2(pin.x, at.y * R + R * .48))), pw = max(gW, .0006), ps = clamp((.0052 - rr) / pw + .5, 0., 1.) * clamp(1.3 - gW * 160., 0., 1.) * step(R, .15) * step(.10, R); c = mix(c, vec3(.48, .47, .45), ps * .8); r = mix(r, .7, ps);
+  float fk = mix(.22, .19 * (.55 + .75 * N4(vec3(vU.x / 21., z / 2.1, 4.), 1.).a) , 1.); vec3 felt = vec3(1., .97, .92) * fk; float inner = clamp(e / gap, 0., 1.); vec4 am = vA; vec3 gc = mix(felt * .60, felt * .50, smoothstep(.007, .032, gW));
+  c = mix(gc * (.35 + .65 * inner), c, cover); r = mix(.95, r, cover); c *= vT; float sp = m1.z * cover; finish(lit(c, r, 0., sp, n, am, 0.)); }
+"#
+/// The ground: colours of the aerial photograph with grain, concrete near the pad.
+const FGROUND: str = r#"
+uniform sampler2D tNear, tFar;
+void main() { start(); vec3 p = vL - vec3(0., 0., 1.95), n = normalize(vN), s = vT * .5 * 2.; float n2 = N4(p * .4, .4).r, n3 = N4(p * .011, .011).g, n4 = N4(p * 1.9, 1.9).b, n5 = N4(p * .12, .12).r, nb = N4(p * .05 + 11., .05).b, near = clamp(1.5 - gW * 9., 0., 1.), g = mix(.5, N4(p * 9., 9.).a, near);
+  vec2 jj = abs(fract(vU / 6.) - .5); float jf = clamp(1.3 - fwidth(vU.x) * 3., 0., 1.), j = max(step(jj.x, .004), step(jj.y, .004)) * jf, zone = rg(length(p.xy) + (nb - .5) * 90., 44., 58., 0., 1.), nz = N4(p * .13, .13).g;
+  vec3 conc = mix(vec3(.344, .315, .262), vec3(.279, .249, .200), rg(n2, .36, .64, 0., 1.)) * (.93 + .14 * g), cal = mix(vec3(.345, .271, .195), vec3(.251, .181, .109), rg(nz, .38, .62, 0., 1.)) * (.88 + .24 * g);
+  vec2 q1 = mat2(.9135, .4067, -.4067, .9135) * p.xy, q2 = mat2(.5299, -.8480, .8480, .5299) * p.xy; float tr = max(rg(N4(vec3(q1 * vec2(.027, .93), 0.), .93).r, .55, .68, 0., 1.), rg(N4(vec3(q2 * vec2(.023, .81), 5.), .81).g, .55, .68, 0., 1.)) * rg(nb, .40, .55, 1., .25);
+  vec3 cc = mix(conc, cal, zone); cc = mix(cc, vec3(.11, .09, .07), j * .75 * (1. - zone)); cc = mix(cc, vec3(.43, .395, .34), rg(nb, .57, .66, 0., .62)); cc = mix(cc, vec3(.165, .118, .075), rg(nz, .57, .74, 0., .58)); cc = mix(cc, vec3(.155, .120, .085), tr * .42);
+  vec2 nq = vec2(p.y, p.x) * vec2(1., 1.), uN = vec2(nq.x / 3072. + .5, nq.y / 3072. + .5), uF = vec2(nq.x / 16384. + .5, nq.y / 16384. + .5), k4 = min(uN, 1. - uN); vec3 sat = mix(texture(tFar, uF).rgb, texture(tNear, uN).rgb, smoothstep(0., .1, min(k4.x, k4.y))); sat = pow(sat, vec3(1.15)) * .74;
+  float lum = dot(sat, vec3(.3, .6, .1)), vg = rg(lum, .20, .10, 0., 1.) * clamp(1.3 - gW * 16., 0., 1.), tf = rg(n4 * .5 + n5 * .3 + g * .2, .42, .58, 0., 1.); vec3 c = sat * (.80 + .40 * g) * mix(1., mix(1.32, .56, tf), vg) * (.80 + .40 * n2) * (.90 + .20 * n4);
+  c = mix(c, cc, s.r); c = mix(c, c * vec3(.74, .71, .66), rg(n3, .35, .65, 0., .25) * s.r); n = perturb(n, (n4 * .06 + g * .010) * near); finish(lit(c, m0.a, 0., .5, n, vA, 0.)); }
+"#
+/// Gratings and leaves, which let the light through.
+const FCUT: str = r#"
+void main() { start(); vec3 n = normalize(vN) * (gl_FrontFacing ? 1. : -1.), c = m0.rgb * vT; float r = m0.a, w = 0., a = 1.;
+#ifdef INST
+  c = mix(m0.rgb, m3.rgb, vU.x) * vT; w = .55;
+#else
+  // share of the pixel that the bars cover, exact at every distance; the bars are as deep as the gaps are wide, so that a grating closes when seen from the side
+  vec2 q = vL.xy * vec2(30., 10.), f = max(fwidth(q), 1e-4), l = vec2(.3, .16), x = q - f * .5, y = q + f * .5, s = clamp((floor(y) * l + min(fract(y), l) - floor(x) * l - min(fract(x), l)) / f, 0., 1.);
+  a = 1. - (1. - s.x) * (1. - s.y) * smoothstep(.04, .8, abs(dot(n, (uEye.xyz - vW) / gD)));
+#endif
+  finish(lit(c, r, m1.x, m1.z, n, vA, w)); oC.a = a; }
+"#
+/// Surfaces with patterns along their own coordinates.
+const FPAT: str = r#"
+vec3 facet(vec3 x) { vec3 i = floor(x), f = fract(x), id = i, br = vec3(0.); float bd = 9.; for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++) { vec3 o = vec3(a, b, c), q = i + o, r = o + vec3(h13(q), h13(q + 31.7), h13(q + 71.3)) - f; float d = dot(r, r); if (d < bd) { bd = d; id = q; br = r; } } return (vec3(h13(id + 5.1), h13(id + 47.9), h13(id + 91.7)) - .5) * .7 + br; }
+void main() { start(); int k = int(m1.y + .5); vec3 p = vL, n = normalize(vN), c = m0.rgb * vT, o = c; float r = m0.a, m = m1.x, h = 0., fx = fwidth(vU.x), fy = fwidth(vU.y);
+  if (k == 10) { float g = vU.x * 20. + .5, tn = fract(sin(floor(g) * 12.98 + step(vU.y, .40) * 7.7) * 43758.5), jt = rg(abs(fract(g) - .5), .455, .5, 0., .55), b = N4(p * vec3(2.7, 2.7, 1.08), 2.7).r, ht = .4 * clamp(rg(N4(p * .95, .95).g, .48, .68, 0., .62) * rg(b, .34, .62, .3, 1.) + jt * rg(b, .3, .6, .2, 1.), 0., 1.); c = mix(c * (.84 + .28 * tn), vec3(.42, .355, .285), ht); r += .05 - .10 * tn + ht * .10; }
+  else if (k == 11) h = sin(vU.y * 10.05) * .004;
+  else if (k == 12) { float e = min((.5 - abs(vU.x - .5)) * 3.6, (.5 - abs(vU.y - .5)) * 1.2), a = N4(p * 3.4, 3.4).r, b = N4(p * .55, .55).g, s = N4(p * vec3(3.9, 3.9, .33), 3.9).b, wob = e + (a - .5) * .55, ru = rg(wob, -.02, .27, 1., 0.) * rg(b, .3, .6, .45, 1.), dr = rg(s, .54, .74, 0., .55) * rg(vU.y, .1, 1., .25, 1.); c = mix(c, o * vec3(.66, .645, .63), rg(b, .40, .66, 0., .6)); c = mix(c, o * vec3(.74, .55, .36), dr); c = mix(c, o * 1.28, rg(N4(p * vec3(.99, .99, .55) + 7., .99).r, .52, .68, 0., .55)); c = mix(c, vec3(.33, .20, .105), ru * .85); h = N4(p * 14., 14.).a * .002 * clamp(1.5 - gW * 42., 0., 1.); }
+  else if (k == 13) { float ch = abs(fract(vU.x * m2.w) - .5), fw = fx * m2.w, gr = rg(ch, .30, .46, 0., 1.) * clamp(1.6 - fw * 2., 0., 1.), t = vU.y / m3.w, w = t + (N4(p * 1.7, 1.7).r - .5) * .22, st = rg(N4(vec3(vU.x * 46., vU.y * .8, 1.), 6.).g, .42, .72, 0., 1.); c = mix(c, o * vec3(.62, .55, .60), rg(w, .12, .42, 0., 1.)); c = mix(c, vec3(.10, .076, .088), rg(w, .44, .6, 0., .75)); c = mix(c, vec3(.055, .05, .056), rg(w, .62, .8, 0., .85)); c = mix(c, o * .34, st * .2); c = mix(c, vec3(.42, .39, .36), rg(vU.y, .045, .02, 0., .7)); c = mix(c, vec3(.02, .017, .015), gr * .24); r += st * .1; }
+  else if (k == 14) { float q = N4(vec3(vU.x * 420., vU.y * 1.2, 1.), 60.).a, fw = clamp(1.4 - fx * 420. * 1.2, 0., 1.); r += rg(q, .3, .7, -.08, .08) * fw; h = q * .0009 * fw; }
+  else if (k == 15) { float d = step(abs(fract(vU.x * 132.) - .5), .07) * step(abs(fract(vU.y * 34.) - .5), .112) * clamp(2. - fx * 132. * 4., 0., 1.); c = mix(c, vec3(.09, .06, .04), d); }
+  else if (k == 17) c = mix(c, vec3(.34, .32, .28), step(.86, h13(floor(p * 14.))) * step(length(fract(p * 14.) - .5), .2) * .8 * clamp(1.6 - gW * 40., 0., 1.));
+  if (m2.x + m2.y > 0.) { float q = rg(N4(p * m2.z + 3.7, m2.z).a, .3, .7, 0., 1.); c *= 1. - m2.x * q; r += mix(-m2.y, m2.y, q); }
+  n = perturb(n, h); if (k == 16) { float s = m1.w, fd = clamp(1.6 - gW * s * 2.5, 0., 1.); if (fd > 0.) { vec3 q = p + (N4(p * s * .55, s).rgb - .5) * 1.1 / s, g = facet(q * s) * m2.w * fd; n = normalize(n + vec3(dot(uM[0].xyz, g), dot(uM[1].xyz, g), dot(uM[2].xyz, g))); } }
+  finish(lit(c, r, m, m1.z, n, vA, 0.)); }
+"#
+const VFULL: str = r#"
+precision highp float; out vec2 vS; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); vS = p * .5 + .5; gl_Position = vec4(p, 1., 1.); }
+"#
+/// The sky behind everything, a photograph of the dome.
+const FSKY: str = r#"
+precision highp float; precision highp sampler2D; in vec2 vS; out vec4 oC; uniform sampler2D tSky; uniform highp samplerCube tEnv; uniform mat4 uInv; uniform vec4 uEye, uMode;
+float h12(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+void main() { vec4 a = uInv * vec4(vS * 2. - 1., 1., 1.); vec3 n = normalize(a.xyz / a.w - uEye.xyz); if (uMode.y > .5) { oC = vec4(pow(min(textureLod(tEnv, n, 0.).rgb * .125, 1.), vec3(.41667)), 1.); return; } float u = .5 - atan(n.y, n.x) / 6.2831853, v = (.5 - asin(clamp(n.z, -1., 1.)) / 3.14159265) * 1.838420; oC = vec4(1. - pow(1. - textureLod(tSky, vec2(u, min(v, .999)), 0.).rgb, vec3(uMode.x)) + (h12(gl_FragCoord.xy + uMode.z) - .5) / 255., 1.); }
+"#
+/// Copies a picture, or adds it to the average.
+const FCOPY: str = r#"
+precision highp float; precision highp sampler2D; in vec2 vS; out vec4 oC; uniform sampler2D tSky; uniform vec4 uMode;
+float h12(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+void main() { oC = vec4(texture(tSky, vS).rgb + uMode.x * (h12(gl_FragCoord.xy) - .5) / 255., 1.); }
+"#
+/// One slice of the noise that all surfaces read: r, g, b four octaves each, a two octaves; it repeats after eight units.
+const FNOISE: str = r#"
+precision highp float; in vec2 vS; out vec4 oC; uniform vec4 uMode;
+float h(vec3 p, float n) { p = mod(p, n) + n * 7.; p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+vec4 vnd(vec3 x, float n) { vec3 i = floor(x), w = fract(x), u = w * w * w * (w * (w * 6. - 15.) + 10.), du = 30. * w * w * (w * (w - 2.) + 1.); float a = h(i, n), b = h(i + vec3(1, 0, 0), n), c = h(i + vec3(0, 1, 0), n), d = h(i + vec3(1, 1, 0), n), e = h(i + vec3(0, 0, 1), n), f = h(i + vec3(1, 0, 1), n), g = h(i + vec3(0, 1, 1), n), q = h(i + vec3(1), n);
+  float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = -a + b + c - d + e - f - g + q; return vec4(a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z, du * vec3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y)); }
+float fbm(vec3 p, float s) { float r = 0., a = .5, n = 8.; for (int i = 0; i < 4; i++) { r += a * vnd(p + s * float(i + 1), n).x; p *= 2.; n *= 2.; a *= .55; } return r / .915; }
+void main() { vec3 p = vec3(vS, uMode.x) * 8.; if (uMode.y > .5) { vec4 v = vnd(p, 8.); oC = vec4(v.yzw * .25 + .5, v.x); } else oC = vec4(fbm(p, 1.37), fbm(p + 3.1, 2.71), fbm(p + 5.7, 4.19), vnd(p + 1.9, 8.).x * .62 + vnd(p * 2. + 4.3, 16.).x * .38); }
+"#
+/// The surroundings as a cube, blurred for one roughness: the sky dome with the ground, without the sun.
+const FCUBE: str = r#"
+precision highp float; precision highp sampler2D; in vec2 vS; out vec4 oC; uniform vec4 uMode;
+#ifdef FROMCUBE
+uniform highp samplerCube tPr; const float SIZE = 12.566 / 98304.;
+vec3 at(vec3 d, float l) { return 8. * pow(textureLod(tPr, d, l).rgb, vec3(2.4)); }
+#else
+uniform sampler2D tSky; const float SIZE = 12.566 / 32768.;
+vec3 at(vec3 d, float l) { vec3 c = textureLod(tSky, vec2(.5 - atan(d.y, d.x) / 6.2831853, .5 - asin(clamp(d.z, -1., 1.)) / 3.14159265), l).rgb; return 8. * pow(c, vec3(2.4)); }
+#endif
+float ri(uint b) { b = (b << 16u) | (b >> 16u); b = ((b & 0x55555555u) << 1u) | ((b & 0xAAAAAAAAu) >> 1u); b = ((b & 0x33333333u) << 2u) | ((b & 0xCCCCCCCCu) >> 2u); b = ((b & 0x0F0F0F0Fu) << 4u) | ((b & 0xF0F0F0F0u) >> 4u); b = ((b & 0x00FF00FFu) << 8u) | ((b & 0xFF00FF00u) >> 8u); return float(b) * 2.3283064365386963e-10; }
+void main() { vec2 q = vS * 2. - 1.; int f = int(uMode.x); vec3 n = normalize(f == 0 ? vec3(1., -q.y, -q.x) : f == 1 ? vec3(-1., -q.y, q.x) : f == 2 ? vec3(q.x, 1., q.y) : f == 3 ? vec3(q.x, -1., -q.y) : f == 4 ? vec3(q.x, -q.y, 1.) : vec3(-q.x, -q.y, -1.));
+  float r = uMode.y, a = r * r; if (r < .01) { oC = vec4(at(n, 0.), 1.); return; } vec3 x = normalize(abs(n.z) < .9 ? cross(n, vec3(0., 0., 1.)) : cross(n, vec3(1., 0., 0.))), y = cross(n, x), s = vec3(0.); float w = 0.;
+  for (uint i = 0u; i < 96u; i++) { float u = (float(i) + .5) / 96., v = ri(i) * 6.2831853, c = sqrt((1. - u) / (1. + (a * a - 1.) * u)), t = sqrt(1. - c * c); vec3 h = x * (t * cos(v)) + y * (t * sin(v)) + n * c, l = 2. * dot(n, h) * h - n; float nl = dot(n, l); if (nl > 0.) { float d = c * c * (a * a - 1.) + 1., D = a * a / (3.14159 * d * d), sa = 4. / (96. * D + 1e-4); s += at(l, max(.5 * log2(sa / SIZE) + 1., 0.)) * nl; w += nl; } }
+  oC = vec4(s / w, 1.); }
+"#

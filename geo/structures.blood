@@ -1,0 +1,340 @@
+namespace geo
+
+// Structures of the launch site: perimeter wall, tank farm, pipe racks, buildings, masts and the distant facilities.
+
+priv struct SiteTankSpec { x: f64, y: f64, h: f64, r: f64 }
+priv struct SiteRack { cx: f64, cy: f64, l: f64, w: f64, lev: u64 }
+priv struct SiteDistantTank { px: f64, d: f64, r: f64, h: f64, mat: str }
+priv struct SiteCooler { px: f64, d: f64, w: f64, h: f64 }
+priv struct SiteScreenRun { p0: f64, p1: f64, d0: f64, d1: f64, h: f64 }
+
+/// Horizontal cryogenic tank on a concrete saddle, with a walkway and ladder.
+priv fn site_tank(mut g: Geo, x: f64, y: f64, a: f64, l: f64, rad: f64, z: f64) {
+    g.with(mt(x, y, z).mul(rz(a))) { h =>
+        h.m("tank_white")
+        h.with(ry(90.0)) { w =>
+            let p: Vec<V2> = [v2(0.0, -l / 2.0 - rad * 0.5)]
+            for i in 1..=7u64 {
+                let t = PI / 2.0 * i.to_f64() / 7.0
+                p.push(v2(rad * t.sin(), -l / 2.0 - rad * 0.5 * t.cos()))
+            }
+            for i in 0..=7u64 {
+                let t = PI / 2.0 * i.to_f64() / 7.0
+                p.push(v2(rad * t.cos(), l / 2.0 + rad * 0.5 * t.sin()))
+            }
+            let last = p.len() - 1
+            let q = p[last]
+            p[last] = v2(0.0, q.y)
+            w.revolve(p, 48)
+            for k in 1..8u64 {
+                w.torus(rad + 0.005, 0.02, -l / 2.0 + k.to_f64() * l / 8.0, 48, 5)
+            }
+        }
+        h.m("concrete_floor")
+        for s in [-0.36f64, 0.0, 0.36] {
+            h.box(s * l, 0.0, -z / 2.0 - rad * 0.4, 0.9, rad * 1.7, z - rad * 0.2 + 0.4)
+        }
+        h.m("gse_steel")
+        h.cyl(v3(-l * 0.4, 0.0, rad), v3(-l * 0.4, 0.0, rad + 0.9), 0.12, 0.12, 12)
+        h.box(0.0, 0.0, rad + 0.06, l * 0.8, 0.7, 0.05)
+        h.railing([v3(-l * 0.4, 0.4, rad + 0.06), v3(l * 0.4, 0.4, rad + 0.06)], 1.05, Rail { sp: 2.4, toe: false })
+    }
+}
+
+/// Black pipe rack with several levels of greenfield pipes.
+priv fn site_pipe_rack(mut g: Geo, cx: f64, cy: f64, l: f64, w: f64, lev: u64, mut r: Rng) {
+    g.with(mt(cx, cy, 0.0).mul(rz(155.0))) { h =>
+        h.m("truss_black")
+        let k = jround(l / 5.5)
+        for i in 0..=k.to_u64() {
+            let x = -l / 2.0 + i.to_f64() * l / k
+            for y in [-w / 2.0f64, 0.0, w / 2.0] {
+                h.box(x, y, lev.to_f64() * 1.35, 0.22, 0.22, lev.to_f64() * 2.7)
+            }
+            for ll in 1..=lev {
+                h.box(x, 0.0, ll.to_f64() * 2.6, 0.2, w, 0.22)
+            }
+        }
+        for ll in 1..=lev {
+            let lf = ll.to_f64()
+            for y in [-w / 2.0f64, 0.0, w / 2.0] {
+                h.box(0.0, y, lf * 2.6, l, 0.2, 0.22)
+            }
+            for i in 0..9u64 {
+                let y = -w / 2.0 + 0.6 + i.to_f64() * (w - 1.2) / 8.0
+                let rr = 0.08 + 0.14 * r.next()
+                let idx = (r.next() * 4.0).floor().to_u64()
+                let mats: [str; 4] = ["pipe_white", "gse_steel", "pipe_stained", "eng_dark"]
+                h.m(mats[idx])
+                h.cyl(v3(-l / 2.0, y, lf * 2.6 + 0.11 + rr), v3(l / 2.0, y, lf * 2.6 + 0.11 + rr), rr, rr, 12)
+            }
+            h.m("truss_black")
+        }
+        let ii = 0u64
+        while ii < k.to_u64() {
+            let x0 = -l / 2.0 + ii.to_f64() * l / k
+            let x1 = -l / 2.0 + (ii.to_f64() + 1.0) * l / k
+            for y in [-w / 2.0f64, w / 2.0] {
+                h.beam(v3(x0, y, 0.2), v3(x1, y, 2.5), 0.1, 0.1)
+            }
+            ii += 2
+        }
+    }
+}
+
+/// Low industrial building with cladding ribs, roof and doors.
+priv fn site_bld(mut g: Geo, x: f64, y: f64, a: f64, w: f64, d: f64, hh: f64, mat: str, roof: str) {
+    g.with(mt(x, y, 0.0).mul(rz(a))) { k =>
+        k.m(mat)
+        let n = jround(w / 0.6)
+        for s in [-1.0f64, 1.0] {
+            for i in 0..n.to_u64() {
+                k.box(-w / 2.0 + (i.to_f64() + 0.5) * w / n, s * (d / 2.0 + 0.03), hh / 2.0, w / n * 0.55, 0.06, hh)
+            }
+        }
+        k.box(0.0, 0.0, hh / 2.0, w, d, hh)
+        k.m(roof)
+        k.box(0.0, 0.0, hh + 0.1, w + 0.5, d + 0.5, 0.22)
+        k.m("door_grey")
+        for i in 0..3u64 {
+            k.box(-w / 3.0 + i.to_f64() * w / 3.0, -d / 2.0 - 0.07, 1.7, 2.8, 0.05, 3.4)
+        }
+    }
+}
+
+/// Shipping container with corrugated walls and steel corner castings.
+priv fn site_container(mut g: Geo, x: f64, y: f64, a: f64, mat: str) {
+    g.with(mt(x, y, 0.0).mul(rz(a))) { k =>
+        k.m(mat)
+        k.box(0.0, 0.0, 1.4, 12.0, 2.3, 2.5)
+        for i in 0..40u64 {
+            for s in [-1.0f64, 1.0] {
+                k.box(-5.85 + i.to_f64() * 0.3, s * 1.18, 1.4, 0.15, 0.06, 2.3)
+            }
+        }
+        for s in [-1.0f64, 1.0] {
+            for c in [-1.0f64, 1.0] {
+                for z in [0.12f64, 2.68] {
+                    k.m("gse_steel")
+                    k.box(s * 6.0, c * 1.16, z, 0.2, 0.2, 0.2)
+                }
+            }
+        }
+    }
+}
+
+/// Point on the distant facilities line of sight from the south-east of the pad.
+priv fn site_from(px: f64, d: f64) -> V3 {
+    let a = 2.1831 - ((px - 3764.5) / 8282.0).atan()
+    v3(134.917 + d * a.cos(), -214.27 + d * a.sin(), a / D2R)
+}
+
+/// Launch site structures: perimeter wall, tank farm, pipe racks, buildings, masts and distant facilities.
+pub fn site_structures() -> Geo {
+    let g = Geo.new("Site_Structures")
+    let r = Rng.new(90)
+
+    // perimeter wall of precast concrete segments
+    for i in 0..SITE_APRON.len() {
+        let a = SITE_APRON[i]
+        let b = SITE_APRON[(i + 1) % SITE_APRON.len()]
+        let l = hyp(b.x - a.x, b.y - a.y)
+        let k = jround(l / 6.0)
+        let low = i == 6 || i == 0 || i == 1
+        for j in 0..k.to_u64() {
+            let px = a.x + (b.x - a.x) * (j.to_f64() + 0.5) / k
+            let py = a.y + (b.y - a.y) * (j.to_f64() + 0.5) / k
+            let an = (b.y - a.y).atan2(b.x - a.x) / D2R
+            if i == 4 && j > 5 && j < 9 { continue }
+            let h = if low { 0.28 } else { 2.6 }
+            g.mk("concrete_grey", 0.92 + 0.16 * r.next())
+            g.with(mt(px, py, 0.0).mul(rz(an))) { w =>
+                w.cbox(0.0, 0.0, h / 2.0 - 0.8, l / k - 0.03, 0.34, h + 1.6, 0.03)
+                w.cbox(0.0, 0.0, h + 0.04, l / k - 0.03, 0.46, 0.1, 0.02)
+            }
+        }
+    }
+    g.shade(1.0)
+
+    // tank farm: two groups of horizontal white cryogenic tanks
+    let ang = v2((25.0 * D2R).sin(), (25.0 * D2R).cos())
+    for i in 0..5u64 {
+        let f = i.to_f64()
+        site_tank(mut g, -74.0 + ang.x * f * 4.7 - 4.0, 76.0 + ang.y * f * 4.7 - 6.0, 155.0, 44.0, 2.0, 3.0)
+    }
+    for i in 0..6u64 {
+        let f = i.to_f64()
+        site_tank(mut g, -58.0 + ang.x * f * 4.2 + 1.0, 109.0 + ang.y * f * 4.2 - 6.0, 155.0, 30.0, 1.7, 2.7)
+    }
+
+    let verts: [SiteTankSpec; 5] = [
+        SiteTankSpec { x: -108.0, y: 104.0, h: 17.0, r: 1.9 },
+        SiteTankSpec { x: -103.0, y: 113.0, h: 17.0, r: 1.9 },
+        SiteTankSpec { x: -91.0, y: 126.0, h: 14.0, r: 1.8 },
+        SiteTankSpec { x: -86.0, y: 134.0, h: 14.0, r: 1.8 },
+        SiteTankSpec { x: -112.0, y: 72.0, h: 12.0, r: 1.7 },
+    ]
+    for t in verts {
+        let rr = t.r
+        let hh = t.h
+        g.m("tank_white")
+        g.with(mt(t.x, t.y, 1.2)) { w =>
+            w.revolve([v2(0.0, 0.0), v2(rr, 0.4), v2(rr, hh), v2(rr * 0.92, hh + 0.5), v2(rr * 0.6, hh + 0.95), v2(0.0, hh + 1.15)], 40)
+            w.m("gse_steel")
+            w.ladder(v3(rr + 0.12, 0.0, 0.0), v3(rr + 0.12, 0.0, hh + 0.6), 0.4, v3(1.0, 0.0, 0.0), true)
+            for i in 0..4u64 {
+                w.with(rz(90.0 * i.to_f64() + 45.0)) { k =>
+                    k.box(rr * 0.85, 0.0, -0.5, 0.3, 0.3, 1.6)
+                }
+            }
+        }
+    }
+
+    // black pipe racks and green deluge plumbing
+    let racks: [SiteRack; 3] = [
+        SiteRack { cx: -97.0, cy: 54.0, l: 44.0, w: 10.0, lev: 3 },
+        SiteRack { cx: -100.0, cy: 40.0, l: 44.0, w: 8.0, lev: 3 },
+        SiteRack { cx: -84.0, cy: 128.0, l: 34.0, w: 7.0, lev: 2 },
+    ]
+    for q in racks {
+        site_pipe_rack(mut g, q.cx, q.cy, q.l, q.w, q.lev, mut r)
+    }
+    g.m("pipe_green")
+    for i in 0..4u64 {
+        let f = i.to_f64()
+        g.pipe([
+            v3(-56.0 + f * 1.5, 92.0 + f * 0.6, 0.5),
+            v3(-60.0 + f * 1.5, 82.0 + f * 0.6, 0.5),
+            v3(-60.0 + f * 1.5, 82.0 + f * 0.6, 1.8),
+            v3(-44.0 + f * 1.5, 48.0 + f * 0.6, 1.8),
+            v3(-22.0 + f * 1.2, 30.0, 1.8),
+            v3(-14.0 + f * 1.1, 21.0 + f, 0.3),
+        ], 0.42, 1.2, 18)
+    }
+
+    // low buildings, containers, light masts
+    site_bld(mut g, -141.0, 118.0, 100.0, 40.0, 13.0, 7.0, "build_black", "roof_grey")
+    site_bld(mut g, -121.0, 112.0, 100.0, 36.0, 8.0, 5.0, "build_grey", "roof_grey")
+    site_container(mut g, 20.0, 60.0, 120.0, "build_grey")
+    site_container(mut g, 15.0, 72.0, 118.0, "cont_red")
+    site_container(mut g, -130.0, -28.0, 90.0, "cont_blue")
+
+    let masts: [V2; 6] = [v2(-88.0, -40.0), v2(-140.0, -34.0), v2(0.0, 120.0), v2(-60.0, 140.0), v2(-135.0, 60.0), v2(-60.0, 58.0)]
+    for m in masts {
+        g.m("gse_steel")
+        g.cyl(v3(m.x, m.y, 0.0), v3(m.x, m.y, 14.0), 0.14, 0.08, 12)
+        g.cbox(m.x, m.y, 14.0, 2.4, 0.2, 0.2, 0.03)
+        for d in [-0.9f64, -0.3, 0.3, 0.9] {
+            g.cbox(m.x + d, m.y, 13.7, 0.4, 0.3, 0.35, 0.04)
+            g.m("light_glass")
+            g.box(m.x + d, m.y - 0.155, 13.68, 0.3, 0.01, 0.24)
+            g.m("gse_steel")
+        }
+    }
+    for i in 0..15u64 {
+        let p = site_rot(v2(-31.5, -26.0 + i.to_f64() * 3.6))
+        g.m("pipe_white")
+        g.cyl(v3(p.x, p.y, 0.0), v3(p.x, p.y, 1.25), 0.13, 0.13, 14)
+        g.sphere(p.x, p.y, 1.25, 0.13, 12, 5)
+    }
+
+    // black blast berm along the road side
+    let ba = v2(-170.0, -100.0)
+    let bb = v2(-164.0, -24.0)
+    let bl = hyp(bb.x - ba.x, bb.y - ba.y)
+    let ban = (bb.y - ba.y).atan2(bb.x - ba.x) / D2R
+    g.with(mt(ba.x, ba.y, 0.0).mul(rz(ban))) { k =>
+        k.m("build_black")
+        k.with(rx(90.0)) { w =>
+            w.prism([v2(0.0, 0.0), v2(bl, 0.0), v2(bl, 7.5), v2(bl - 6.0, 8.0), v2(10.0, 8.0)], -0.6, 0.6)
+        }
+    }
+
+    // distant facilities seen across the pad from the south-east: test hopper, propellant tanks, coolers and concrete screens
+    let hp = site_from(1656.0, 455.0)
+    // two legs towards the pad, one behind, as visitors see it from the road
+    g.with(mt(hp.x, hp.y, 0.0).mul(rz((-hp.y).atan2(-hp.x) / D2R + 48.0))) { h => starhopper(mut h) }
+
+    let dtanks: [SiteDistantTank; 6] = [
+        SiteDistantTank { px: 5745.0, d: 500.0, r: 2.3, h: 22.5, mat: "tank_cream" },
+        SiteDistantTank { px: 5800.0, d: 500.0, r: 2.3, h: 22.8, mat: "tank_cream" },
+        SiteDistantTank { px: 5852.0, d: 502.0, r: 2.3, h: 22.6, mat: "tank_cream" },
+        SiteDistantTank { px: 5268.0, d: 520.0, r: 1.8, h: 13.5, mat: "tank_cream" },
+        SiteDistantTank { px: 5455.0, d: 520.0, r: 1.9, h: 10.5, mat: "tank_white" },
+        SiteDistantTank { px: 6320.0, d: 540.0, r: 2.0, h: 9.0, mat: "tank_cream" },
+    ]
+    for t in dtanks {
+        let p = site_from(t.px, t.d)
+        let rr = t.r
+        let hh = t.h
+        g.m(t.mat)
+        g.with(mt(p.x, p.y, 0.2)) { h =>
+            h.revolve([v2(0.0, 0.0), v2(rr, 0.3), v2(rr, hh), v2(rr * 0.88, hh + 0.55), v2(rr * 0.5, hh + 0.95), v2(0.0, hh + 1.1)], 36)
+            h.m("gse_steel")
+            h.ladder(v3(rr + 0.1, 0.0, 0.0), v3(rr + 0.1, 0.0, hh), 0.4, v3(1.0, 0.0, 0.0), true)
+        }
+    }
+
+    let coolers: [SiteCooler; 2] = [
+        SiteCooler { px: 5085.0, d: 430.0, w: 9.5, h: 5.6 },
+        SiteCooler { px: 5600.0, d: 440.0, w: 10.5, h: 5.2 },
+    ]
+    for c in coolers {
+        let p = site_from(c.px, c.d)
+        let ww = c.w
+        let hh = c.h
+        g.with(mt(p.x, p.y, 0.0).mul(rz(p.z - 90.0))) { k =>
+            k.m("build_black")
+            k.cbox(0.0, 0.0, hh * 0.55, ww, 5.0, hh * 0.7, 0.06)
+            k.m("gse_steel")
+            for i in 0..9u64 {
+                for s in [-1.0f64, 1.0] {
+                    k.box(-ww / 2.0 + (i.to_f64() + 0.5) * ww / 9.0, s * 2.5, hh / 2.0, 0.12, 0.12, hh)
+                }
+            }
+            for i in 0..4u64 {
+                let xx = -ww / 2.0 + (i.to_f64() + 0.5) * ww / 4.0
+                k.cyl(v3(xx, 0.0, hh * 0.9), v3(xx, 0.0, hh), ww / 10.0, ww / 10.0, 20)
+            }
+        }
+    }
+
+    let runs: [SiteScreenRun; 3] = [
+        SiteScreenRun { p0: 250.0, p1: 2150.0, d0: 610.0, d1: 560.0, h: 7.9 },
+        SiteScreenRun { p0: 5140.0, p1: 6120.0, d0: 455.0, d1: 470.0, h: 6.4 },
+        SiteScreenRun { p0: 6120.0, p1: 7600.0, d0: 480.0, d1: 480.0, h: 4.9 },
+    ]
+    for run in runs {
+        let a = site_from(run.p0, run.d0)
+        let b = site_from(run.p1, run.d1)
+        let l = hyp(b.x - a.x, b.y - a.y)
+        let n = jround(l / 6.0)
+        let an = (b.y - a.y).atan2(b.x - a.x) / D2R
+        let hh = run.h
+        for i in 0..n.to_u64() {
+            g.mk("concrete_grey", 0.85 + 0.3 * r.next())
+            let px = a.x + (b.x - a.x) * (i.to_f64() + 0.5) / n
+            let py = a.y + (b.y - a.y) * (i.to_f64() + 0.5) / n
+            g.with(mt(px, py, 0.0).mul(rz(an))) { k =>
+                k.cbox(0.0, 0.0, hh / 2.0 - 0.6, l / n - 0.04, 0.4, hh + 1.2, 0.04)
+            }
+        }
+        g.shade(1.0)
+    }
+
+    // utility poles along the road
+    let y: f64 = -300.0
+    while y < 520.0 {
+        let x = 0.0
+        for i in 0..SITE_ROAD.len() - 1 {
+            if y >= SITE_ROAD[i].y && y < SITE_ROAD[i + 1].y {
+                x = SITE_ROAD[i].x + (SITE_ROAD[i + 1].x - SITE_ROAD[i].x) * (y - SITE_ROAD[i].y) / (SITE_ROAD[i + 1].y - SITE_ROAD[i].y)
+            }
+        }
+        g.m("wood_pole")
+        g.cyl(v3(x - 14.0, y, -1.5), v3(x - 14.0, y, 10.5), 0.16, 0.11, 10)
+        g.box(x - 14.0, y, 9.8, 2.4, 0.1, 0.12)
+        y += 55.0
+    }
+    g
+}

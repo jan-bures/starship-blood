@@ -1,0 +1,111 @@
+namespace geo
+
+// Raptor 3 Vacuum: corrugated lower extension, then the same powerhead lifted by 1.5 m.
+
+priv fn eng_vac_tint(k: u64) -> f64 {
+    let x = (k.to_f64() * 12.9898).sin() * 43758.5453
+    let f = (x - x.trunc()).abs()
+    (if k % 2 != 0 { 0.82 } else { 1.05 }) * (0.9 + 0.2 * f)
+}
+/// Revolved corrugated skin: radius steps on odd segments, v is height, tint varies around the ring.
+priv fn eng_vac_skin(mut g: Geo, prof: [V2], seg: u64) {
+    let n = seg
+    let sf = n.to_f64()
+    let at: Vec<u32> = []
+    for i in 0..prof.len() {
+        let p = prof[i]
+        at.push(g.p.len().to_u32())
+        if p.x < 0.000001 {
+            g.v(0.0, 0.0, p.y)
+        } else {
+            for k in 0..n {
+                let az = 360.0 * k.to_f64() / sf
+                let rr = p.x + (if k % 2 != 0 { 0.0055 } else { 0.0 })
+                g.v(rr * (az * D2R).cos(), rr * (az * D2R).sin(), p.y)
+            }
+        }
+    }
+    for k in 0..prof.len() - 1 {
+        let pa = prof[k].x < 0.000001
+        let pb = prof[k + 1].x < 0.000001
+        if pa && pb { continue }
+        let a = at[k]
+        let b = at[k + 1]
+        let va = prof[k].y
+        let vb = prof[k + 1].y
+        for i in 0..n {
+            let i0 = i.to_u32()
+            let j = ((i + 1) % n).to_u32()
+            let ua = i.to_f64() / sf
+            let ub = (i.to_f64() + 1.0) / sf
+            g.shade(eng_vac_tint(i))
+            if pa {
+                g.fuv([a, b + j, b + i0], [v2(ua, va), v2(ub, vb), v2(ua, vb)])
+            } else if pb {
+                g.fuv([a + i0, a + j, b], [v2(ua, va), v2(ub, va), v2(ua, vb)])
+            } else {
+                g.quad(a + i0, a + j, b + j, b + i0, v2(ua, va), v2(ub, va), v2(ub, vb), v2(ua, vb))
+            }
+        }
+    }
+    g.shade(1.0)
+}
+/// Lower extension, stiffeners, cooled bell, manifolds and the lifted powerhead.
+pub fn raptor_vac() -> Geo {
+    let g = Geo.new("Raptor3_Vacuum")
+    let low = smooth([v2(1.15, 0.0), v2(1.128, 0.15), v2(1.1, 0.3), v2(1.068, 0.5), v2(1.03, 0.7), v2(1.0, 0.85), v2(0.93, 1.15), v2(0.85, 1.45), v2(0.742, 1.8)], 3)
+    let skin: Vec<V2> = [v2(1.135, 0.0), v2(1.155, 0.0), v2(1.155, 0.02)]
+    for i in 1..low.len() { skin.push(low[i]) }
+    g.m("rvac_metal")
+    eng_vac_skin(mut g, skin, 260)
+    let inn: Vec<V2> = [v2(1.135, 0.0)]
+    for i in 1..low.len() { inn.push(v2(low[i].x - 0.018, low[i].y)) }
+    inn.push(v2(0.65, 1.9))
+    inn.push(v2(0.565, 2.1))
+    inn.push(v2(0.485, 2.3))
+    inn.push(v2(0.4, 2.5))
+    inn.push(v2(0.29, 2.7))
+    inn.push(v2(0.18, 2.89))
+    inn.push(v2(0.132, 3.0))
+    inn.push(v2(0.14, 3.05))
+    inn.push(v2(0.18, 3.12))
+    inn.push(v2(0.19, 3.3))
+    inn.push(v2(0.0, 3.31))
+    g.m("rvac_in")
+    eng_rev_z(mut g, inn, 140, Rev { flip: true })
+    g.m("rvac_band")
+    g.revolve([v2(1.1, 0.27), v2(1.185, 0.272), v2(1.19, 0.28), v2(1.19, 0.325), v2(1.185, 0.333), v2(1.095, 0.335)], 160)
+    g.m("steel_cast")
+    for i in 0..48u64 { g.with(radial(1.188, 7.5 * i.to_f64(), 0.302)) { h => h.cyl(v3(0.0, 0.0, 0.0), v3(0.009, 0.0, 0.0), 0.009, 0.008, 6) } }
+    g.m("steel_cast")
+    g.revolve([v2(1.0, 0.838), v2(1.016, 0.84), v2(1.016, 0.858), v2(0.998, 0.86)], 160)
+    for i in 0..6u64 {
+        g.with(radial(0.0, 60.0 * i.to_f64() + 14.0, 0.0)) { h =>
+            h.m("rvac_band")
+            let pts: Vec<V3> = []
+            for p in low { if p.y > 0.3 { pts.push(v3(p.x + 0.014, 0.0, p.y)) } }
+            let n = pts.len()
+            for k in 0..n - 1 { h.beam(pts[k], pts[k + 1], 0.02, 0.05, v3(1.0, 0.0, 0.0)) }
+        }
+    }
+    g.m("eng_black")
+    g.revolve([v2(0.735, 1.79), v2(0.772, 1.795), v2(0.776, 1.805), v2(0.776, 1.84), v2(0.768, 1.85), v2(0.735, 1.855)], 140)
+    g.m("eng_dark")
+    for i in 0..60u64 {
+        let p = cylp(0.757, 6.0 * i.to_f64(), 1.849)
+        g.cyl(p, v3(p.x, p.y, p.z + 0.014), 0.0085, 0.008, 6)
+    }
+    g.tube(eng_ring(0.75, 120, 1.89), 0.022, 10, Tube { closed: true, up: ENG_ZZ })
+    let up = eng_bell_v()
+    g.m("bell_black")
+    eng_rev_z(mut g, up, 120, Rev {})
+    g.revolve([v2(0.335, 2.7), v2(0.27, 2.82), v2(0.226, 2.89), v2(0.17, 2.95)], 96)
+    g.m("eng_black")
+    g.tube_r(eng_ring(0.33, 96, 2.725), 16, Tube { closed: true, up: ENG_ZZ }) { t, _ => 0.04 + 0.01 * ((t * 360.0 + 60.0) * D2R).cos() }
+    g.tube_r(eng_ring(0.222, 84, 2.97), 16, Tube { closed: true, up: ENG_ZZ }) { t, _ => 0.046 + 0.016 * ((t * 360.0 - 70.0) * D2R).cos() }
+    g.pipe([cylp(0.235, -78.0, 3.362), cylp(0.33, -84.0, 3.36), cylp(0.43, -88.0, 3.22), cylp(0.44, -88.0, 3.06), cylp(0.38, -84.0, 2.82), cylp(0.33, -78.0, 2.735)], 0.046, 0.12, 18)
+    g.pipe([cylp(0.44, -88.0, 3.12), cylp(0.46, -98.0, 3.0), cylp(0.42, -112.0, 2.9), cylp(0.25, -118.0, 2.96)], 0.042, 0.1, 16)
+    g.pipe([cylp(0.44, -60.0, 3.0), cylp(0.55, -58.0, 2.6), cylp(0.78, -56.0, 2.05), cylp(0.77, -56.0, 1.9)], 0.03, 0.15, 12)
+    eng_powerhead(mut g, 1.5, false)
+    g
+}

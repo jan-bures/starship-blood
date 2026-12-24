@@ -1,0 +1,110 @@
+namespace tools
+
+/// A quick picture of single parts, traced without the baked light: for shaping geometry before a full cook. The result is plain rows of RGB.
+pub fn view(gs: [geo.Geo], e: Env, w: u64, h: u64, eye: geo.V3, to: geo.V3, tan: f64, bright: f64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let ms: Vec<Mesh> = [prepare(g) for g in gs]
+    let tr: Vec<Tr> = []
+    let vs: Vec<[Vt; 3]> = []
+    for m in ms {
+        for t in 0..m.i.len() / 3 {
+            let c: [Vt; 3] = [m.v[m.i[t * 3].to_u64()], m.v[m.i[t * 3 + 1].to_u64()], m.v[m.i[t * 3 + 2].to_u64()]]
+            let a = vf(c[0].p)
+            tr.push(Tr { a, e1: vf(c[1].p).sub(a), e2: vf(c[2].p).sub(a), tag: vs.len().to_u32() })
+            vs.push(c)
+        }
+    }
+    let b = Bvh.build(tr)
+    let f = to.sub(eye).norm()
+    let s = f.cross(geo.v3(0.0, 0.0, 1.0)).norm()
+    let u = s.cross(f)
+    let rows: Vec<u64> = [i for i in 0..h]
+    let out: Vec<Vec<u8>> = std.tasks.par_map_dynamic(rows, 1) { y =>
+        let line: Vec<u8> = []
+        let dirs = cosdirs(24)
+        for x in 0..w {
+            let c = f3(0.0, 0.0, 0.0)
+            for q in 0..4u64 {
+                let px = ((x.to_f64() + 0.25 + 0.5 * (q % 2).to_f64()) * 2.0 / w.to_f64() - 1.0) * tan * w.to_f64() / h.to_f64()
+                let py = (1.0 - (y.to_f64() + 0.25 + 0.5 * (q / 2).to_f64()) * 2.0 / h.to_f64()) * tan
+                c = c.add(shade(b, vs, e, dirs, vf(eye), vf(f.mad(s, px).mad(u, py).norm()), 0))
+            }
+            for i in 0..3u64 {
+                let v = c.at(i) * 0.25 * bright.to_f32()
+                // a simple film curve
+                let k = v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14)
+                line.push((fmin(fmax(k, 0.0), 1.0).pow(0.4545) * 255.0).to_u8())
+            }
+        }
+        line
+    }
+    let o: Vec<u8> = []
+    for l in out { for c in l { o.push(c) } }
+    o
+}
+priv fn shade(b: Bvh, vs: [[Vt; 3]], e: Env, dirs: [F3], o: F3, d: F3, depth: u64) -> F3 {
+    let h = b.trace(o, d, 0.002, 1000.0, false)
+    if h.t > 1.0e20 {
+        if d.z < -0.01 && o.z >= -0.1 {
+            let g = o.mad(d, -o.z / d.z)
+            let s = if b.trace(g, SUN.norm(), 0.002, 200.0, true).t < 1.0e20 { 0.25f32 } else { 1.0 }
+            return f3(0.9, 0.77, 0.58).mul(s)
+        }
+        return e.at(d)
+    }
+    let t = b.tri[h.tri.to_u64()]
+    let c = vs[t.tag.to_u64()]
+    let p = o.mad(d, h.t)
+    let q = p.sub(t.a)
+    let d11 = t.e1.dot(t.e1)
+    let d12 = t.e1.dot(t.e2)
+    let d22 = t.e2.dot(t.e2)
+    let k = d11 * d22 - d12 * d12
+    let v = (d22 * q.dot(t.e1) - d12 * q.dot(t.e2)) / k
+    let w = (d11 * q.dot(t.e2) - d12 * q.dot(t.e1)) / k
+    let n = vf(c[0].n).mul(1.0 - v - w).mad(vf(c[1].n), v).mad(vf(c[2].n), w).norm()
+    if n.dot(d) > 0.0 { n = n.mul(-1.0) }
+    let m = geo.MATS[c[0].m.to_u64()]
+    let col = f3((m.c.x * c[0].c.x).to_f32(), (m.c.y * c[0].c.y).to_f32(), (m.c.z * c[0].c.z).to_f32())
+    let mt = m.m.to_f32()
+    let at = p.mad(n, 0.004)
+    let l = f3(0.0, 0.0, 0.0)
+    let sun = SUN.norm()
+    let nl = n.dot(sun)
+    let lit = nl > 0.0 && b.trace(at, sun, 0.0, 300.0, true).t > 1.0e20
+    if mt < 0.99 {
+        let x = across(n)
+        let y = n.cross(x)
+        let a = f3(0.0, 0.0, 0.0)
+        for i in 0..dirs.len() {
+            if depth > 0 && i % 4 != 0 { continue }
+            let r = x.mul(dirs[i].x).mad(y, dirs[i].y).mad(n, dirs[i].z)
+            if b.trace(at, r, 0.0, 60.0, true).t > 1.0e20 { a = a.add(if r.z < 0.0 { f3(0.8, 0.68, 0.5) } else { e.at(r) }) }
+        }
+        l = l.add(a.mul((if depth > 0 { 4.0 } else { 1.0 }) / dirs.len().to_f32()))
+        if lit { l = l.add(f3(4.77, 3.97, 2.96).mul(nl)) }
+        l = l.mul(1.0 - mt)
+    }
+    if mt > 0.01 && depth < 3 {
+        // a rough mirror: a few directions round the mirrored one
+        let r = d.mad(n, -2.0 * d.dot(n))
+        let rough = (m.r * m.r).to_f32()
+        let x = across(r)
+        let y = r.cross(x)
+        let a = f3(0.0, 0.0, 0.0)
+        let count = if depth > 0 { 1u64 } else { 6 }
+        for i in 0..count {
+            let g = if count == 1 { r } else { r.mad(x, dirs[i * 3].x * rough * 1.2).mad(y, dirs[i * 3].y * rough * 1.2).norm() }
+            a = a.add(shade(b, vs, e, dirs, at, g, depth + 1))
+        }
+        l = l.add(a.mul(mt / count.to_f32()))
+        if lit {
+            let hv = sun.sub(d).norm()
+            let nh = fmax(n.dot(hv), 0.0)
+            let a2 = rough * rough
+            let dd = nh * nh * (a2 - 1.0) + 1.0
+            l = l.add(f3(14.99, 12.487, 9.303).mul(fmin(a2 / (3.14159 * dd * dd) * 0.25, 30.0) * mt))
+        }
+    }
+    f3(l.x * col.x, l.y * col.y, l.z * col.z)
+}
+priv fn across(n: F3) -> F3 { n.cross(if n.z.abs() < 0.9 { f3(0.0, 0.0, 1.0) } else { f3(1.0, 0.0, 0.0) }).norm() }

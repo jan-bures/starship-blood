@@ -1,0 +1,552 @@
+namespace tools
+
+/// Weighted quadric: squared distance to a set of planes, or the attribute part of a wedge.
+@derive(Copy)
+pub struct Qu { a00: f64, a11: f64, a22: f64, a10: f64, a20: f64, a21: f64, b0: f64, b1: f64, b2: f64, c: f64, w: f64 }
+const Q0: Qu = Qu { a00: 0.0, a11: 0.0, a22: 0.0, a10: 0.0, a20: 0.0, a21: 0.0, b0: 0.0, b1: 0.0, b2: 0.0, c: 0.0, w: 0.0 }
+priv fn plane_q(n: geo.V3, d: f64, w: f64) -> Qu {
+    Qu { a00: n.x * n.x * w, a11: n.y * n.y * w, a22: n.z * n.z * w, a10: n.y * n.x * w, a20: n.z * n.x * w, a21: n.z * n.y * w, b0: n.x * d * w, b1: n.y * d * w, b2: n.z * d * w, c: d * d * w, w }
+}
+priv fn qadd(mut q: Qu, r: Qu) {
+    q.a00 += r.a00
+    q.a11 += r.a11
+    q.a22 += r.a22
+    q.a10 += r.a10
+    q.a20 += r.a20
+    q.a21 += r.a21
+    q.b0 += r.b0
+    q.b1 += r.b1
+    q.b2 += r.b2
+    q.c += r.c
+    q.w += r.w
+}
+priv fn qval(q: Qu, p: geo.V3) -> f64 {
+    let x = q.b0 * 2.0 + q.a00 * p.x + q.a10 * p.y * 2.0
+    let y = q.b1 * 2.0 + q.a11 * p.y + q.a21 * p.z * 2.0
+    let z = q.b2 * 2.0 + q.a22 * p.z + q.a20 * p.x * 2.0
+    q.c + x * p.x + y * p.y + z * p.z
+}
+/// Attributes that the simplifier keeps: normal, tint, two sets of light.
+const NK: u64 = 12
+@derive(Copy)
+pub struct Gr { g: geo.V3, d: f64 }
+priv fn attr(v: Vt, k: u64, shine: [f64]) -> f64 {
+    if k < 3 { shine[v.m.to_u64()] * (if k == 0 { v.n.x } else if k == 1 { v.n.y } else { v.n.z }) } else if k == 3 { (v.c.x + v.c.y) * 0.25 } else if k < 8 { v.la[k - 4].to_f64() * 1.4 } else { v.lb[k - 8].to_f64() * 1.4 }
+}
+
+/// Slots, letters and other marks that stand out from what they lie on keep their shape this much longer.
+const MARK: f64 = 0.3
+/// Geometric tolerance in metres, tolerance of the attributes, and the size below which loose pieces are dropped.
+@derive(Copy)
+pub struct Tol { pub e: f64, pub t: f64, pub drop: f64 }
+
+/// Open-addressing table from a quantised position to the first vertex there.
+pub fn canon(v: [Vt], q: f64) -> Vec<u32> {
+    let n = v.len()
+    let cap = 16u64
+    while cap < n * 2 { cap *= 2 }
+    let tab: Vec<u32> = Vec.filled(cap, 0xFFFFFFFFu32)
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let key: Vec<[i32; 3]> = Vec.with_capacity(n)
+    for i in 0..n {
+        let k: [i32; 3] = [geo.jround(v[i].p.x * q).to_i32(), geo.jround(v[i].p.y * q).to_i32(), geo.jround(v[i].p.z * q).to_i32()]
+        key.push(k)
+        let h = hash3(k) & (cap - 1)
+        loop {
+            let e = tab[h]
+            if e == 0xFFFFFFFF {
+                tab[h] = i.to_u32()
+                out.push(i.to_u32())
+                break
+            }
+            let o = key[e.to_u64()]
+            if o[0] == k[0] && o[1] == k[1] && o[2] == k[2] {
+                out.push(e)
+                break
+            }
+            h = (h + 1) & (cap - 1)
+        }
+    }
+    out
+}
+@overflow(wrap)
+priv fn hash3(k: [i32; 3]) -> u64 {
+    let h = k[0].to_u32().to_u64() * 0x9E3779B97F4A7C15 ^ k[1].to_u32().to_u64() * 0xC2B2AE3D27D4EB4F ^ k[2].to_u32().to_u64() * 0x165667B19E3779F9
+    h ^ (h >> 29) ^ (h >> 47)
+}
+
+priv struct St {
+    v: Vec<Vt>
+    /// Vertex to the first vertex at the same place, and the ring of all vertices there.
+    can: Vec<u32>
+    ring: Vec<u32>
+    qg: Vec<Qu>
+    qa: Vec<Qu>
+    ga: Vec<Gr>
+    tri: Vec<u32>
+    /// Vertex that stands for each vertex since the last level.
+    to: Vec<u32>
+    /// Triangles round each place.
+    at: Vec<u32>
+    list: Vec<u32>
+    /// Vertices that a triangle uses at the moment.
+    live: Vec<bool>
+    /// Weight of the normal for each material: a mirror shows errors that a dull surface hides.
+    shine: Vec<f64>
+}
+@derive(Copy)
+priv struct Cand { cost: f32, a: u32, b: u32 }
+
+priv fn adjacency(mut s: St) {
+    let n = s.v.len()
+    s.at.clear()
+    for i in 0..n { s.live[i] = false }
+    for t in s.tri { s.live[t.to_u64()] = true }
+    for i in 0..n + 1 { s.at.push(0) }
+    for t in s.tri { s.at[s.can[t.to_u64()].to_u64() + 1] += 1 }
+    for i in 0..n { s.at[i + 1] += s.at[i] }
+    let fill: Vec<u32> = s.at.clone()
+    s.list.clear()
+    for i in 0..s.tri.len() { s.list.push(0) }
+    for i in 0..s.tri.len() {
+        let c = s.can[s.tri[i].to_u64()].to_u64()
+        s.list[fill[c].to_u64()] = (i / 3).to_u32()
+        fill[c] += 1
+    }
+}
+/// Quadrics of the surface, of open edges and of the lines where two materials meet.
+priv fn quadrics(mut s: St) {
+    let t = 0u64
+    while t < s.tri.len() {
+        let ia = s.tri[t].to_u64()
+        let ib = s.tri[t + 1].to_u64()
+        let ic = s.tri[t + 2].to_u64()
+        let a = s.v[ia].p
+        let b = s.v[ib].p
+        let c = s.v[ic].p
+        let p10 = b.sub(a)
+        let p20 = c.sub(a)
+        let nn = p10.cross(p20)
+        let ar = nn.len()
+        if ar > 1e-14 {
+            let n = nn.mul(1.0 / ar)
+            let w = ar.sqrt()
+            let q = plane_q(n, -n.dot(a), w)
+            for i in [ia, ib, ic] { qadd(mut s.qg[s.can[i].to_u64()], q) }
+            let d00 = p10.dot(p10)
+            let d01 = p10.dot(p20)
+            let d11 = p20.dot(p20)
+            let den = d00 * d11 - d01 * d01
+            let r = if den == 0.0 { 0.0 } else { 1.0 / den }
+            let g1 = p10.mul(d11 * r).mad(p20, -d01 * r)
+            let g2 = p20.mul(d00 * r).mad(p10, -d01 * r)
+            let qa = Qu { w: ar, ..Q0 }
+            for k in 0..NK {
+                let a0 = attr(s.v[ia], k, s.shine)
+                let g = g1.mul(attr(s.v[ib], k, s.shine) - a0).mad(g2, attr(s.v[ic], k, s.shine) - a0)
+                let d = a0 - a.dot(g)
+                qadd(mut qa, Qu { w: 0.0, ..plane_q(g, d, ar) })
+                for i in [ia, ib, ic] {
+                    let e = s.ga[i * NK + k]
+                    s.ga[i * NK + k] = Gr { g: e.g.mad(g, ar), d: e.d + d * ar }
+                }
+            }
+            for i in [ia, ib, ic] { qadd(mut s.qa[i], qa) }
+            for e in 0..3u64 {
+                let x = s.tri[t + e].to_u64()
+                let y = s.tri[t + (e + 1) % 3].to_u64()
+                let k = edge_kind(s, x, y, s.can[s.tri[t + (e + 2) % 3].to_u64()])
+                if k > 0.0 {
+                    let ed = s.v[y].p.sub(s.v[x].p)
+                    let l = ed.len()
+                    let pn = ed.cross(n).norm()
+                    let pq = plane_q(pn, -pn.dot(s.v[x].p), l * k)
+                    qadd(mut s.qg[s.can[x].to_u64()], pq)
+                    qadd(mut s.qg[s.can[y].to_u64()], pq)
+                }
+            }
+        }
+        t += 3
+    }
+}
+/// Whether two triangles on the edge from a to b lie on top of each other, with their third corners at c and d.
+priv fn folded(a: geo.V3, b: geo.V3, c: geo.V3, d: geo.V3) -> bool {
+    let e = b.sub(a).norm()
+    let u = c.sub(a)
+    let w = d.sub(a)
+    u = u.sub(e.mul(u.dot(e)))
+    w = w.sub(e.mul(w.dot(e)))
+    u.dot(w) > 0.995 * u.len() * w.len()
+}
+/// 0 for an inner edge, otherwise the weight of its constraint: open edge, or border between materials.
+priv fn edge_kind(s: St, x: u64, y: u64, z: u32) -> f64 {
+    let cx = s.can[x]
+    let cy = s.can[y]
+    let m = s.v[x].m
+    let other = false
+    for l in s.at[cx.to_u64()]..s.at[cx.to_u64() + 1] {
+        let t = s.list[l.to_u64()].to_u64() * 3
+        for e in 0..3u64 {
+            let p = s.tri[t + e].to_u64()
+            let q = s.tri[t + (e + 1) % 3].to_u64()
+            if s.can[p] == cy && s.can[q] == cx {
+                // the other side of the same sheet is no neighbour: it lies on this side of the edge, however it is divided
+                let o = s.can[s.tri[t + (e + 2) % 3].to_u64()]
+                if o == z || folded(s.v[cx.to_u64()].p, s.v[cy.to_u64()].p, s.v[z.to_u64()].p, s.v[o.to_u64()].p) { continue }
+                if s.v[p].m == m { return 0.0 }
+                other = true
+            }
+        }
+    }
+    if other { 1.5 } else { 6.0 }
+}
+/// The vertex at place `b` that takes over from vertex `w` when its place collapses, or none.
+priv fn heir(s: St, w: u64, ca: u32, cb: u32) -> u32 {
+    let best = 0xFFFFFFFFu32
+    for l in s.at[ca.to_u64()]..s.at[ca.to_u64() + 1] {
+        let t = s.list[l.to_u64()].to_u64() * 3
+        let has = false
+        let to = 0xFFFFFFFFu32
+        for e in 0..3u64 {
+            let p = s.tri[t + e]
+            if p.to_u64() == w { has = true }
+            if s.can[p.to_u64()] == cb { to = p }
+        }
+        if has && to != 0xFFFFFFFF { return to }
+    }
+    let score = 1.9
+    let r = cb
+    loop {
+        let k = r.to_u64()
+        // a vertex that no triangle uses any more is not in the file either
+        if s.v[k].m == s.v[w].m && used(s, k) {
+            let d = s.v[k].n.sub(s.v[w].n).len() + (s.v[k].c.x - s.v[w].c.x).abs() * 0.5
+            if d < score {
+                score = d
+                best = r
+            }
+        }
+        r = s.ring[k]
+        if r == cb { break }
+    }
+    best
+}
+priv fn used(s: St, w: u64) -> bool { s.live[w] && s.qa[w].w > 0.0 }
+/// Cost of moving place a to place b: 1 is the limit of the tolerance.
+priv fn cost(s: St, a: u32, b: u32, tol: Tol) -> f64 {
+    let pb = s.v[b.to_u64()].p
+    let q = s.qg[a.to_u64()]
+    let eg = (qval(q, pb).abs() / (q.w + 1e-30)) / (tol.e * tol.e) * (if s.v[a.to_u64()].mark { 1.0 / (MARK * MARK) } else { 1.0 })
+    if eg > 1.0 { return eg }
+    let ea: f64 = 0.0
+    let r = a
+    loop {
+        let w = r.to_u64()
+        if used(s, w) {
+            let h = heir(s, w, a, b)
+            if h == 0xFFFFFFFF { return 1e9 }
+            let to = s.v[h.to_u64()]
+            let qa = s.qa[w]
+            let e = qval(qa, pb)
+            for k in 0..NK {
+                let x = attr(to, k, s.shine)
+                let g = s.ga[w * NK + k]
+                e += x * (x * qa.w - 2.0 * (g.g.dot(pb) + g.d))
+            }
+            ea = ea.max(e.abs() / qa.w)
+        }
+        r = s.ring[w]
+        if r == a { break }
+    }
+    eg.max(ea / (tol.t * tol.t))
+}
+/// Whether a triangle round a turns over or collapses into a needle when a moves to b.
+priv fn flips(s: St, a: u32, b: u32, moved: [u32]) -> bool {
+    let pb = s.v[b.to_u64()].p
+    let pa = s.v[a.to_u64()].p
+    for l in s.at[a.to_u64()]..s.at[a.to_u64() + 1] {
+        let t = s.list[l.to_u64()].to_u64() * 3
+        let o: [geo.V3; 2] = [pa, pa]
+        let up = s.v[s.tri[t].to_u64()].n.add(s.v[s.tri[t + 1].to_u64()].n).add(s.v[s.tri[t + 2].to_u64()].n)
+        let n = 0u64
+        let gone = false
+        // rotate so that the corner at a comes first
+        let k = 0u64
+        for e in 0..3u64 { if s.can[s.tri[t + e].to_u64()] == a { k = e } }
+        for e in 1..3u64 {
+            let c = moved[s.can[s.tri[t + (k + e) % 3].to_u64()].to_u64()]
+            if c == b || c == a { gone = true } else {
+                o[n] = s.v[c.to_u64()].p
+                n += 1
+            }
+        }
+        if gone || n < 2 { continue }
+        let n0 = o[0].sub(pa).cross(o[1].sub(pa))
+        let n1 = o[0].sub(pb).cross(o[1].sub(pb))
+        let l0 = n0.len()
+        let l1 = n1.len()
+        if l0 > 1e-12 && n0.dot(n1) < 0.2 * l0 * l1 { return true }
+        if l0 > 1e-12 && l1 < 1e-12 { return true }
+        // a needle may face anywhere, so that two small turns could make a whole one: the normals of the corners tell where the surface looks
+        let c1 = n1.dot(up)
+        if l1 > 1e-12 && c1 < 0.3 * l1 * up.len() && c1 * l0 < n0.dot(up) * l1 { return true }
+    }
+    false
+}
+/// Drops loose pieces whose size is below `d`.
+priv fn prune(mut s: St, d: f64) {
+    let n = s.v.len()
+    let up: Vec<u32> = [i.to_u32() for i in 0..n]
+    let t = 0u64
+    while t < s.tri.len() {
+        let a = root(mut up, s.can[s.tri[t].to_u64()])
+        for e in 1..3u64 {
+            let b = root(mut up, s.can[s.tri[t + e].to_u64()])
+            if a != b { up[b.to_u64()] = a }
+        }
+        t += 3
+    }
+    let lo: Vec<geo.V3> = Vec.filled(n, geo.v3(1e9, 1e9, 1e9))
+    let hi: Vec<geo.V3> = Vec.filled(n, geo.v3(-1e9, -1e9, -1e9))
+    for i in s.tri {
+        let r = root(mut up, s.can[i.to_u64()]).to_u64()
+        let p = s.v[i.to_u64()].p
+        lo[r] = geo.v3(lo[r].x.min(p.x), lo[r].y.min(p.y), lo[r].z.min(p.z))
+        hi[r] = geo.v3(hi[r].x.max(p.x), hi[r].y.max(p.y), hi[r].z.max(p.z))
+    }
+    let o: Vec<u32> = Vec.with_capacity(s.tri.len())
+    let gone: Vec<bool> = Vec.filled(n, false)
+    t = 0
+    while t < s.tri.len() {
+        let r = root(mut up, s.can[s.tri[t].to_u64()]).to_u64()
+        let keep = hi[r].dist(lo[r]) >= (if s.v[s.tri[t].to_u64()].mark { d * MARK } else { d })
+        for e in 0..3u64 { if keep { o.push(s.tri[t + e]) } else { gone[s.tri[t + e].to_u64()] = true } }
+        t += 3
+    }
+    for x in mut s.to { if x != 0xFFFFFFFF && gone[x.to_u64()] { x = 0xFFFFFFFF } }
+    s.tri = move o
+}
+priv fn root(mut up: [u32], i: u32) -> u32 {
+    let r = i
+    while up[r.to_u64()] != r {
+        up[r.to_u64()] = up[up[r.to_u64()].to_u64()]
+        r = up[r.to_u64()]
+    }
+    r
+}
+/// Index lists of the levels, all over the same vertices, and for each level the vertex that takes over from each vertex of the level before.
+pub struct Levels { pub i: Vec<Vec<u32>> = [], pub to: Vec<Vec<u32>> = [] }
+/// Simplifies step by step; the result holds one level per tolerance.
+pub fn simplify(m: Mesh, tols: [Tol]) -> Levels {
+    let n = m.v.len()
+    let s = St { v: m.v.clone(), can: canon(m.v, 20000.0), ring: [i.to_u32() for i in 0..n], qg: Vec.filled(n, Q0), qa: Vec.filled(n, Q0), ga: Vec.filled(n * NK, Gr { g: geo.v3(0.0, 0.0, 0.0), d: 0.0 }), tri: [], to: [i.to_u32() for i in 0..n], at: [], list: [], live: Vec.filled(n, false), shine: [if q.k == "hull" { 3.0 } else if q.m > 0.5 && q.r < 0.4 { 1.8 } else { 1.0 } for q in geo.MATS] }
+    for i in 0..n {
+        let c = s.can[i].to_u64()
+        if c != i {
+            let x = s.ring[c]
+            s.ring[c] = i.to_u32()
+            s.ring[i] = x
+        }
+    }
+    let t = 0u64
+    while t < m.i.len() {
+        let a = s.can[m.i[t].to_u64()]
+        let b = s.can[m.i[t + 1].to_u64()]
+        let c = s.can[m.i[t + 2].to_u64()]
+        if a != b && b != c && a != c { for e in 0..3u64 { s.tri.push(m.i[t + e]) } }
+        t += 3
+    }
+    adjacency(mut s)
+    quadrics(mut s)
+    let out = Levels {}
+    for tol in tols {
+        for i in 0..n { s.to[i] = i.to_u32() }
+        if tol.e > 0.0 {
+            for pass in 0..60u64 {
+                adjacency(mut s)
+                if !collapse(mut s, tol) { break }
+            }
+        }
+        if tol.drop > 0.0 { prune(mut s, tol.drop) }
+        out.i.push(s.tri.clone())
+        out.to.push(s.to.clone())
+    }
+    out
+}
+/// One pass: collapses the cheapest edges that do not touch each other. False when little is left to do.
+priv fn collapse(mut s: St, tol: Tol) -> bool {
+    let cand: Vec<Cand> = []
+    let t = 0u64
+    while t < s.tri.len() {
+        for e in 0..3u64 {
+            let a = s.can[s.tri[t + e].to_u64()]
+            let b = s.can[s.tri[t + (e + 1) % 3].to_u64()]
+            if a > b && edge_twin(s, a, b) { continue }
+            let c0 = cost(s, a, b, tol)
+            let c1 = cost(s, b, a, tol)
+            if c0 <= c1 { if c0 <= 1.0 { cand.push(Cand { cost: c0.to_f32(), a, b }) } } else if c1 <= 1.0 { cand.push(Cand { cost: c1.to_f32(), a: b, b: a }) }
+        }
+        t += 3
+    }
+    if cand.len() == 0 { return false }
+    cand.sort_by { x, y => if x.cost < y.cost { Ordering.Less } else if x.cost > y.cost { Ordering.Greater } else { Ordering.Equal } }
+    let n = s.v.len()
+    let moved: Vec<u32> = [i.to_u32() for i in 0..n]
+    let lock: Vec<bool> = Vec.filled(n, false)
+    let wmap: Vec<u32> = [i.to_u32() for i in 0..n]
+    let done = 0u64
+    for c in cand {
+        if lock[c.a.to_u64()] || lock[c.b.to_u64()] { continue }
+        if flips(s, c.a, c.b, moved) { continue }
+        // a collapse earlier in this pass may have taken the last vertex of a material away from place b
+        let torn = false
+        let e = c.a
+        loop {
+            if used(s, e.to_u64()) && heir(s, e.to_u64(), c.a, c.b) == 0xFFFFFFFF { torn = true }
+            e = s.ring[e.to_u64()]
+            if e == c.a { break }
+        }
+        if torn { continue }
+        lock[c.a.to_u64()] = true
+        lock[c.b.to_u64()] = true
+        moved[c.a.to_u64()] = c.b
+        let r = c.a
+        loop {
+            let w = r.to_u64()
+            if used(s, w) {
+                let h = heir(s, w, c.a, c.b)
+                if h != 0xFFFFFFFF {
+                    wmap[w] = h
+                    let q = s.qa[w]
+                    qadd(mut s.qa[h.to_u64()], q)
+                    for k in 0..NK {
+                        let g = s.ga[w * NK + k]
+                        let d = s.ga[h.to_u64() * NK + k]
+                        s.ga[h.to_u64() * NK + k] = Gr { g: d.g.add(g.g), d: d.d + g.d }
+                    }
+                    s.qa[w] = Q0
+                }
+            }
+            r = s.ring[w]
+            if r == c.a { break }
+        }
+        let q = s.qg[c.a.to_u64()]
+        qadd(mut s.qg[c.b.to_u64()], q)
+        done += 1
+    }
+    let o: Vec<u32> = Vec.with_capacity(s.tri.len())
+    t = 0
+    while t < s.tri.len() {
+        let a = wmap[s.tri[t].to_u64()]
+        let b = wmap[s.tri[t + 1].to_u64()]
+        let c = wmap[s.tri[t + 2].to_u64()]
+        let x = s.can[a.to_u64()]
+        let y = s.can[b.to_u64()]
+        let z = s.can[c.to_u64()]
+        if x != y && y != z && x != z {
+            o.push(a)
+            o.push(b)
+            o.push(c)
+        }
+        t += 3
+    }
+    for x in mut s.to { x = wmap[x.to_u64()] }
+    let before = s.tri.len()
+    s.tri = move o
+    done > 0 && (before - s.tri.len()) * 400 > before
+}
+/// Whether the edge also exists in the other direction, so that it is looked at only once.
+priv fn edge_twin(s: St, a: u32, b: u32) -> bool {
+    for l in s.at[a.to_u64()]..s.at[a.to_u64() + 1] {
+        let t = s.list[l.to_u64()].to_u64() * 3
+        for e in 0..3u64 {
+            if s.can[s.tri[t + e].to_u64()] == b && s.can[s.tri[t + (e + 1) % 3].to_u64()] == a { return true }
+        }
+    }
+    false
+}
+
+test "a fine flat grid collapses to two triangles" {
+    let g = geo.Geo.new("g")
+    g.patch(16, 16, false) { u, v => geo.v3(u, v, 0.0) }
+    let m = prepare(g)
+    let r = simplify(m, [Tol { e: 0.001, t: 0.05, drop: 0.0 }])
+    assert m.tris() == 512
+    assert r.i[0].len() / 3 <= 4
+}
+test "a tube keeps its round shape within the tolerance" {
+    let g = geo.Geo.new("g")
+    g.cyl(geo.v3(0.0, 0.0, 0.0), geo.v3(0.0, 0.0, 4.0), 1.0, 1.0, 256)
+    let m = prepare(g)
+    let r = simplify(m, [Tol { e: 0.01, t: 0.3, drop: 0.0 }])
+    assert r.i[0].len() / 3 < 200 && r.i[0].len() / 3 > 30
+    for i in r.i[0] { assert (geo.hyp(m.v[i.to_u64()].p.x, m.v[i.to_u64()].p.y) - 1.0).abs() < 0.0001 }
+}
+
+/// Triangles of level `l` with a corner that no triangle of the finest level uses: the packed file has no such vertex, so they would leave a hole.
+pub fn orphans(r: Levels, l: u64, n: u64) -> u64 {
+    let have: Vec<bool> = Vec.filled(n, false)
+    for i in r.i[0] { have[i.to_u64()] = true }
+    let bad = 0u64
+    let t = 0u64
+    while t < r.i[l].len() {
+        if !have[r.i[l][t].to_u64()] || !have[r.i[l][t + 1].to_u64()] || !have[r.i[l][t + 2].to_u64()] { bad += 1 }
+        t += 3
+    }
+    bad
+}
+test "no level uses a corner that the finest one has given up" {
+    let g = geo.shield_skin()
+    let m = prepare(g)
+    let r = simplify(m, [Tol { e: 0.003, t: 0.08, drop: 0.0 }, Tol { e: 0.012, t: 0.12, drop: 0.02 }, Tol { e: 0.048, t: 0.2, drop: 0.08 }, Tol { e: 0.19, t: 0.35, drop: 0.3 }])
+    for l in 0..4u64 { assert orphans(r, l, m.v.len()) == 0 }
+}
+/// Triangles that look against the normals of their corners, as a share of the area.
+pub fn turned_area(m: Mesh, i: [u32]) -> f64 {
+    let bad: f64 = 0.0
+    let all: f64 = 0.0
+    let t = 0u64
+    while t < i.len() {
+        let a = m.v[i[t].to_u64()]
+        let b = m.v[i[t + 1].to_u64()]
+        let c = m.v[i[t + 2].to_u64()]
+        let n = b.p.sub(a.p).cross(c.p.sub(a.p))
+        all += n.len()
+        if n.dot(a.n.add(b.n).add(c.n)) < 0.0 { bad += n.len() }
+        t += 3
+    }
+    bad / all.max(1e-30)
+}
+test "no triangle turns its back while a smooth skin gets coarser" {
+    let g = geo.shield_skin()
+    let m = prepare(g)
+    tessellate(mut m, 5.0, 0.12)
+    let r = simplify(m, [Tol { e: 0.003, t: 0.08, drop: 0.0 }, Tol { e: 0.012, t: 0.12, drop: 0.02 }, Tol { e: 0.048, t: 0.2, drop: 0.08 }, Tol { e: 0.19, t: 0.35, drop: 0.3 }])
+    for l in 0..4u64 { assert turned_area(m, r.i[l]) < 0.0001 }
+}
+
+/// Area of the triangles that look along `d`.
+priv fn front_area(m: Mesh, i: [u32], d: geo.V3) -> f64 {
+    let s: f64 = 0.0
+    let t = 0u64
+    while t < i.len() {
+        let a = m.v[i[t].to_u64()].p
+        s += (m.v[i[t + 1].to_u64()].p.sub(a).cross(m.v[i[t + 2].to_u64()].p.sub(a)).dot(d) / 2.0).max(0.0)
+        t += 3
+    }
+    s
+}
+test "a sheet with two differently divided sides keeps its edges" {
+    let m = Mesh {}
+    let up = geo.v3(0.0, 0.0, 1.0)
+    for y in 0..3u64 { for x in 0..9u64 { for b in 0..2u64 { m.v.push(Vt { p: geo.v3(x.to_f64() * 0.2, y.to_f64() * 4.5, 0.0), n: if b == 0 { up } else { up.mul(-1.0) }, c: geo.v3(1.0, 1.0, 1.0), uv: geo.v2(0.0, 0.0), m: 0 }) } } }
+    let at = 0u32
+    for y in 0..2u32 { for x in 0..8u32 {
+        at = (y * 9 + x) * 2
+        // the front is cut along one diagonal, the back along the other
+        for i in [at, at + 2, at + 20, at, at + 20, at + 18, at + 1, at + 19, at + 3, at + 3, at + 19, at + 21] { m.i.push(i) }
+    } }
+    let r = simplify(m, [Tol { e: 0.003, t: 0.08, drop: 0.0 }])
+    assert (front_area(m, r.i[0], up) - 14.4).abs() < 0.01
+    assert (front_area(m, r.i[0], up.mul(-1.0)) - 14.4).abs() < 0.01
+}

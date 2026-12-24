@@ -1,0 +1,123 @@
+namespace geo
+
+// Self-propelled modular transporter under the booster drum: two files of twelve axle lines with a free corridor between them.
+
+const TR_GROUND: f64 = -4.30
+const TR_BOT: f64 = -2.10
+const TR_LINES: u64 = 12
+const TR_PITCH: f64 = 1.40
+
+priv fn tr_side_deck(mut h: Geo, zt: f64, len: f64) {
+    h.m("truss_black")
+    h.cbox(0.0, 0.0, zt - 0.20, 2.43, len, 0.10, 0.015)
+    h.cbox(0.0, 0.0, zt - 0.30, 0.9, len, 0.34, 0.02)
+    for x in [-1.17f64, 1.17] {
+        h.cbox(x, 0.0, zt - 0.12, 0.09, len, 0.26, 0.01)
+    }
+    h.m("grating")
+    h.box(0.0, 0.0, zt - 0.02, 2.2, len - 0.1, 0.02)
+    h.m("truss_black")
+    for i in 0..=TR_LINES {
+        h.box(0.0, -len / 2.0 + i.to_f64() * TR_PITCH, zt - 0.22, 2.36, 0.10, 0.30)
+    }
+}
+priv fn tr_side_bogies(mut h: Geo, zt: f64, len: f64) {
+    for i in 0..TR_LINES {
+        let y = -len / 2.0 + (i.to_f64() + 0.5) * TR_PITCH
+        for t in [-1.0f64, 1.0] {
+            let x = t * 0.62
+            h.m("truss_black")
+            h.cyl(v3(x, y, zt - 0.34), v3(x, y, zt - 0.47), 0.30, 0.27, 22)
+            h.beam(v3(x, y - 0.08, zt - 0.45), v3(x, y + 0.36, TR_GROUND + 0.60), 0.22, 0.16, v3(1.0, 0.0, 0.0))
+            h.beam(v3(x, y + 0.36, TR_GROUND + 0.60), v3(x, y, TR_GROUND + 0.42), 0.20, 0.15, v3(1.0, 0.0, 0.0))
+            h.m("steel_bright")
+            h.cyl(v3(x, y - 0.16, zt - 0.48), v3(x, y - 0.05, TR_GROUND + 0.55), 0.04, 0.04, 10)
+            h.m("truss_black")
+            h.cyl(v3(x, y - 0.18, zt - 0.45), v3(x, y - 0.11, TR_GROUND + 0.72), 0.065, 0.065, 12)
+            h.cyl(v3(x - 0.42, y, TR_GROUND + 0.42), v3(x + 0.42, y, TR_GROUND + 0.42), 0.09, 0.09, 14)
+            for w in [-1.0f64, 1.0] {
+                let c = x + w * 0.30
+                h.with(mt(c, y, TR_GROUND + 0.42).mul(ry(90.0))) { q =>
+                    q.m("rubber")
+                    q.revolve([v2(0.24, -0.13), v2(0.34, -0.145), v2(0.395, -0.13), v2(0.42, -0.09), v2(0.42, 0.09), v2(0.395, 0.13), v2(0.34, 0.145), v2(0.24, 0.13)], 30)
+                    q.m("steel_cast")
+                    q.revolve([v2(0.25, w * 0.10), v2(0.215, w * 0.12), v2(0.19, w * 0.05), v2(0.11, w * 0.05), v2(0.10, w * 0.15), v2(0.0, w * 0.15)], 24, Rev { flip: w < 0.0 })
+                    q.m("steel_bright")
+                    for b in 0..8u64 {
+                        let ang = b.to_f64() * TAU / 8.0
+                        let cx = 0.15 * ang.cos()
+                        let cy = 0.15 * ang.sin()
+                        q.cyl(v3(cx, cy, w * 0.05), v3(cx, cy, w * 0.08), 0.014, 0.012, 6)
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn tr_side_details(mut h: Geo, zt: f64, len: f64) {
+    for t in [-1.0f64, 1.0] {
+        let x = t * 1.225
+        h.m("hose_black")
+        h.tube([v3(t, -len / 2.0, zt - 0.40), v3(t, len / 2.0, zt - 0.40)], 0.03, 7)
+        let i = 0u64
+        while i < TR_LINES {
+            let y = -len / 2.0 + (i.to_f64() + 1.0) * TR_PITCH
+            h.m("cabinet_grey")
+            h.poly_if([v3(x, y - 0.14, zt - 0.26), v3(x, y + 0.14, zt - 0.26), v3(x, y + 0.09, zt - 0.56), v3(x, y - 0.09, zt - 0.56)], t < 0.0)
+            h.m("stand_orange")
+            h.cbox(x + t * 0.012, y + TR_PITCH * 0.5, zt - 0.16, 0.03, 0.11, 0.06, 0.006)
+            i += 2
+        }
+    }
+}
+priv fn tr_side_power(mut h: Geo, zt: f64, len: f64) {
+    h.m("truss_black")
+    h.cbox(0.0, len / 2.0 + 1.35, zt - 0.30, 2.30, 2.5, 0.95, 0.05)
+    h.m("cabinet_grey")
+    h.cbox(0.0, len / 2.0 + 1.35, zt + 0.20, 2.1, 2.3, 0.06, 0.02)
+    h.m("dark_hole")
+    for i in 0..9u64 {
+        for t in [-1.0f64, 1.0] {
+            h.box(t * 1.155, len / 2.0 + 0.55 + i.to_f64() * 0.16, zt - 0.25, 0.012, 0.09, 0.55)
+        }
+    }
+    h.m("steel_cast")
+    h.cyl(v3(0.7, len / 2.0 + 1.9, zt + 0.2), v3(0.7, len / 2.0 + 1.9, zt + 0.62), 0.07, 0.07, 14)
+    h.m("truss_black")
+    h.cbox(0.0, len / 2.0 + 0.06, zt - 0.32, 1.1, 0.16, 0.3, 0.02)
+}
+priv fn tr_side(mut h: Geo, zt: f64, len: f64) {
+    tr_side_deck(mut h, zt, len)
+    tr_side_bogies(mut h, zt, len)
+    tr_side_details(mut h, zt, len)
+    tr_side_power(mut h, zt, len)
+}
+/// Self-propelled modular transporter under the drum: two files of twelve axle lines with a free corridor between them.
+pub fn transporter() -> Geo {
+    let g = Geo.new("Transporter")
+    let zt = TR_GROUND + 1.40
+    let len = TR_LINES.to_f64() * TR_PITCH
+    for y in [-5.9f64, -2.9, 2.9, 5.9] {
+        g.m("truss_black")
+        g.ibeam(v3(-4.4, y, (zt + TR_BOT) / 2.0), v3(4.4, y, (zt + TR_BOT) / 2.0), TR_BOT - zt, 0.42, v3(0.0, 0.0, 1.0), 0.05, 0.04)
+        for x in [-3.6f64, -1.6, 1.6, 3.6] {
+            for s in [-1.0f64, 1.0] {
+                g.box(x, y + s * 0.11, (zt + TR_BOT) / 2.0, 0.03, 0.19, TR_BOT - zt - 0.1)
+            }
+        }
+        g.m("wood_pole")
+        for x in [-2.55f64, 2.55] {
+            g.box(x, y, zt + 0.012, 2.2, 0.5, 0.024)
+        }
+    }
+    for x in [-3.72f64, 3.72] {
+        g.m("truss_black")
+        g.ibeam(v3(x, -6.7, (zt + TR_BOT) / 2.0 + 0.06), v3(x, 6.7, (zt + TR_BOT) / 2.0 + 0.06), TR_BOT - zt - 0.14, 0.30, v3(0.0, 0.0, 1.0), 0.04, 0.03)
+    }
+    for s in [-1.0f64, 1.0] {
+        g.with(mt(s * 2.55, 0.0, 0.0)) { h =>
+            tr_side(mut h, zt, len)
+        }
+    }
+    g
+}

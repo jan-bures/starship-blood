@@ -1,0 +1,324 @@
+namespace geo
+
+// Engine bay of the ship, after footage from inside the bay: sheet-clad dome with its stud rows, thrust plate with the actuator wells, corrugated skirt.
+pub const SHIPAFT_SEA_R: f64 = 1.02
+pub const SHIPAFT_SEA_Z: f64 = 0.32
+pub const SHIPAFT_SEA_A: [f64; 3] = [0.0, 120.0, 240.0]
+pub const SHIPAFT_VAC_R: f64 = 2.98
+pub const SHIPAFT_VAC_Z: f64 = 0.3
+pub const SHIPAFT_VAC_A: [f64; 3] = [60.0, 180.0, 300.0]
+
+const SHIPAFT_RP: f64 = 1.86
+const SHIPAFT_DOME: [V2; 9] = [V2 { x: 1.86, y: 3.535 }, V2 { x: 2.05, y: 3.66 }, V2 { x: 2.3, y: 3.86 }, V2 { x: 2.6, y: 4.13 }, V2 { x: 3.0, y: 4.53 }, V2 { x: 3.4, y: 4.96 }, V2 { x: 3.8, y: 5.42 }, V2 { x: 4.15, y: 5.88 }, V2 { x: 4.46, y: 6.4 }]
+
+@derive(Copy)
+priv struct ShipaftSpan { ok: bool, a0: f64, a1: f64 }
+
+/// Height of the clad dome and thrust plate at radius r.
+pub fn shipaft_zs(r: f64) -> f64 {
+    if r < SHIPAFT_RP { 3.46 + 0.04 * r } else { lut(SHIPAFT_DOME, r) }
+}
+
+priv fn shipaft_dot(mut g: Geo, x: f64, y: f64, r: f64, h: f64, m: str) {
+    let z = shipaft_zs(hyp(x, y)) - (if h > 0.02 { 0.017 } else { 0.0 })
+    g.m(m)
+    g.sphere(x, y, z - 0.002, r, 7, 3, 0.7)
+}
+priv fn shipaft_near_vac(x: f64, y: f64, m: f64) -> bool {
+    for a in SHIPAFT_VAC_A {
+        let vx = SHIPAFT_VAC_R * (a * D2R).cos()
+        let vy = SHIPAFT_VAC_R * (a * D2R).sin()
+        if hyp(x - vx, y - vy) < m { return true }
+    }
+    false
+}
+priv fn shipaft_free(x: f64, y: f64, m: f64) -> bool {
+    for a in SHIPAFT_SEA_A {
+        let e = cylp(SHIPAFT_SEA_R, a, 0.0)
+        if hyp(x - e.x, y - e.y) < 0.40 + m { return false }
+        for w in [1.0f64, -1.0] {
+            let p = radial(SHIPAFT_SEA_R, a, 0.0).pt(v3(WELL_X, WELL_Y * w, 0.0))
+            if hyp(x - p.x, y - p.y) < 0.345 + m { return false }
+        }
+    }
+    true
+}
+priv fn shipaft_run(v: f64, c: f64, sn: f64) -> ShipaftSpan {
+    let a0 = 0.0
+    let a1 = 0.0
+    let on = false
+    let u: f64 = 0.20
+    while u < 1.80 {
+        let ok = hyp(u, v) < 1.79 && shipaft_free(u * c - v * sn, u * sn + v * c, -0.02)
+        if ok && !on {
+            a0 = u
+            on = true
+        }
+        if ok { a1 = u }
+        if !ok && on {
+            if a1 - a0 > 0.22 && a1 > 1.2 { break }
+            on = false
+        }
+        u += 0.01
+    }
+    if a1 - a0 > 0.12 && a1 > 1.2 { ShipaftSpan { ok: true, a0, a1 } } else { ShipaftSpan { ok: false, a0: 0.0, a1: 0.0 } }
+}
+priv fn shipaft_other(x: f64, y: f64, me: u64, m: f64, wells: [V3], hub: V3) -> bool {
+    for i in 0..2u64 {
+        if i != me && hyp(x - wells[i].x, y - wells[i].y) < 0.235 + m { return true }
+    }
+    if me != 2 && hyp(x - hub.x, y - hub.y) < 0.30 + m { return true }
+    false
+}
+
+/// Engine bay of the ship: skirt, clad dome, thrust plate, steering-engine hardware and actuators.
+pub fn ship_aft(mut s: Scene, parent: i32) -> i32 {
+    let g = Geo.new("Ship_AftBay")
+    let rnd = Rng.new(41)
+    let segs = 160u64
+    // skirt: hat stringers and hoops
+    g.m("skirt_steel")
+    g.revolve_x([v2(SR - 0.02, 0.0), v2(SR - 0.02, 6.4)], [], segs, Rev { flip: true }, { a => a / 360.0 * 20.0 }, { i, _ => if i == 0 { 0.0 } else { 6.4 } }, { _, _, _ => 0.0 })
+    let nstr = 134u64
+    let rw = SR - 0.02
+    for i in 0..nstr {
+        g.with(rz(360.0 * i.to_f64() / nstr.to_f64())) { h =>
+            h.m("skirt_steel")
+            h.shade(0.82 + 0.36 * rnd.next())
+            let pr: [V2; 4] = [v2(rw + 0.004, -0.064), v2(rw - 0.062, -0.040), v2(rw - 0.062, 0.040), v2(rw + 0.004, 0.064)]
+            let a: Vec<u32> = []
+            let b: Vec<u32> = []
+            for p in pr { a.push(h.v(p.x, p.y, 0.16)) }
+            for p in pr { b.push(h.v(p.x, p.y, 6.25)) }
+            for j in 0..3u64 { h.f([a[j + 1], a[j], b[j], b[j + 1]]) }
+            h.f([a[0], a[1], a[2], a[3]])
+            h.shade(1.0)
+        }
+    }
+    for z in [1.55f64, 2.95, 4.35, 5.7] {
+        g.m("skirt_steel")
+        g.revolve([v2(rw, z - 0.035), v2(rw - 0.115, z - 0.030), v2(rw - 0.120, z - 0.022), v2(rw - 0.120, z + 0.022), v2(rw - 0.115, z + 0.030), v2(rw, z + 0.035)], segs, Rev { flip: true })
+    }
+    g.m("steel_sheet")
+    g.revolve([v2(rw, 0.02), v2(rw - 0.10, 0.02), v2(rw - 0.10, 0.15), v2(rw, 0.17)], segs, Rev { flip: true })
+    let ports: [V2; 4] = [v2(38.0, 4.05), v2(158.0, 3.6), v2(276.0, 4.1), v2(203.0, 2.3)]
+    for p in ports {
+        g.with(radial(rw - 0.07, p.x, p.y)) { h =>
+            h.m("steel_cast")
+            h.cbox(-0.03, 0.0, 0.0, 0.06, 0.20, 0.20, 0.008)
+            h.m("dark_hole")
+            h.cbox(-0.062, 0.0, 0.0, 0.008, 0.11, 0.11, 0.002)
+            h.m("steel_tube")
+            h.pipe([v3(-0.03, 0.10, 0.0), v3(-0.03, 0.16, 0.0), v3(0.0, 0.20, 0.1), v3(0.0, 0.20, 0.9)], 0.012, 0.05, 7)
+        }
+    }
+    // dome: overlapping hand-laid sheets
+    // the backing starts inside the wall, so that no light comes past the rim
+    let dome: Vec<V2> = [v2(rw + 0.004, 6.392), v2(4.46, 6.41)]
+    for i in 0..8u64 {
+        let p = SHIPAFT_DOME[7 - i]
+        dome.push(v2(p.x, p.y + 0.012))
+    }
+    g.m("bay_sheet")
+    g.revolve(dome, segs, Rev { flip: true })
+    let rows: [f64; 6] = [1.86, 2.02, 2.62, 3.24, 3.86, 4.44]
+    for k in 0..5u64 {
+        let r0 = rows[k]
+        let r1 = rows[k + 1]
+        let n = if k != 0 { jround(TAU * (r0 + r1) / 2.0 / 0.58).to_u64() } else { 24u64 }
+        let f = rnd.next() * 9.0
+        for i in 0..n {
+            g.m(if k != 0 { "bay_sheet" } else { "bay_flange" })
+            g.shade(if k != 0 { 0.74 + 0.42 * rnd.next() } else { 0.8 + 0.3 * rnd.next() })
+            let d = 0.001 + 0.006 * rnd.next()
+            let a0 = f + 360.0 * i.to_f64() / n.to_f64()
+            let a1 = f + 360.0 * (i.to_f64() + 1.0) / n.to_f64() + 0.25
+            let m = 5u64
+            for j in 0..m {
+                let u = a0 + (a1 - a0) * j.to_f64() / m.to_f64()
+                let v = a0 + (a1 - a0) * (j.to_f64() + 1.0) / m.to_f64()
+                for e in 0..3u64 {
+                    let p = r0 + (r1 - r0) * e.to_f64() / 3.0
+                    let o = r0 + (r1 - r0) * (e.to_f64() + 1.0) / 3.0
+                    g.poly([cylp(o, u, shipaft_zs(o) - d), cylp(p, u, shipaft_zs(p) - d), cylp(p, v, shipaft_zs(p) - d), cylp(o, v, shipaft_zs(o) - d)])
+                }
+                // the edges of the sheet reach up to the backing
+                g.poly_rev([cylp(r1, u, shipaft_zs(r1) + 0.014), cylp(r1, u, shipaft_zs(r1) - d), cylp(r1, v, shipaft_zs(r1) - d), cylp(r1, v, shipaft_zs(r1) + 0.014)])
+                g.poly([cylp(r0, u, shipaft_zs(r0) + 0.014), cylp(r0, u, shipaft_zs(r0) - d), cylp(r0, v, shipaft_zs(r0) - d), cylp(r0, v, shipaft_zs(r0) + 0.014)])
+            }
+            for e in 0..3u64 {
+                let p = r0 + (r1 - r0) * e.to_f64() / 3.0
+                let o = r0 + (r1 - r0) * (e.to_f64() + 1.0) / 3.0
+                g.poly([cylp(p, a0, shipaft_zs(p) + 0.014), cylp(o, a0, shipaft_zs(o) + 0.014), cylp(o, a0, shipaft_zs(o) - d), cylp(p, a0, shipaft_zs(p) - d)])
+                g.poly_rev([cylp(p, a1, shipaft_zs(p) + 0.014), cylp(o, a1, shipaft_zs(o) + 0.014), cylp(o, a1, shipaft_zs(o) - d), cylp(p, a1, shipaft_zs(p) - d)])
+            }
+        }
+    }
+    g.shade(1.0)
+    let krow = 0u64
+    let rr: f64 = 1.94
+    while rr < 4.36 {
+        let n = jround(TAU * rr / 0.172).to_u64()
+        for i in 0..n {
+            let p = cylp(rr, 360.0 * (i.to_f64() + (if krow % 2 != 0 { 0.5 } else { 0.0 })) / n.to_f64(), 0.0)
+            if !shipaft_near_vac(p.x, p.y, 0.60) { shipaft_dot(mut g, p.x, p.y, 0.015, 0.012, "stud_pale") }
+        }
+        rr += if krow != 0 { 0.185 } else { 0.13 }
+        krow += 1
+    }
+    // vacuum engine collars: flange on the cladding and a rubber boot down to the engine head
+    for a in SHIPAFT_VAC_A {
+        let p = cylp(SHIPAFT_VAC_R, a, 0.0)
+        g.m("bay_flange")
+        hug(mut g, p.x, p.y, [v2(0.60, 0.0), v2(0.60, 0.016), v2(0.46, 0.016), v2(0.45, 0.0)], 56, 0.0, 360.0, shipaft_zs)
+        for i in 0..36u64 {
+            let t = 10.0 * i.to_f64() * D2R
+            shipaft_dot(mut g, p.x + 0.53 * t.cos(), p.y + 0.53 * t.sin(), 0.014, 0.012, "stud_pale")
+        }
+    }
+    for a in SHIPAFT_VAC_A {
+        g.with(radial(SHIPAFT_VAC_R, a, SHIPAFT_VAC_Z)) { h =>
+            h.m("rubber")
+            h.revolve_x([v2(0.25, 3.98), v2(0.262, 3.96), v2(0.30, 4.0), v2(0.36, 4.12), v2(0.43, 4.32), v2(0.47, 4.6), v2(0.48, 5.1)], [], 48, Rev {}, { az => az / 360.0 }, { _, s => s }, { az, i, _ => if i > 1 && i < 6 { 0.008 * (az * D2R * 18.0).cos() } else { 0.0 } })
+            h.m("steel_cast")
+            h.cyl(v3(0.0, 0.0, 4.36), v3(0.0, 0.0, 5.0), 0.19, 0.26, 28)
+        }
+    }
+    // thrust plate: dark paint, bare corrugated sheets in the three gaps, stud field towards the middle
+    g.m("bay_paint")
+    g.revolve([v2(SHIPAFT_RP, shipaft_zs(SHIPAFT_RP)), v2(1.4, shipaft_zs(1.4)), v2(0.9, shipaft_zs(0.9)), v2(0.4, shipaft_zs(0.4)), v2(0.0, shipaft_zs(0.0))], segs, Rev { flip: true })
+    for a in SHIPAFT_VAC_A {
+        g.with(rz(a)) { h =>
+            h.m("bay_ribbed")
+            let ww = 0.112
+            let kk = 8u64
+            let nu = 6u64
+            let c = (a * D2R).cos()
+            let sn = (a * D2R).sin()
+            for jj in 0..13u64 {
+                let j = jj.to_f64() - 6.0
+                let v0 = (j - 0.5) * ww
+                let spa = shipaft_run(v0, c, sn)
+                let spb = shipaft_run(v0 + ww, c, sn)
+                if !spa.ok || !spb.ok { continue }
+                let ring: Vec<Vec<u32>> = []
+                for e in 0..=nu {
+                    let row: Vec<u32> = []
+                    for i in 0..=kk {
+                        let t = i.to_f64() / kk.to_f64()
+                        let v = v0 + ww * t
+                        let lo = spa.a0 + (spb.a0 - spa.a0) * t
+                        let hi1 = spa.a1 + (spb.a1 - spa.a1) * t
+                        let f = if e == 0 { 0.0 } else if e == nu { 1.0 } else { 0.06 + 0.88 * (e.to_f64() - 1.0) / (nu.to_f64() - 2.0) }
+                        let u = lo + (hi1 - lo) * f
+                        let d = 0.008 + (if e != 0 && e < nu { 0.020 * (PI * t).sin().pow(1.4) } else { 0.0 })
+                        row.push(h.v(u, v, shipaft_zs(hyp(u, v)) - 0.004 - d))
+                    }
+                    ring.push(move row)
+                }
+                for e in 0..nu {
+                    for i in 0..kk { h.f([ring[e][i], ring[e][i + 1], ring[e + 1][i + 1], ring[e + 1][i]]) }
+                }
+            }
+        }
+    }
+    g.m("bay_flange")
+    g.shade(0.85)
+    hug(mut g, 0.0, 0.0, [v2(1.90, -0.02), v2(1.90, 0.012), v2(1.885, 0.018), v2(1.755, 0.018), v2(1.750, 0.004)], 144, 0.0, 360.0, shipaft_zs)
+    g.shade(1.0)
+    for i in 0..76u64 {
+        let p = cylp(1.82, 360.0 * i.to_f64() / 76.0, 0.0)
+        shipaft_dot(mut g, p.x, p.y, 0.012, 0.03, "stud_pale")
+    }
+    let rk = 0u64
+    let rad: f64 = 0.16
+    while rad < 1.80 {
+        let n = jround(TAU * rad / 0.145).max(4.0).to_u64()
+        for i in 0..n {
+            let p = cylp(rad, 360.0 * (i.to_f64() + (if rk % 2 != 0 { 0.5 } else { 0.0 })) / n.to_f64(), 0.0)
+            if shipaft_free(p.x, p.y, 0.03) && (rad < 0.75 || rnd.next() < 0.55) { shipaft_dot(mut g, p.x, p.y, 0.011, 0.012, "stud_pale") }
+        }
+        rad += 0.14
+        rk += 1
+    }
+    // steering engines: flanges with two rows of studs, boot, handle and flexible lines
+    for e in 0..3u64 {
+        let a = SHIPAFT_SEA_A[e]
+        let bas = radial(SHIPAFT_SEA_R, a, 0.0)
+        let wells: [V3; 2] = [bas.pt(v3(WELL_X, WELL_Y, 0.0)), bas.pt(v3(WELL_X, -WELL_Y, 0.0))]
+        let hub = bas.pt(v3(0.0, 0.0, 0.0))
+        let web: [V3; 4] = [bas.pt(v3(0.02, -0.28, 0.0)), bas.pt(v3(0.60, -0.30, 0.0)), bas.pt(v3(0.60, 0.30, 0.0)), bas.pt(v3(0.02, 0.28, 0.0))]
+        g.m("bay_paint")
+        g.shade(0.7)
+        let face: Vec<u32> = []
+        for p in web { face.push(g.v(p.x, p.y, shipaft_zs(hyp(p.x, p.y)) - 0.006)) }
+        g.frev(face)
+        g.shade(1.0)
+        let centres: [V3; 3] = [wells[0], wells[1], hub]
+        for i in 0..3u64 {
+            let c = centres[i]
+            let r0 = if i == 2 { 0.29 } else { 0.222 }
+            let r1 = if i == 2 { 0.395 } else { 0.345 }
+            g.m("bay_flange")
+            g.shade(1.0 - 0.08 * i.to_f64())
+            hug(mut g, c.x, c.y, [v2(r1, 0.0), v2(r1, 0.012 + 0.003 * i.to_f64()), v2(r1 - 0.008, 0.017 + 0.003 * i.to_f64()), v2(r0, 0.017 + 0.003 * i.to_f64()), v2(r0, -0.05)], 56, 0.0, 360.0, shipaft_zs)
+            g.shade(1.0)
+            if i == 2 {
+                shipaft_flange_studs(mut g, c, 0.322, 30, 0.0, i, wells, hub)
+                shipaft_flange_studs(mut g, c, 0.366, 34, 0.5, i, wells, hub)
+            } else {
+                shipaft_flange_studs(mut g, c, 0.258, 24, 0.0, i, wells, hub)
+                shipaft_flange_studs(mut g, c, 0.308, 28, 0.5, i, wells, hub)
+            }
+            if i < 2 {
+                g.m("dark_hole")
+                hug(mut g, c.x, c.y, [v2(0.223, 0.004), v2(0.0, -0.02)], 24, 0.0, 360.0, shipaft_zs)
+            }
+        }
+        g.with(radial(SHIPAFT_SEA_R, a, SHIPAFT_SEA_Z)) { h =>
+            let zp = shipaft_zs(SHIPAFT_SEA_R) - SHIPAFT_SEA_Z
+            h.m(if e == 1 { "boot" } else { "rubber" })
+            h.revolve_x([v2(0.196, 2.872), v2(0.206, 2.866), v2(0.222, 2.884), v2(0.246, 2.94), v2(0.262, 3.02), v2(0.268, zp - 0.05), v2(0.285, zp - 0.02), v2(0.292, zp)], [], 48, Rev {}, { az => az / 360.0 }, { _, s => s }, { az, i, _ => if e == 1 && i > 1 && i < 6 { 0.006 * (az * D2R * 9.0).sin() } else { 0.0 } })
+            h.m("steel_cast")
+            h.torus(0.209, 0.008, 2.880, 48, 6)
+            h.m("steel_tube")
+            h.pipe([cylp(0.262, 12.0, 3.02), cylp(0.300, 10.0, 3.03), cylp(0.300, -14.0, 3.03), cylp(0.262, -16.0, 3.02)], 0.008, 0.02, 7)
+            // fuel feed at the inboard side, two flexible lines and the drain
+            let zi = shipaft_zs(SHIPAFT_SEA_R - 0.52) - SHIPAFT_SEA_Z
+            h.m("eng_black")
+            h.pipe([v3(-0.09, 0.13, 2.37), v3(-0.24, 0.22, 2.42), v3(-0.42, 0.10, 2.50), v3(-0.52, 0.0, 2.66), v3(-0.52, 0.0, zi)], 0.06, 0.11, 14)
+            h.m("steel_braid")
+            h.cyl(v3(-0.52, 0.0, 2.76), v3(-0.52, 0.0, 2.98), 0.068, 0.068, 16)
+            h.m("steel_cast")
+            h.cyl(v3(-0.52, 0.0, zi - 0.05), v3(-0.52, 0.0, zi), 0.11, 0.11, 24)
+            h.cyl(v3(-0.52, 0.0, 2.735), v3(-0.52, 0.0, 2.765), 0.082, 0.082, 18)
+            h.m("steel_braid")
+            h.pipe([v3(-0.20, -0.50, shipaft_zs(SHIPAFT_SEA_R - 0.2) - SHIPAFT_SEA_Z), v3(-0.20, -0.50, zp - 0.10), v3(-0.10, -0.50 * 1.12, zp - 0.24), v3(-0.02, -0.50 * 0.95, 2.82), v3(-0.04, -0.50 * 0.62, 2.70), v3(-0.05, -0.40 * 0.5, 2.62)], 0.020, 0.10, 10)
+            h.pipe([v3(-0.20, 0.52, shipaft_zs(SHIPAFT_SEA_R - 0.2) - SHIPAFT_SEA_Z), v3(-0.20, 0.52, zp - 0.10), v3(-0.10, 0.52 * 1.12, zp - 0.24), v3(-0.02, 0.52 * 0.95, 2.82), v3(-0.04, 0.52 * 0.62, 2.70), v3(-0.05, 0.36 * 0.5, 2.62)], 0.014, 0.10, 10)
+            h.m("steel_cast")
+            for y in [-0.50f64, 0.52] { h.cyl(v3(-0.20, y, zp - 0.04), v3(-0.20, y, zp), 0.036, 0.036, 14) }
+            h.m("eng_black")
+            h.pipe([v3(-0.08, -0.12, 2.36), v3(-0.24, -0.31, 2.42), v3(-0.33, -0.36, 2.62), v3(-0.33, -0.36, zp)], 0.045, 0.11, 14)
+        }
+    }
+    let gi = s.geo(move g)
+    let seats: Vec<Seat> = []
+    for a in SHIPAFT_SEA_A {
+        let m = radial(SHIPAFT_SEA_R, a, SHIPAFT_SEA_Z)
+        let p = radial(SHIPAFT_SEA_R, a, 0.0).pt(v3(WELL_X, WELL_Y, 0.0))
+        seats.push(Seat { m, zw: shipaft_zs(hyp(p.x, p.y)) - SHIPAFT_SEA_Z - 0.018 })
+    }
+    actuators(mut s, parent, "Ship_AftBay", gi, seats, 9)
+}
+priv fn shipaft_flange_studs(mut g: Geo, c: V3, r: f64, k: u64, f: f64, me: u64, wells: [V3], hub: V3) {
+    for j in 0..k {
+        let t = TAU * (j.to_f64() + f) / k.to_f64()
+        let x = c.x + r * t.cos()
+        let y = c.y + r * t.sin()
+        if !shipaft_other(x, y, me, 0.015, wells, hub) {
+            g.m("stud_pale")
+            let z = shipaft_zs(hyp(x, y)) - 0.018
+            g.sphere(x, y, z, 0.0145, 7, 4, 0.85)
+        }
+    }
+}

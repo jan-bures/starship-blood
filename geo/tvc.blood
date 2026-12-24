@@ -1,0 +1,158 @@
+namespace geo
+
+// Thrust vector hardware of both stages, shaped after footage of the three centre engines of a ship swinging through their range.
+// Every steering engine hangs from a bearing in a rubber boot and is pushed by two electric actuators that come out of round wells on its outward side.
+/// In the axes of an engine (x = away from the centre line of the vehicle): well centres, actuator lugs and the height of the pivot.
+pub const WELL_X: f64 = 0.442
+pub const WELL_Y: f64 = 0.470
+const LUG: V3 = V3 { x: 0.215, y: 0.235, z: 1.99 }
+pub const PIVOT: f64 = 2.80
+/// Surface of a part turned about x, y that follows a sloping face `zf(radius)`: profile (radius, height below the face), from the rim inwards.
+pub fn hug(mut g: Geo, x: f64, y: f64, prof: [V2], seg: u64, a0: f64, a1: f64, zf: f64 -> f64) {
+    let full = a1 - a0 > 359.9
+    let n = if full { seg } else { seg + 1 }
+    let at: Vec<u32> = []
+    for p in prof {
+        at.push(g.p.len().to_u32())
+        if p.x < 0.000001 { g.v(x, y, zf(hyp(x, y)) - p.y) } else {
+            for i in 0..n {
+                let a = (a0 + (a1 - a0) * i.to_f64() / seg.to_f64()) * D2R
+                let px = x + p.x * a.cos()
+                let py = y + p.x * a.sin()
+                g.v(px, py, zf(hyp(px, py)) - p.y)
+            }
+        }
+    }
+    for k in 0..prof.len() - 1 {
+        let a = at[k]
+        let b = at[k + 1]
+        for i in 0..seg.to_u32() {
+            let j = if full { (i + 1) % seg.to_u32() } else { i + 1 }
+            if prof[k + 1].x < 0.000001 { g.f([b, a + j, a + i]) } else { g.f([b + i, b + j, a + j, a + i]) }
+        }
+    }
+}
+/// Radius of the housing (y) along its length (x), measured from the mounting face.
+priv fn horn(l: f64) -> [V2; 14] { [v2(-0.16, 0.196), v2(0.24, 0.198), v2(0.29, 0.194), v2(0.34, 0.180), v2(0.40, 0.160), v2(0.45, 0.150), v2(0.52, 0.143), v2(l * 0.62, 0.126), v2(l * 0.76, 0.108), v2(l * 0.83, 0.101), v2(l * 0.845, 0.104), v2(l * 0.875, 0.104), v2(l * 0.88, 0.094), v2(l * 0.88, 0.060)] }
+const NO: [u32; 26] = [35, 49, 21, 46, 18, 52, 27, 61, 33, 40, 14, 58, 25, 67, 30, 44, 12, 55, 38, 63, 16, 71, 29, 47, 53, 19]
+/// Housing: origin on the mounting face, +z towards the engine, +x outwards.
+priv fn housing(l: f64) -> Geo {
+    let g = Geo.new("TVC_Actuator")
+    let h = horn(l)
+    let pr: Vec<V2> = [v2(h[13 - i].y, h[13 - i].x) for i in 0..14u64]
+    g.m("tvc_black")
+    g.revolve(pr, 40, Rev { flip: true })
+    g.m("rubber")
+    g.revolve([v2(0.200, -0.015), v2(0.212, -0.004), v2(0.214, 0.012), v2(0.206, 0.020), v2(0.197, 0.020)], 40)
+    g.m("eng_dark")
+    for i in 0..12u64 {
+        let p = cylp(0.099, 30.0 * i.to_f64(), l * 0.86)
+        g.cyl(v3(p.x * 1.045, p.y * 1.045, p.z), v3(p.x * 1.10, p.y * 1.10, p.z), 0.006, 0.005, 6, Cyl { cap0: false })
+    }
+    // connector block and its cable back into the well
+    g.with(radial(0.146, 118.0, 0.52)) { h =>
+        h.m("eng_dark")
+        h.cbox(0.02, 0.0, 0.0, 0.05, 0.07, 0.11, 0.008)
+        h.m("hose_black")
+        h.pipe([v3(0.035, 0.0, -0.05), v3(0.045, 0.0, -0.12), v3(0.085, 0.01, -0.22), v3(0.085, 0.015, -0.5)], 0.011, 0.06, 7)
+    }
+    g
+}
+/// Rod: origin on the engine lug, +z back into the housing.
+priv fn rod() -> Geo {
+    let g = Geo.new("TVC_Rod")
+    g.m("steel_bright")
+    g.cyl(v3(0.0, 0.0, 0.06), v3(0.0, 0.0, 0.52), 0.046, 0.046, 20)
+    g.m("eng_dark")
+    g.revolve([v2(0.0, -0.052), v2(0.05, -0.045), v2(0.062, -0.02), v2(0.062, 0.05), v2(0.052, 0.08), v2(0.046, 0.085)], 24)
+    g.m("steel_cast")
+    g.cyl(v3(0.0, -0.062, 0.0), v3(0.0, 0.062, 0.0), 0.024, 0.024, 14)
+    g
+}
+priv fn horn_r(l: f64, s: f64) -> f64 {
+    let p = horn(l)
+    for i in 1..14u64 {
+        if s <= p[i].x {
+            let d = p[i].x - p[i - 1].x
+            return p[i - 1].y + (p[i].y - p[i - 1].y) * (s - p[i - 1].x) / (if d == 0.0 { 1.0 } else { d })
+        }
+    }
+    0.1
+}
+priv fn label(l: f64, num: u32) -> Geo {
+    let g = Geo.new("TVC_Label_$num")
+    g.m("stencil")
+    text(mut g, "$num", 0.075, Txt { w: 1.05, sub: 0.15 }) { x, y =>
+        let s = 0.50 - y
+        let r = horn_r(l, s) + 0.0004
+        let a = -x / r
+        v3(r * a.cos(), r * a.sin(), s)
+    }
+    g
+}
+/// An engine with actuators: its transform and the height of the mounting face above its exit plane.
+@derive(Copy)
+pub struct Seat { pub m: M4, pub zw: f64 }
+/// All actuators of a list of engines, under a node with the given name and mesh. `plus` is added to the numbers on the housings.
+pub fn actuators(mut s: Scene, parent: i32, name: str, geo: i32, e: [Seat], plus: u32) -> i32 {
+    let root = s.node(name, parent, geo)
+    let r = s.geo(rod())
+    let ls: Vec<f64> = []
+    let hs: Vec<i32> = []
+    let k = 0u64
+    for q in e {
+        for y in [1.0f64, -1.0] {
+            let d = v3(WELL_X - LUG.x, WELL_Y - LUG.y, q.zw - LUG.z)
+            let l = d.len()
+            let hi = -1i32
+            for i in 0..ls.len() { if (ls[i] - l).abs() < 0.0005 { hi = hs[i] } }
+            if hi < 0 {
+                hi = s.geo(housing(l))
+                ls.push(l)
+                hs.push(hi)
+            }
+            let w = q.m.pt(v3(WELL_X, WELL_Y * y, q.zw))
+            let p = q.m.pt(v3(LUG.x, LUG.y * y, LUG.z))
+            let n = s.node("TVC", root, hi, along(w, p, q.m.x))
+            s.one(n, label(l, NO[k % 26] + plus))
+            s.node("TVC_Rod", root, r, along(p, w, q.m.x))
+            k += 1
+        }
+    }
+    root
+}
+/// Mounting flange of a well: open bore, ring and studs on a sloping face.
+pub fn well(mut g: Geo, x: f64, y: f64, zf: f64 -> f64, r1: f64 = 0.262, mat: str = "steel_cast", seg: u64 = 40) {
+    g.m("dark_hole")
+    hug(mut g, x, y, [v2(0.222, 0.001), v2(0.0, -0.03)], seg, 0.0, 360.0, zf)
+    g.m(mat)
+    hug(mut g, x, y, [v2(r1, 0.0), v2(r1, 0.018), v2(r1 - 0.006, 0.023), v2(0.222, 0.023), v2(0.216, 0.012), v2(0.216, -0.05)], seg, 0.0, 360.0, zf)
+}
+/// Bearing block between the engine head and the stage: pale casting with round lightening holes. `z` maps engine heights, seg is the number of sides.
+pub fn bearing(mut g: Geo, z: f64 -> f64, seg: u64 = 48) {
+    let p: [V2; 9] = [v2(0.150, z(2.600)), v2(0.156, z(2.618)), v2(0.158, z(2.66)), v2(0.172, z(2.75)), v2(0.187, z(2.83)), v2(0.190, z(2.872)), v2(0.184, z(2.892)), v2(0.10, z(2.898)), v2(0.0, z(2.898))]
+    g.m("gimbal_cast")
+    g.revolve_x(p, [], seg, Rev {}, { a => a / 360.0 }, { _, s => s }, { a, i, _ => if i > 0 && i < 6 { 0.007 * (4.0 * a * D2R).cos() } else { 0.0 } })
+    let h = z(2.79)
+    let rr = 0.18
+    for i in 1..9u64 {
+        if h <= p[i].y {
+            let d = p[i].y - p[i - 1].y
+            rr = p[i - 1].x + (p[i].x - p[i - 1].x) * (h - p[i - 1].y) / (if d == 0.0 { 1.0 } else { d })
+            break
+        }
+    }
+    for i in 0..8u64 {
+        g.with(radial(rr - 0.004, 45.0 * i.to_f64() + 22.5, h).mul(ry(-11.0))) { w =>
+            w.m("gimbal_cast")
+            w.cyl(v3(-0.02, 0.0, 0.0), v3(0.009, 0.0, 0.0), 0.036, 0.034, 20, Cyl { cap0: false })
+            w.m("dark_hole")
+            w.cyl(v3(0.004, 0.0, 0.0), v3(0.0096, 0.0, 0.0), 0.0255, 0.0255, 18, Cyl { cap0: false })
+        }
+    }
+    g.m("steel_cast")
+    for i in 0..24u64 {
+        let p = cylp(0.166, 15.0 * i.to_f64(), z(2.612))
+        g.cyl(p, v3(p.x, p.y, p.z + 0.012), 0.007, 0.006, 6, Cyl { cap0: false })
+    }
+}

@@ -1,0 +1,164 @@
+namespace tools
+
+/// Vertex of a triangle mesh.
+@derive(Copy)
+pub struct Vt { pub p: geo.V3, pub n: geo.V3, pub c: geo.V3, pub uv: geo.V2, pub m: u8, pub la: [f32; 4] = [0.0; 4], pub lb: [f32; 4] = [0.0; 4], pub l: u8 = 3, pub mark: bool = false }
+pub struct Mesh { pub v: Vec<Vt> = [], pub i: Vec<u32> = [] }
+fn Mesh.tris(m: Mesh) -> u64 { m.i.len() / 3 }
+
+const COS38: f64 = 0.788010753606722
+
+/// Triangles with corner normals: faces that meet at less than 38 degrees are smoothed, equal corners are welded.
+pub fn prepare(g: geo.Geo) -> Mesh {
+    let nf = g.fs.len()
+    let nc = g.fv.len()
+    let nv = g.p.len()
+    let fnn: Vec<geo.V3> = Vec.with_capacity(nf)
+    let start: Vec<u32> = Vec.with_capacity(nf + 1)
+    let cf: Vec<u32> = Vec.with_capacity(nc)
+    let ang: Vec<f64> = Vec.with_capacity(nc)
+    let o = 0u64
+    for f in 0..nf {
+        let k = g.fs[f].to_u64()
+        start.push(o.to_u32())
+        let s = geo.v3(0.0, 0.0, 0.0)
+        for i in 0..k {
+            let a = g.p[g.fv[o + i].to_u64()]
+            let b = g.p[g.fv[o + (i + 1) % k].to_u64()]
+            s = geo.v3(s.x + (a.y - b.y) * (a.z + b.z), s.y + (a.z - b.z) * (a.x + b.x), s.z + (a.x - b.x) * (a.y + b.y))
+        }
+        fnn.push(s.norm())
+        for i in 0..k {
+            let c = g.p[g.fv[o + i].to_u64()]
+            let u = g.p[g.fv[o + (i + k - 1) % k].to_u64()].sub(c)
+            let w = g.p[g.fv[o + (i + 1) % k].to_u64()].sub(c)
+            let l = u.len() * w.len()
+            cf.push(f.to_u32())
+            ang.push((u.dot(w) / (if l == 0.0 { 1.0 } else { l })).max(-1.0).min(1.0).acos() + 0.0001)
+        }
+        o += k
+    }
+    start.push(o.to_u32())
+    let head: Vec<i32> = Vec.filled(nv, -1)
+    let next: Vec<i32> = Vec.filled(nc, -1)
+    for q in 0..nc {
+        let c = nc - 1 - q
+        next[c] = head[g.fv[c].to_u64()]
+        head[g.fv[c].to_u64()] = c.to_i32()
+    }
+    let out = Mesh {}
+    let id: Vec<u32> = Vec.filled(nc, 0xFFFFFFFFu32)
+    let nrm: Vec<geo.V3> = Vec.with_capacity(nc)
+    for c in 0..nc {
+        let a = fnn[cf[c].to_u64()]
+        let s = geo.v3(0.0, 0.0, 0.0)
+        let e = head[g.fv[c].to_u64()]
+        while e >= 0 {
+            let b = fnn[cf[e.to_u64()].to_u64()]
+            if a.dot(b) >= COS38 { s = s.mad(b, ang[e.to_u64()]) }
+            e = next[e.to_u64()]
+        }
+        nrm.push(s.norm())
+    }
+    for c in 0..nc {
+        let f = cf[c].to_u64()
+        let v = g.fv[c].to_u64()
+        let col = if g.vc.len() > 0 { g.vc[v] } else { g.fc[f] }
+        let e = head[v]
+        while e >= 0 && e < c.to_i32() {
+            let q = e.to_u64()
+            let h = cf[q].to_u64()
+            if g.fm[h] == g.fm[f] && l1(nrm[q], nrm[c]) < 0.004 && l1(g.fc[h], g.fc[f]) < 0.0001 && (g.uv[q].x - g.uv[c].x).abs() + (g.uv[q].y - g.uv[c].y).abs() < 0.00001 {
+                id[c] = id[q]
+                break
+            }
+            e = next[q]
+        }
+        if id[c] == 0xFFFFFFFF {
+            id[c] = out.v.len().to_u32()
+            out.v.push(Vt { p: g.p[v], n: nrm[c], c: col, uv: g.uv[c], m: g.fm[f] })
+        }
+    }
+    for f in 0..nf {
+        let s = start[f].to_u64()
+        let k = g.fs[f].to_u64()
+        if k == 3 { tri(mut out, id[s], id[s + 1], id[s + 2]) } else if k == 4 {
+            // the shorter diagonal, unless it lies outside
+            let a = g.p[g.fv[s].to_u64()]
+            let b = g.p[g.fv[s + 1].to_u64()]
+            let c = g.p[g.fv[s + 2].to_u64()]
+            let d = g.p[g.fv[s + 3].to_u64()]
+            let n = fnn[f]
+            let ok0 = b.sub(a).cross(c.sub(a)).dot(n) >= 0.0 && c.sub(a).cross(d.sub(a)).dot(n) >= 0.0
+            let ok1 = c.sub(b).cross(d.sub(b)).dot(n) >= 0.0 && d.sub(b).cross(a.sub(b)).dot(n) >= 0.0
+            if ok0 && (!ok1 || a.dist(c) <= b.dist(d) * 1.0001) {
+                tri(mut out, id[s], id[s + 1], id[s + 2])
+                tri(mut out, id[s], id[s + 2], id[s + 3])
+            } else {
+                tri(mut out, id[s + 1], id[s + 2], id[s + 3])
+                tri(mut out, id[s + 1], id[s + 3], id[s])
+            }
+        } else if k > 4 { ears(mut out, g, s, k, fnn[f], id) }
+    }
+    out
+}
+priv fn l1(a: geo.V3, b: geo.V3) -> f64 { (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() }
+priv fn tri(mut m: Mesh, a: u32, b: u32, c: u32) {
+    if a == b || b == c || a == c { return }
+    m.i.push(a)
+    m.i.push(b)
+    m.i.push(c)
+}
+/// Ear clipping, best-shaped ear first; convex polygons come out as a balanced strip.
+priv fn ears(mut m: Mesh, g: geo.Geo, s: u64, k: u64, n: geo.V3, id: [u32]) {
+    let q: Vec<u64> = [s + i for i in 0..k]
+    let guard = 0u64
+    while q.len() > 3 && guard < 4 * k {
+        guard += 1
+        let best = 0u64
+        let score = -1.0
+        let len = q.len()
+        for i in 0..len {
+            let a = g.p[g.fv[q[(i + len - 1) % len]].to_u64()]
+            let b = g.p[g.fv[q[i]].to_u64()]
+            let c = g.p[g.fv[q[(i + 1) % len]].to_u64()]
+            let ar = b.sub(a).cross(c.sub(a)).dot(n)
+            if ar <= 0.0 { continue }
+            let e = a.dist(b) + b.dist(c) + c.dist(a)
+            let sc = ar / (e * e + 1e-30)
+            if sc <= score { continue }
+            let free = true
+            for j in 0..len {
+                if j == i || j == (i + 1) % len || j == (i + len - 1) % len { continue }
+                let p = g.p[g.fv[q[j]].to_u64()]
+                if b.sub(a).cross(p.sub(a)).dot(n) > 1e-12 && c.sub(b).cross(p.sub(b)).dot(n) > 1e-12 && a.sub(c).cross(p.sub(c)).dot(n) > 1e-12 {
+                    free = false
+                    break
+                }
+            }
+            if free {
+                score = sc
+                best = i
+            }
+        }
+        let len = q.len()
+        tri(mut m, id[q[(best + len - 1) % len]], id[q[best]], id[q[(best + 1) % len]])
+        try { q.remove(best)? } catch { _ => return }
+    }
+    if q.len() == 3 { tri(mut m, id[q[0]], id[q[1]], id[q[2]]) }
+}
+/// Appends `s`, moved by `m`; a mirrored transform turns the triangles round.
+pub fn append(mut d: Mesh, s: Mesh, m: geo.M4) {
+    let base = d.v.len().to_u32()
+    let flip = m.det() < 0.0
+    d.v.reserve(s.v.len())
+    d.i.reserve(s.i.len())
+    for v in s.v { d.v.push(Vt { p: m.pt(v.p), n: m.dir(v.n).norm(), ..v }) }
+    let t = 0u64
+    while t < s.i.len() {
+        d.i.push(base + s.i[t])
+        d.i.push(base + s.i[if flip { t + 2 } else { t + 1 }])
+        d.i.push(base + s.i[if flip { t + 1 } else { t + 2 }])
+        t += 3
+    }
+}

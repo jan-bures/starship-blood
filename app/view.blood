@@ -1,0 +1,119 @@
+namespace app
+
+/// Matrix by columns, for the card.
+pub fn mul4(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
+    let o: [f64; 16] = [0.0; 16]
+    for c in 0..4u64 { for r in 0..4u64 { for k in 0..4u64 { o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k] } } }
+    o
+}
+/// View from `e` to `t` with z up.
+pub fn look(e: geo.V3, t: geo.V3) -> [f64; 16] {
+    let f = t.sub(e).norm()
+    let up = if f.z.abs() > 0.9999 { geo.v3(0.0, 1.0, 0.0) } else { geo.v3(0.0, 0.0, 1.0) }
+    let s = f.cross(up).norm()
+    let u = s.cross(f)
+    [s.x, u.x, -f.x, 0.0, s.y, u.y, -f.y, 0.0, s.z, u.z, -f.z, 0.0, -s.dot(e), -u.dot(e), f.dot(e), 1.0]
+}
+/// Perspective with the picture shifted by (sx, sy) in half widths and heights.
+pub fn lens(focal: f64, aspect: f64, near: f64, far: f64, sx: f64, sy: f64) -> [f64; 16] {
+    let o: [f64; 16] = [0.0; 16]
+    o[0] = focal / aspect
+    o[5] = focal
+    o[8] = sx
+    o[9] = sy
+    o[10] = (far + near) / (near - far)
+    o[11] = -1.0
+    o[14] = 2.0 * far * near / (near - far)
+    o
+}
+pub fn ortho(hw: f64, hh: f64, near: f64, far: f64) -> [f64; 16] {
+    let o: [f64; 16] = [0.0; 16]
+    o[0] = 1.0 / hw
+    o[5] = 1.0 / hh
+    o[10] = 2.0 / (near - far)
+    o[14] = (far + near) / (near - far)
+    o[15] = 1.0
+    o
+}
+/// Inverse of a general 4 x 4 matrix.
+pub fn invert(m: [f64; 16]) -> [f64; 16] {
+    let a: [f64; 16] = m
+    let o: [f64; 16] = [0.0; 16]
+    for i in 0..4u64 { o[i * 5] = 1.0 }
+    for c in 0..4u64 {
+        let p = c
+        for r in c..4u64 { if a[c * 4 + r].abs() > a[c * 4 + p].abs() { p = r } }
+        if p != c {
+            for k in 0..4u64 {
+                let x = a[k * 4 + c]
+                a[k * 4 + c] = a[k * 4 + p]
+                a[k * 4 + p] = x
+                let y = o[k * 4 + c]
+                o[k * 4 + c] = o[k * 4 + p]
+                o[k * 4 + p] = y
+            }
+        }
+        let d = 1.0 / a[c * 4 + c]
+        for k in 0..4u64 {
+            a[k * 4 + c] *= d
+            o[k * 4 + c] *= d
+        }
+        for r in 0..4u64 {
+            if r == c { continue }
+            let f = a[c * 4 + r]
+            for k in 0..4u64 {
+                a[k * 4 + r] -= f * a[k * 4 + c]
+                o[k * 4 + r] -= f * o[k * 4 + c]
+            }
+        }
+    }
+    o
+}
+pub fn to32(m: [f64; 16]) -> [f32; 16] {
+    let o: [f32; 16] = [0.0; 16]
+    for i in 0..16u64 { o[i] = m[i].to_f32() }
+    o
+}
+/// The six planes of a view as (normal, distance), positive inside.
+pub fn planes(m: [f64; 16]) -> [[f64; 4]; 6] {
+    let o: [[f64; 4]; 6] = [[0.0; 4]; 6]
+    for i in 0..6u64 {
+        let r = i / 2
+        let s = if i % 2 == 0 { 1.0 } else { -1.0 }
+        for k in 0..4u64 { o[i][k] = m[k * 4 + 3] + s * m[k * 4 + r] }
+    }
+    o
+}
+/// The planes in the frame of a mesh that stands at `m`.
+pub fn planes_in(p: [[f64; 4]; 6], m: geo.M4) -> [[f64; 4]; 6] {
+    let o: [[f64; 4]; 6] = [[0.0; 4]; 6]
+    for i in 0..6u64 {
+        let n = geo.v3(p[i][0], p[i][1], p[i][2])
+        o[i] = [n.dot(m.x), n.dot(m.y), n.dot(m.z), n.dot(m.o) + p[i][3]]
+    }
+    o
+}
+pub fn inside(p: [[f64; 4]; 6], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    for i in 0..6u64 {
+        let s = p[i][3]
+        for k in 0..3u64 { s += p[i][k] * (if p[i][k] > 0.0 { hi[k] } else { lo[k] }).to_f64() }
+        if s < 0.0 { return false }
+    }
+    true
+}
+/// Point in the frame of a mesh that stands at `m`.
+pub fn local(m: geo.M4, p: geo.V3) -> geo.V3 {
+    let q = p.sub(m.o)
+    let d = m.x.dot(m.y.cross(m.z))
+    geo.v3(q.dot(m.y.cross(m.z)) / d, q.dot(m.z.cross(m.x)) / d, q.dot(m.x.cross(m.y)) / d)
+}
+pub fn gap(p: geo.V3, lo: [f32; 3], hi: [f32; 3]) -> f64 {
+    let s = 0.0
+    let q: [f64; 3] = [p.x, p.y, p.z]
+    for k in 0..3u64 {
+        let d = (lo[k].to_f64() - q[k]).max(q[k] - hi[k].to_f64()).max(0.0)
+        s += d * d
+    }
+    s.sqrt()
+}
+

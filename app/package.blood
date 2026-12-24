@@ -1,0 +1,1 @@
+Package { name: "app", deps: [Dep { name: "geo" }, Dep { name: "codec" }], ffi: Ffi { symbols: ["app_*", "js_*"], common: Link { ld_flags: ["--allow-undefined"] } } }

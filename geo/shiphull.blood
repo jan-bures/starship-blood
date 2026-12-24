@@ -1,0 +1,143 @@
+namespace geo
+
+// Hull of the ship, the black paint along the shield edge, and the catch pins under the lip.
+
+/// Hull barrel with weld seams and the tangent ogive nose of the ship.
+pub fn ship_hull() -> Geo {
+    let g = Geo.new("Ship_Hull")
+    let n = 21u64
+    let dz = SZB / n.to_f64()
+    let pr: Vec<V2> = []
+    for i in 0..=n {
+        let z = i.to_f64() * dz
+        if i > 0 {
+            pr.push(v2(SR, z - 0.06))
+            pr.push(v2(SR, z - 0.01))
+        }
+        pr.push(v2(SR + (if i > 0 && i < n { 0.003 } else { 0.0 }), z))
+        if i < n {
+            pr.push(v2(SR, z + 0.01))
+            pr.push(v2(SR, z + 0.06))
+        }
+    }
+    g.m("hull_ship")
+    g.revolve_x(pr, [], 256, Rev {}, { a => a / 360.0 }, { i, _ => pr[i].y / SZB }, { _, _, _ => 0.0 })
+    let nose: Vec<V2> = []
+    let zt = sztan()
+    for i in 0..=44u64 {
+        let z = SZB + (zt - SZB) * i.to_f64() / 44.0
+        nose.push(v2(ship_r(z), z))
+    }
+    for i in 1..=8u64 {
+        let a = ((zt - szt()) / SRT).asin()
+        let t = a + (PI / 2.0 - a) * i.to_f64() / 8.0
+        nose.push(v2(if i == 8 { 0.0 } else { SRT * t.cos() }, szt() + SRT * t.sin()))
+    }
+    g.m("hull_nose")
+    g.revolve_x(nose, [], 256, Rev {}, { a => a / 360.0 }, { i, _ => (nose[i].y - SZB) / (SHIP_H - SZB) }, { _, _, _ => 0.0 })
+    g
+}
+
+priv fn shipblack_run(s: f64, pts: [V2]) -> Vec<V3> {
+    let o: Vec<V3> = []
+    for i in 0..pts.len() - 1 {
+        let a = pts[i]
+        let b = pts[i + 1]
+        let n = (hyp((b.x - a.x) * 0.078, b.y - a.y) / 0.25).ceil().max(1.0)
+        for k in 0..n.to_u64() {
+            let t = k.to_f64() / n
+            o.push(surf(s * (a.x + (b.x - a.x) * t), a.y + (b.y - a.y) * t, 0.02))
+        }
+    }
+    let e = pts[pts.len() - 1]
+    o.push(surf(s * e.x, e.y, 0.02))
+    o
+}
+
+/// Rounded black edge along the thermal protection and the painted strip behind the aft flap roots.
+pub fn ship_black() -> Geo {
+    let g = Geo.new("Ship_BlackPaint")
+    let r1: [V2; 9] = [v2(95.0, 7.3), v2(104.0, 7.3), v2(113.0, 6.6), v2(115.5, 6.6), v2(115.5, 21.7), v2(104.0, 21.7), v2(104.0, 36.42), v2(131.4, 37.75), v2(131.4, 39.86)]
+    let r2: [V2; 6] = [v2(131.4, 39.84), v2(131.4, 41.62), v2(111.0, 42.41), v2(105.0, 44.5), v2(106.0, 47.45), v2(180.0, 47.45)]
+    g.m("black_paint")
+    for side in [-1.0f64, 1.0] {
+        g.m("black_paint")
+        g.tube(shipblack_run(side, r1), 0.021, 8)
+        g.m("tile_edge")
+        g.tube(shipblack_run(side, r2), 0.0235, 8)
+    }
+    g
+}
+
+priv fn catchpins_lip(s: f64, h: f64, z: f64, k: f64) -> Vec<V3> {
+    let o: Vec<V3> = []
+    for i in 0..=48u64 {
+        let a = 90.0 + (-0.70 + 1.40 * i.to_f64() / 48.0) / SR / D2R
+        o.push(surf(s * a, z, h + k * bump(a, LIP + 0.001)))
+    }
+    o
+}
+
+/// Load-bearing pins: steel fitting below the lip of the curved housing.
+pub fn catch_pins() -> Geo {
+    let g = Geo.new("Ship_CatchPins")
+    for side in [1.0f64, -1.0] {
+        let t = catchpins_lip(side, 0.0425, LIP, 1.0)
+        let b = catchpins_lip(side, 0.0, LIP, 1.0)
+        let ins = catchpins_lip(side, -0.035, LIP + 0.10, 1.0)
+        let hull = catchpins_lip(side, 0.0, LIP, 0.0)
+        for i in 0..48u64 {
+            let f: [V3; 4] = [b[i], b[i + 1], t[i + 1], t[i]]
+            g.m("tile_felt")
+            g.poly_if(f, side < 0.0)
+            let d1: [V3; 4] = [ins[i], ins[i + 1], b[i + 1], b[i]]
+            g.m("duct_dark")
+            g.poly_if(d1, side < 0.0)
+            let d2: [V3; 4] = [hull[i], hull[i + 1], b[i + 1], b[i]]
+            g.m("duct_dark")
+            g.poly_if(d2, side < 0.0)
+        }
+        g.m("tile_edge")
+        g.tube(catchpins_lip(side, 0.036, LIP, 1.0), 0.0085, 6)
+        g.with(radial(SR, side * 90.0, LIP)) { h =>
+            h.m("steel_cast")
+            h.cbox(0.20, 0.0, -0.005, 0.36, 0.50, 0.07, 0.014)
+            h.m("steel_bright")
+            h.cbox(0.255, 0.0, -0.065, 0.27, 0.34, 0.085, 0.032)
+            h.cyl(v3(0.255, 0.0, -0.17), v3(0.255, 0.0, -0.10), 0.094, 0.104, 40)
+            h.m("steel_cast")
+            h.cyl(v3(0.255, 0.0, -0.178), v3(0.255, 0.0, -0.168), 0.084, 0.092, 40)
+            for y in [-0.215f64, 0.215] {
+                for x in [0.09f64, 0.2, 0.31] {
+                    h.cyl(v3(x, y, -0.055), v3(x, y, -0.04), 0.017, 0.017, 6)
+                }
+            }
+            h.m("steel_cast")
+            for y in [-0.29f64, 0.29] {
+                h.beam(v3(0.02, y, -0.16), v3(0.30, y * 0.72, -0.03), 0.035, 0.012, v3(0.0, 1.0, 0.0))
+            }
+        }
+        g.with(on_hull(side * 89.6, 41.69, 0.042)) { h =>
+            h.m("tile_felt")
+            h.cbox(0.001, 0.0, 0.0, 0.007, 0.125, 0.185, 0.003)
+            h.m("dark_hole")
+            h.box(0.0055, 0.0, 0.0, 0.001, 0.058, 0.105)
+            h.m("steel_cast")
+            for i in 0..10u64 {
+                let a = TAU * i.to_f64() / 10.0
+                h.cyl(v3(0.0045, 0.04 * a.cos(), 0.068 * a.sin()), v3(0.0068, 0.04 * a.cos(), 0.068 * a.sin()), 0.0045, 0.0045, 6)
+            }
+        }
+        g.with(on_hull(side * 89.3, 42.05, 0.042)) { h =>
+            h.with(ry(90.0)) { k =>
+                k.m("tile_edge")
+                k.revolve([v2(0.052, -0.004), v2(0.052, 0.0015), v2(0.030, 0.0035)], 28)
+                k.m("dark_hole")
+                k.revolve([v2(0.030, 0.0035), v2(0.022, 0.003), v2(0.0, 0.003)], 24)
+                k.m("steel_cast")
+                k.revolve([v2(0.012, 0.003), v2(0.010, 0.008), v2(0.0, 0.008)], 14)
+            }
+        }
+    }
+    g
+}

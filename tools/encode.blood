@@ -1,0 +1,254 @@
+namespace tools
+
+/// Shader that draws a material: 0 = plain and weathered surfaces, 1 = painted hull, 2 = heat shield, 3 = ground, 4 = see-through, 5 = patterns of their own, 6 and 7 = the hull with the pictures of the ship and of its nose.
+pub fn kind_of(m: geo.Mat) -> u32 {
+    if m.name.starts_with("shield") { return 2 }
+    if m.name == "hull_ship" { return 6 }
+    if m.name == "hull_nose" { return 7 }
+    match m.k {
+        "hull" => 1
+        "terrain" => 3
+        "grating" | "foliage" => 4
+        "dome" | "ribs" | "armour" | "nozzle" | "striae" | "rivets" | "foil" | "speckle" => 5
+        _ => 0
+    }
+}
+priv fn has_uv(m: geo.Mat) -> bool {
+    match m.k {
+        "hull" | "dome" | "ribs" | "armour" | "nozzle" | "striae" | "rivets" | "terrain" => true
+        _ => m.name.starts_with("shield")
+    }
+}
+@derive(Copy)
+pub struct Range { pub lo: geo.V2, pub hi: geo.V2 }
+/// Range of the texture coordinates of every material over the whole scene.
+pub fn uv_ranges(os: [Obj]) -> Vec<Range> {
+    let r: Vec<Range> = Vec.filled(geo.MATS.len(), Range { lo: geo.v2(1e9, 1e9), hi: geo.v2(-1e9, -1e9) })
+    for o in os {
+        for v in o.mesh.v {
+            let q = r[v.m.to_u64()]
+            r[v.m.to_u64()] = Range { lo: geo.v2(q.lo.x.min(v.uv.x), q.lo.y.min(v.uv.y)), hi: geo.v2(q.hi.x.max(v.uv.x), q.hi.y.max(v.uv.y)) }
+        }
+    }
+    for i in 0..r.len() { if !has_uv(geo.MATS[i]) || r[i].lo.x > r[i].hi.x { r[i] = Range { lo: geo.v2(0.0, 0.0), hi: geo.v2(0.0, 0.0) } } }
+    r
+}
+/// Finest geometric error of a piece, in metres.
+fn finest(name: str) -> f64 {
+    match name {
+        "terrain" => 0.02
+        "site" => 0.006
+        "tower" | "Tower_Storey_A" | "Tower_Storey_B" => 0.004
+        "bstand" | "sstand" => 0.004
+        "booster" | "ship" | "pad" | "bfit" => 0.003
+        _ => if name.starts_with("Raptor") || name.starts_with("TVC") { 0.0015 } else { 0.0025 }
+    }
+}
+/// Geometric error of a piece at one level, in metres. The stages stay closer to their shape than the rest.
+fn level_err(name: str, l: u64) -> f64 {
+    let far: [f64; 5] = [1.0, 4.0, 13.0, 36.0, 90.0]
+    let most: [f64; 5] = [1.0, 4.0, 16.0, 64.0, 256.0]
+    finest(name) * (if name == "ship" || name == "booster" { far[l] } else { most[l] })
+}
+priv fn step_of(name: str) -> f64 { if name.starts_with("Raptor") || name.starts_with("TVC") { 0.0001 } else if name == "booster" || name == "ship" || name == "pad" || name == "tower" || name == "site" { 0.001 } else { 0.0005 } }
+
+@derive(Copy)
+priv struct Box3 { lo: geo.V3, hi: geo.V3, n: u32, id: u32 }
+@derive(Copy)
+priv struct Key { k: u64, t: u32 }
+
+/// Splits a piece into lumps, simplifies it and puts it into the order of the packed file.
+pub fn arrange(o: Obj, uvr: [Range]) -> codec.Part {
+    let tols: Vec<Tol> = []
+    let ats: [f64; 5] = [0.08, 0.12, 0.2, 0.35, 0.6]
+    let drops: [f64; 5] = [0.0, 2.2, 1.8, 1.6, 1.4]
+    for k in 0..codec.LODS {
+        let e = level_err(o.name, k)
+        tols.push(Tol { e, t: ats[k], drop: e * drops[k] })
+    }
+    let lv = simplify(o.mesh, tols)
+    let tri = lv.i[0].view_of()
+    let nv = o.mesh.v.len()
+    // connected pieces
+    let can = canon(o.mesh.v, 20000.0)
+    let up: Vec<u32> = [i.to_u32() for i in 0..nv]
+    let t = 0u64
+    while t < tri.len() {
+        let a = root(mut up, can[tri[t].to_u64()])
+        for q in 1..3u64 {
+            let b = root(mut up, can[tri[t + q].to_u64()])
+            if a != b { up[b.to_u64()] = a }
+        }
+        t += 3
+    }
+    let bx: Vec<Box3> = Vec.filled(nv, Box3 { lo: geo.v3(1e9, 1e9, 1e9), hi: geo.v3(-1e9, -1e9, -1e9), n: 0, id: 0 })
+    for i in tri {
+        let r = root(mut up, can[i.to_u64()]).to_u64()
+        let p = o.mesh.v[i.to_u64()].p
+        let b = bx[r]
+        bx[r] = Box3 { lo: geo.v3(b.lo.x.min(p.x), b.lo.y.min(p.y), b.lo.z.min(p.z)), hi: geo.v3(b.hi.x.max(p.x), b.hi.y.max(p.y), b.hi.z.max(p.z)), n: b.n + 1, id: 0 }
+    }
+    let cell = if o.name == "site" { 34.0 } else { 14.0 }
+    let ids: Map<u64, u32> = Map.new()
+    let own = 1u32 << 20
+    for i in 0..nv {
+        let b = bx[i]
+        if b.n == 0 { continue }
+        let key = 1u64
+        if b.lo.dist(b.hi) > cell * 0.9 {
+            if b.n > 9000 {
+                own += 1
+                key = own.to_u64() << 32
+            }
+        } else { key = cell_key(b.lo.lerp(b.hi, 0.5), cell) | 1 << 48 }
+        let id = if ids.get_view(key) is .Some(x) { x.to_owned() } else {
+            let n = ids.len().to_u32()
+            ids.insert(key, n)
+            n
+        }
+        bx[i].id = id
+    }
+    // triangles sorted by group, shader and cell
+    let ks: Vec<Key> = []
+    let wide = if o.name == "terrain" { 420.0 } else { cell }
+    t = 0
+    while t < tri.len() {
+        let r = root(mut up, can[tri[t].to_u64()]).to_u64()
+        let kind = kind_of(geo.MATS[o.mesh.v[tri[t].to_u64()].m.to_u64()])
+        let k = bx[r].id.to_u64() << 34 | kind.to_u64() << 30
+        if bx[r].lo.dist(bx[r].hi) > cell * 0.9 {
+            let c = o.mesh.v[tri[t].to_u64()].p.add(o.mesh.v[tri[t + 1].to_u64()].p).add(o.mesh.v[tri[t + 2].to_u64()].p).mul(1.0 / 3.0)
+            k = k | cell_key(c, wide) & 0x3FFFFFFF
+        }
+        ks.push(Key { k, t: (t / 3).to_u32() })
+        t += 3
+    }
+    ks.sort_by { x, y => if x.k < y.k || x.k == y.k && x.t < y.t { Ordering.Less } else { Ordering.Greater } }
+    let p = codec.Part { name: o.name.clone() }
+    for k in 0..codec.LODS { p.err[k] = tols[k].e.to_f32() }
+    let num: Vec<u32> = Vec.filled(nv, codec.NONE)
+    let loc: Vec<u32> = Vec.filled(nv, codec.NONE)
+    let old: Vec<u32> = []
+    let a = 0u64
+    while a < ks.len() {
+        let b = a
+        while b < ks.len() && ks[b].k == ks[a].k { b += 1 }
+        let names: Vec<u32> = []
+        let lt: Vec<u32> = []
+        for i in a..b {
+            for q in 0..3u64 {
+                let v = tri[ks[i].t.to_u64() * 3 + q].to_u64()
+                if loc[v] == codec.NONE {
+                    loc[v] = names.len().to_u32()
+                    names.push(v.to_u32())
+                }
+                lt.push(loc[v])
+            }
+        }
+        for v in codec.tipsify(lt, names.len()) {
+            let g = names[v.to_u64()].to_u64()
+            if num[g] == codec.NONE {
+                num[g] = old.len().to_u32()
+                old.push(g.to_u32())
+            }
+            p.tri.push(num[g])
+        }
+        for v in names { loc[v.to_u64()] = codec.NONE }
+        p.lump.push(codec.Lump { group: (ks[a].k >> 34).to_u32(), kind: (ks[a].k >> 30 & 15).to_u32(), n: (b - a).to_u32() })
+        a = b
+    }
+    for l in 1..codec.LODS {
+        let m: Vec<u32> = Vec.with_capacity(old.len())
+        for g in old {
+            let x = lv.to[l][g.to_u64()]
+            m.push(if x == codec.NONE { x } else { num[x.to_u64()] })
+        }
+        p.map.push(m)
+    }
+    // vertices in whole numbers
+    let lo = geo.v3(1e9, 1e9, 1e9)
+    let hi = geo.v3(-1e9, -1e9, -1e9)
+    for g in old {
+        let q = o.mesh.v[g.to_u64()].p
+        lo = geo.v3(lo.x.min(q.x), lo.y.min(q.y), lo.z.min(q.z))
+        hi = geo.v3(hi.x.max(q.x), hi.y.max(q.y), hi.z.max(q.z))
+    }
+    let s0 = step_of(o.name)
+    let st: [f64; 3] = [s0.max((hi.x - lo.x) / 65535.0), s0.max((hi.y - lo.y) / 65535.0), s0.max((hi.z - lo.z) / 65535.0)]
+    p.org = [lo.x.to_f32(), lo.y.to_f32(), lo.z.to_f32()]
+    p.step = [st[0].to_f32(), st[1].to_f32(), st[2].to_f32()]
+    for g in old {
+        let v = o.mesh.v[g.to_u64()]
+        p.pos.push([geo.jround((v.p.x - lo.x) / st[0]).to_u16(), geo.jround((v.p.y - lo.y) / st[1]).to_u16(), geo.jround((v.p.z - lo.z) / st[2]).to_u16()])
+        p.nrm.push(oct(v.n))
+        p.tint.push([byte(v.c.x * 0.5), byte(v.c.y * 0.5), byte(v.c.z * 0.5), v.m])
+        p.lay.push(v.l)
+        let r = uvr[v.m.to_u64()]
+        p.uv.push([unit16(v.uv.x, r.lo.x, r.hi.x), unit16(v.uv.y, r.lo.y, r.hi.y)])
+        p.la.push(glow(v.la))
+        p.lb.push(glow(v.lb))
+    }
+    for pl in o.at { p.at.push(codec.Spot { m: flat(pl.m), fa: pl.fa.to_f32(), fb: pl.fb.to_f32(), on: (if pl.in_a { 1u32 } else { 0u32 }) | (if pl.in_b { 2u32 } else { 0u32 }) | pl.rig << 4 | pl.layer << 8 }) }
+    p
+}
+priv fn flat(m: geo.M4) -> [f32; 12] { [m.x.x.to_f32(), m.x.y.to_f32(), m.x.z.to_f32(), m.y.x.to_f32(), m.y.y.to_f32(), m.y.z.to_f32(), m.z.x.to_f32(), m.z.y.to_f32(), m.z.z.to_f32(), m.o.x.to_f32(), m.o.y.to_f32(), m.o.z.to_f32()] }
+fn cell_key(p: geo.V3, c: f64) -> u64 { ((p.x / c + 512.0).floor().to_u64() << 20) | ((p.y / c + 512.0).floor().to_u64() << 10) | (p.z / c + 100.0).floor().to_u64() }
+priv fn byte(x: f64) -> u8 { geo.jround(x.max(0.0).min(1.0) * 255.0).to_u8() }
+priv fn unit16(x: f64, lo: f64, hi: f64) -> u16 { if hi <= lo { 0u16 } else { geo.jround(((x - lo) / (hi - lo)).max(0.0).min(1.0) * 65535.0).to_u16() } }
+/// Light in the form of the file (see codec.Part).
+priv fn glow(l: [f32; 4]) -> [u8; 4] {
+    let c: [f64; 4] = [0.0; 4]
+    for k in 0..4u64 { c[k] = l[k].to_f64().max(0.0).min(1.0) * 255.0 }
+    let g = geo.jround(c[1] / 2.0)
+    [g.to_u8(), (geo.jround((c[0] - g * 2.0) / 4.0) + 64.0).to_u8(), (geo.jround((c[2] - g * 2.0) / 4.0) + 64.0).to_u8(), geo.jround(c[3] / 4.0).to_u8()]
+}
+/// Direction on the eight faces of an octahedron, ten bits each way with 511 as zero.
+priv fn oct(n: geo.V3) -> [u16; 2] {
+    let s = n.x.abs() + n.y.abs() + n.z.abs()
+    if s == 0.0 { return [511, 511] }
+    let x = n.x / s
+    let y = n.y / s
+    if n.z < 0.0 {
+        let a = (1.0 - y.abs()) * (if x >= 0.0 { 1.0 } else { -1.0 })
+        y = (1.0 - x.abs()) * (if y >= 0.0 { 1.0 } else { -1.0 })
+        x = a
+    }
+    [(geo.jround(x * 511.0) + 511.0).to_u16(), (geo.jround(y * 511.0) + 511.0).to_u16()]
+}
+test "a mesh survives packing" {
+    let g = geo.Geo.new("g")
+    g.cyl(geo.v3(0.0, 0.0, 0.0), geo.v3(0.0, 0.0, 9.0), 1.0, 0.8, 48)
+    g.box(3.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+    let o = Obj { name: "g", mesh: prepare(g), at: [Place { a: geo.ID, b: geo.ID, m: geo.ID, rig: 0, layer: 5 }] }
+    for v in mut o.mesh.v { v.la = [0.5, (v.p.z / 9.0).to_f32(), 0.2, 1.0] }
+    let want = 0.0
+    let k = 0u64
+    while k < o.mesh.i.len() {
+        let a = o.mesh.v[o.mesh.i[k].to_u64()].p
+        want += o.mesh.v[o.mesh.i[k + 1].to_u64()].p.sub(a).cross(o.mesh.v[o.mesh.i[k + 2].to_u64()].p.sub(a)).len() / 2.0
+        k += 3
+    }
+    let os: Vec<Obj> = []
+    os.push(o)
+    let p = arrange(os[0], uv_ranges(os))
+    let st: [u64; 8] = [0; 8]
+    let b = codec.pack(p, mut st)
+    let at = codec.Pos { at: 0 }
+    let m = codec.unpack(b, mut at, 0)
+    assert at.at == b.len()
+    assert m.nv == p.pos.len()
+    let area = 0.0
+    for c in m.chunk {
+        for i in 0..c.run[0].n / 3 {
+            let q: [geo.V3; 3] = [geo.v3(0.0, 0.0, 0.0); 3]
+            for e in 0..3u64 {
+                let v = m.idx[(c.run[0].at + i * 3).to_u64() + e].to_u64()
+                q[e] = geo.v3((m.org[0] + m.step[0] * m.pos[v * 4].to_f32()).to_f64(), (m.org[1] + m.step[1] * m.pos[v * 4 + 1].to_f32()).to_f64(), (m.org[2] + m.step[2] * m.pos[v * 4 + 2].to_f32()).to_f64())
+                assert (m.la[v * 4].to_i32() - 128).abs() < 3 && m.la[v * 4 + 3] >= 254
+                assert (m.la[v * 4 + 1].to_f64() / 255.0 - q[e].z / 9.0).abs() < 0.09
+            }
+            area += q[1].sub(q[0]).cross(q[2].sub(q[0])).len() / 2.0
+        }
+    }
+    assert (area - want).abs() / want < 0.01
+}

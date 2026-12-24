@@ -1,0 +1,155 @@
+namespace app
+
+pub const PLAIN: u64 = 0
+pub const HULL: u64 = 1
+pub const SHIELD: u64 = 2
+pub const GROUND: u64 = 3
+pub const CUT: u64 = 4
+pub const PAT: u64 = 5
+pub const LEAF: u64 = 6
+pub const DEPTH: u64 = 7
+pub const DEPTHCUT: u64 = 8
+pub const SKY: u64 = 9
+pub const COPY: u64 = 10
+pub const NOISE: u64 = 11
+pub const CUBE: u64 = 12
+pub const BAY: u64 = 13
+pub const NPROG: u64 = 14
+/// Uniforms of all programs, by position in Prog.l.
+pub const UNI: [str; 24] = ["uVP", "uM[0]", "uOrg", "uStep", "uEye", "uSun", "uMode", "uSt", "uS0", "uS1", "uInv", "tS0", "tS1", "tEnv", "tNz", "tNg", "tCol", "tOrm", "tRow", "tNear", "tFar", "tSky", "tPr", "uPr"]
+pub const U_VP: u64 = 0
+pub const U_M: u64 = 1
+pub const U_ORG: u64 = 2
+pub const U_STEP: u64 = 3
+pub const U_EYE: u64 = 4
+pub const U_SUN: u64 = 5
+pub const U_MODE: u64 = 6
+pub const U_ST: u64 = 7
+pub const U_S0: u64 = 8
+pub const U_S1: u64 = 9
+pub const U_INV: u64 = 10
+pub const U_PR: u64 = 23
+
+@repr(C) @derive(Copy)
+pub struct Prog { pub id: u32, pub ok: u32, pub l: [u32; 24] }
+/// A mesh on the card. `chunk`, `group`, `spot` are the first numbers in the lists of the state, with their counts.
+@repr(C) @derive(Copy)
+pub struct Mesh { pub vao: [u32; 2], pub org: [f32; 3], pub step: [f32; 3], pub err: [f32; 5], pub chunk: u32, pub nchunk: u32, pub group: u32, pub ngroup: u32, pub spot: u32, pub nspot: u32, pub inst: u32, pub size: f32, pub tris: u32, pub casts: u32 }
+/// Bounds of the pieces that share a level of detail.
+@repr(C) @derive(Copy)
+pub struct Group { pub lo: [f32; 3], pub hi: [f32; 3] }
+/// Plants of one field of the ground.
+@repr(C) @derive(Copy)
+pub struct Patch { pub c: [f32; 3], pub at: u32, pub n: u32 }
+/// Pictures: the name of the element that holds one and the unit it is bound to.
+@repr(C) @derive(Copy)
+pub struct Pic { pub slot: u32, pub tex: u32, pub ready: u32 }
+@repr(C) @derive(Copy)
+pub struct Finger { pub id: i32, pub x: f64, pub y: f64 }
+/// Position as angles round a target: azimuth, height above the horizon, distance.
+@repr(C) @derive(Copy)
+pub struct View { pub t: [f64; 3], pub az: f64, pub el: f64, pub d: f64 }
+
+/// Everything that lives from one call to the next. It is plain memory that starts as zeros.
+@repr(C) @derive(Copy)
+pub struct App {
+    pub w: f64
+    pub h: f64
+    pub dpr: f64
+    pub time: f64
+    pub small: u32
+    pub calm: u32
+    pub gpu: u32
+    pub prog: [Prog; 14]
+    pub ready: u32
+    pub shown: u32
+    // meshes
+    pub nmesh: u32
+    pub nchunk: u32
+    pub ngroup: u32
+    pub nspot: u32
+    pub npatch: u32
+    pub mesh: [Mesh; 64]
+    pub chunk: [codec.Chunk; 2000]
+    pub group: [Group; 900]
+    pub spot: [codec.Spot; 700]
+    pub patch: [Patch; 1600]
+    pub origin: [[f32; 3]; 8]
+    // the scene file and how far it is unpacked
+    pub at: u64
+    pub left: u32
+    // card
+    pub mats: u32
+    pub blank: u32
+    pub pic: [Pic; 12]
+    pub noise: u32
+    pub wave: u32
+    pub cube: u32
+    pub cubed: u32
+    pub row: u32
+    pub fbo: u32
+    pub shadow: [u32; 2]
+    pub shfbo: [u32; 2]
+    pub shsize: [u32; 2]
+    pub shvp: [[f32; 16]; 2]
+    pub shbox: [f32; 4]
+    pub shold: u32
+    /// Pictures of the surroundings in the engine bays, first as drawn, then blurred: which bay (0 none, 1 ship, 2 booster), how many of the seven steps are done, and the pose it was made for.
+    pub bay: u32
+    pub bay_step: u32
+    pub bay_for: f64
+    pub bay_raw: u32
+    pub bay_tex: u32
+    pub bay_z: u32
+    pub bay_fbo: u32
+    pub expo: f64
+    pub nearon: u32
+    /// One frame, the average, their frame buffers, the depth of the frame.
+    pub acc: [u32; 5]
+    pub noavg: u32
+    pub shots: u32
+    pub accw: u32
+    pub acch: u32
+    pub still: u32
+    // camera
+    pub cam: View
+    pub vel: View
+    pub from: View
+    pub to: View
+    pub fly: f64
+    pub flen_ms: f64
+    pub finger: [Finger; 2]
+    /// Where the pointer was when it last zoomed, as a fraction of half the height from the middle.
+    pub aimx: f64
+    pub aimy: f64
+    pub nfinger: u32
+    pub pan: u32
+    pub moved: f64
+    pub eye: [f64; 3]
+    pub vp: [f64; 16]
+    pub inv: [f64; 16]
+    pub focal: f64
+    // page
+    pub mode: u32
+    pub now: [f64; 3]
+    pub goal: [f64; 3]
+    pub hide: [u32; 8]
+    pub gliding: u32
+    /// The panel with the text and the controls: 1 folded away, and how far the picture has followed (0 to 1).
+    pub fold: u32
+    pub folded: f64
+    pub drawn_at: f64
+    pub fast: f64
+    pub patience: f64
+    pub total: u32
+    pub active: i32
+    pub dirty: u32
+    /// Pixels of the picture for one of the page; `scale` lowers it while the picture moves on a slow card.
+    pub pr: f64
+    pub scale: f64
+    pub slow: f64
+    pub last: f64
+    pub drawn: [u32; 4]
+    /// For tests: 1 to 5 shows one level of detail everywhere.
+    pub force: u32
+}

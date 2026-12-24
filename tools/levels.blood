@@ -1,0 +1,165 @@
+namespace tools
+
+/// One kind of fault: how many rays found it, and an example.
+struct Fault { what: str, n: u64 = 0, eye: F3, at: F3 }
+/// Brightness of a surface as the shaders show it from the distance at which coarser levels appear: felt between tiles is as dark as the tiles there.
+fn tone(o: Obj, t: u32, level: u64) -> f64 {
+    let v = o.mesh.v[o.mesh.i[t.to_u64()].to_u64()]
+    let m = geo.MATS[v.m.to_u64()]
+    if m.name == "tile_felt" { return if level < 2 { 0.17 } else { 0.015 } }
+    if m.name == "tile_pin" { return if level < 1 { 0.4 } else { 0.015 } }
+    m.c.x * 0.3 * v.c.x + m.c.y * 0.6 * v.c.y + m.c.z * 0.1 * v.c.z
+}
+priv struct Eyes { a: Stage, b: Stage, full: Vec<Obj>, cut: Vec<Obj>, err: Vec<f64>, level: u64 }
+/// First front that a ray meets.
+priv fn front_hit(q: Eyes, o: F3, d: F3) -> Hit {
+    let at: f32 = 0.0
+    let best = Hit { t: 1.0e30, tri: 0xFFFFFFFF, back: false }
+    let key: f32 = 1.0e30
+    let last: f32 = 1.0e30
+    for _ in 0..40 {
+        let h = q.b.bvh.trace(o.mad(d, at), d, 0.0, 400.0, false)
+        if h.t > 1.0e20 || at + h.t > last { break }
+        at += h.t
+        if !h.back {
+            // the vertex shader draws thin layers a little nearer than they are, more so the higher they lie
+            let t = q.b.bvh.tri[h.tri.to_u64()]
+            let f = q.b.from[t.tag.to_u64()]
+            let c = q.cut[f[0].to_u64()]
+            let e = q.err[f[0].to_u64()]
+            let unit = (1.4 * (finest(c.name) + 1.1 * e)).to_f32()
+            let k = at - unit * (c.mesh.v[c.mesh.i[f[1].to_u64()].to_u64()].l.to_f32() - 3.0)
+            if last > 1.0e29 { last = at + unit * 4.0 }
+            if k < key {
+                key = k
+                best = Hit { t: at, ..h }
+            }
+        }
+        at += 0.0002
+    }
+    best
+}
+/// 0 when both models show the same along a ray, 1 where the drawn one is open, 2 where another surface shows, 3 where something stands in front.
+priv fn wrong(q: Eyes, o: F3, d: F3) -> u8 {
+    let h = q.a.bvh.trace(o, d, 0.0, 400.0, false)
+    if h.t > 1.0e20 || h.t < 0.05 { return 0 }
+    let f = q.a.from[q.a.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+    let oa = q.full[f[0].to_u64()]
+    // the far halls are open below; nobody looks at their walls from inside
+    if oa.name == "terrain" || h.back && (oa.name == "site" || oa.name.starts_with("Pickup") || oa.name.starts_with("Site_")) { return 0 }
+    let slack = (4.0 * q.err[f[0].to_u64()] + 0.05).to_f32()
+    let g = front_hit(q, o, d)
+    if g.t > h.t + slack { return 1 }
+    if g.t < h.t - slack { return 3 }
+    let e = q.b.from[q.b.bvh.tri[g.tri.to_u64()].tag.to_u64()]
+    if (tone(oa, f[1], q.level) - tone(q.cut[e[0].to_u64()], e[1], q.level)).abs() > 0.12 { return 2 }
+    0
+}
+priv fn named(os: [Obj], s: Stage, h: Hit) -> str {
+    if h.tri == 0xFFFFFFFF { return "sky" }
+    let f = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+    let o = os[f[0].to_u64()]
+    "${o.name} ${geo.MATS[o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()].m.to_u64()].name}"
+}
+/// Compares the uncut model with what is drawn at one level of detail, in patches that are larger than about four pixels where that level appears. `cut` has the same pieces as `full`.
+pub fn compare(title: str, full: [Obj], cut: [Obj], level: u64, side: bool, eyes: u64, list: u64, only: str = "") needs { std.sys.Stdio, std.tasks.Tasks } {
+    let q = Eyes { a: Stage.build(full, side), b: Stage.build(cut, side), full: [o.clone() for o in full], cut: [o.clone() for o in cut], err: [], level }
+    for o in full { q.err.push(level_err(o.name, level)) }
+    let r = geo.Rng.new(11)
+    let n = q.b.bvh.tri.len()
+    let sum: Vec<f64> = [0.0]
+    for t in q.b.bvh.tri {
+        let u = t.e1.cross(t.e2)
+        let name = q.cut[q.b.from[t.tag.to_u64()][0].to_u64()].name
+        let big = name == "terrain" || only.len() > 0 && name != only
+        sum.push(sum[sum.len() - 1] + (if big { 0.0 } else { u.dot(u).sqrt().to_f64() }))
+    }
+    let place: Vec<[F3; 2]> = []
+    while place.len() < eyes {
+        let i = (r.next() * n.to_f64()).to_u64() % n
+        if only.len() > 0 || place.len() % 3 > 0 {
+            // two of three by area
+            let x = r.next() * sum[n]
+            let lo = 0u64
+            let hi = n
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if sum[mid] <= x { lo = mid } else { hi = mid }
+            }
+            i = lo
+        }
+        let t = q.b.bvh.tri[i]
+        let nn = t.e1.cross(t.e2)
+        let l = nn.dot(nn).sqrt()
+        if l < 1.0e-9 { continue }
+        let u = nn.mul(1.0 / l)
+        let p = t.a.mad(t.e1, 0.33).mad(t.e2, 0.33).mad(u, 0.02)
+        let w = turned_to(u, vf(geo.v3(r.next() - 0.5, r.next() - 0.5, 0.8).norm()))
+        let far = q.a.bvh.trace(p, w, 0.0, 40.0, false).t
+        let go = (0.4 + 16.0 * r.next() * r.next()).to_f32()
+        if go > far * 0.9 || p.z + w.z * go < 0.4 { continue }
+        if !inside(q.a.bvh, p.mad(w, go)) { place.push([p.mad(w, go), w]) }
+    }
+    let dirs = cosdirs(160)
+    let found: Vec<Vec<Fault>> = std.tasks.par_map_dynamic(place, 16) { e =>
+        let l: Vec<Fault> = []
+        for c in dirs {
+            let d = turned_to(e[1].mul(-1.0), c)
+            let x = wrong(q, e[0], d)
+            if x == 0 { continue }
+            // the fault counts when it covers a patch: four parallel rays round this one have to find it as well
+            let h = q.a.bvh.trace(e[0], d, 0.0, 400.0, false)
+            let s = (1.5 * q.err[q.a.from[q.a.bvh.tri[h.tri.to_u64()].tag.to_u64()][0].to_u64()]).to_f32()
+            let ok = true
+            for v in [f3(s, 0.0, 0.0), f3(-s, 0.0, 0.0), f3(0.0, s, 0.0), f3(0.0, -s, 0.0)] {
+                let o = e[0].add(turned_to(d, v))
+                if ok && wrong(q, o, d) == 0 { ok = false }
+            }
+            if !ok { continue }
+            l.push(Fault { what: "${if x == 1 { "open" } else if x == 2 { "under" } else { "front" }}: ${named(full, q.a, h)} -> ${named(cut, q.b, front_hit(q, e[0], d))}", n: 1, eye: e[0], at: e[0].mad(d, h.t) })
+        }
+        l
+    }
+    let tab: Vec<Fault> = []
+    let kinds: [u64; 3] = [0; 3]
+    for l in found { for k in l {
+        kinds[if k.what.starts_with("open") { 0 } else if k.what.starts_with("under") { 1 } else { 2 }] += 1
+        let i = 0u64
+        while i < tab.len() && tab[i].what != k.what { i += 1 }
+        if i == tab.len() { tab.push(Fault { what: k.what.clone(), eye: k.eye, at: k.at }) }
+        tab[i].n += 1
+        if tab[i].n % 7 == 3 {
+            tab[i].eye = k.eye
+            tab[i].at = k.at
+        }
+    } }
+    say("$title ${if side { "side by side" } else { "stacked" }}: of ${eyes * 160} rays ${kinds[0]} open, ${kinds[1]} show what lies under, ${kinds[2]} meet something in front")
+    for _ in 0..std.num.min(list, tab.len()) {
+        let best = 0u64
+        for i in 0..tab.len() { if tab[i].n > tab[best].n { best = i } }
+        if tab[best].n == 0 { return }
+        let k = tab[best]
+        say("  ${k.n} ${k.what}: ${short(k.eye)} ${short(k.at)}")
+        tab[best].n = 0
+    }
+}
+fn short(p: F3) -> str { "${geo.jround(p.x.to_f64() * 100.0) / 100.0},${geo.jround(p.y.to_f64() * 100.0) / 100.0},${geo.jround(p.z.to_f64() * 100.0) / 100.0}" }
+/// The pieces of `os` with the shape that the packed file gives them at one level.
+pub fn unpacked(os: [Obj], b: [u8], level: u64) -> Vec<Obj> {
+    let q = codec.Pos { at: 0 }
+    let n = codec.getvar(b, mut q)
+    q.at += geo.MATS.len() * 16 + 96
+    for _ in 0..n { let _ = codec.getvar(b, mut q) }
+    let out: Vec<Obj> = [Obj { name: o.name.clone(), at: o.at.clone(), edge: o.edge } for o in os]
+    for _ in 0..n {
+        let m = codec.unpack(b, mut q, 0)
+        let i = find(out, m.name)
+        if i == 0xFFFF { continue }
+        let v: Vec<Vt> = Vec.with_capacity(m.nv)
+        for k in 0..m.nv { v.push(Vt { p: geo.v3((m.org[0] + m.step[0] * m.pos[k * 4].to_f32()).to_f64(), (m.org[1] + m.step[1] * m.pos[k * 4 + 1].to_f32()).to_f64(), (m.org[2] + m.step[2] * m.pos[k * 4 + 2].to_f32()).to_f64()), n: geo.v3(0.0, 0.0, 1.0), c: geo.v3(m.tint[k * 4].to_f64() / 127.5, m.tint[k * 4 + 1].to_f64() / 127.5, m.tint[k * 4 + 2].to_f64() / 127.5), uv: geo.v2(0.0, 0.0), m: m.tint[k * 4 + 3], l: m.pos[k * 4 + 3].to_u8() }) }
+        let t: Vec<u32> = []
+        for c in m.chunk { for j in c.run[level].at..c.run[level].at + c.run[level].n { t.push(m.idx[j.to_u64()]) } }
+        out[i].mesh = Mesh { v: move v, i: move t }
+    }
+    out
+}

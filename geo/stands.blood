@@ -1,0 +1,465 @@
+namespace geo
+
+// Ground support stands that hold a separated stage upright: the ship sits at z = 0 on four raked legs,
+// the booster hangs inside a closed black drum on a self-propelled transporter.
+
+const SSTAND_H: f64 = 6.6
+
+const BSTAND_R: f64 = 6.6
+const BSTAND_TOP: f64 = 2.40
+const BSTAND_BOT: f64 = -2.10
+const BSTAND_BASE: f64 = 4.30
+const BSTAND_GROUND: f64 = -4.30
+const BSTAND_PANEL: f64 = 22.5
+const BSTAND_LADDER: u64 = 15
+
+// ---- ship support stand -----------------------------------------------------
+
+priv fn sstand_top(a: f64) -> V3 { cylp(4.62, a, -1.0) }
+priv fn sstand_bot(a: f64) -> V3 { cylp(5.75, a, -SSTAND_H + 0.12) }
+priv fn sstand_tie(a: f64, k: f64) -> V3 { sstand_bot(a).lerp(sstand_top(a), k) }
+
+/// Ring girder the skirt rests on: box section with a machined bearing face and stiffener ribs.
+priv fn sstand_girder(mut g: Geo) {
+    g.m("stand_black")
+    g.revolve([v2(4.18, -0.02), v2(4.62, -0.02), v2(4.95, -0.14), v2(4.95, -1.0), v2(4.18, -1.0), v2(4.18, -0.02)], 128)
+    g.m("steel_cast")
+    g.revolve([v2(4.62, 0.0), v2(4.62, -0.03), v2(4.36, -0.03), v2(4.36, 0.0)], 128)
+    g.m("stand_black")
+    for i in 0..48u64 {
+        g.with(rz(7.5 * i.to_f64())) { h => h.box(5.02, 0.0, -0.6, 0.15, 0.03, 0.78) }
+    }
+    g.revolve([v2(4.95, -0.98), v2(5.14, -0.98), v2(5.14, -0.94), v2(4.95, -0.94)], 128)
+}
+/// Hold-down clamps with screw jacks on the bearing ring.
+priv fn sstand_clamps(mut g: Geo) {
+    for i in 0..12u64 {
+        g.with(rz(30.0 * i.to_f64() + 15.0 + 45.0)) { h =>
+            h.m("clamp_grey")
+            h.cbox(4.86, 0.0, 0.06, 0.42, 0.46, 0.30, 0.03)
+            h.cbox(4.64, 0.0, 0.27, 0.30, 0.30, 0.14, 0.02)
+            h.m("steel_bright")
+            h.cyl(v3(4.98, 0.0, 0.2), v3(4.98, 0.0, 0.62), 0.045, 0.045, 16)
+            h.m("steel_cast")
+            h.cyl(v3(4.98, 0.0, 0.36), v3(4.98, 0.0, 0.43), 0.1, 0.1, 6)
+            h.m("stand_black")
+            h.cbox(5.02, 0.0, -0.28, 0.22, 0.3, 0.4, 0.02)
+        }
+    }
+}
+/// Four raked box-column legs with foot plates, anchor bolts and tie plates.
+priv fn sstand_legs(mut g: Geo) {
+    for i in 0..4u64 {
+        let a = 360.0 * i.to_f64() / 4.0 + 45.0
+        let t = sstand_top(a)
+        let b = sstand_bot(a)
+        let s = cylp(1.0, a + 90.0, 0.0)
+        g.m("stand_black")
+        g.beam(b, t, 0.62, 0.5, s)
+        for k in [-1.0f64, 1.0] {
+            g.beam(b.mad(s, k * 0.29), t.mad(s, k * 0.29), 0.06, 0.66, s)
+        }
+        g.with(rz(a).mul(mt(5.8, 0.0, -SSTAND_H))) { h =>
+            h.m("steel_cast")
+            h.cbox(0.0, 0.0, 0.05, 1.25, 1.1, 0.1, 0.01)
+            for x in [-0.5f64, 0.5] {
+                for y in [-0.42f64, 0.42] {
+                    h.cyl(v3(x, y, 0.1), v3(x, y, 0.2), 0.035, 0.035, 12)
+                    h.cyl(v3(x, y, 0.1), v3(x, y, 0.14), 0.06, 0.06, 6)
+                }
+            }
+            h.m("stand_black")
+            for y in [-0.36f64, 0.36] {
+                h.box(0.0, y, 0.35, 1.0, 0.04, 0.5)
+            }
+        }
+    }
+}
+/// Tie beams and diagonal braces between the legs; the gap at azimuth 0 stays open.
+priv fn sstand_braces(mut g: Geo) {
+    for i in 0..4u64 {
+        let a = 360.0 * i.to_f64() / 4.0 + 45.0
+        let b = 360.0 * (i.to_f64() + 1.0) / 4.0 + 45.0
+        let p0 = sstand_tie(a, 0.1)
+        let p1 = sstand_tie(b, 0.1)
+        if i != 0u64 {
+            g.m("stand_black")
+            g.beam(p0, p1, 0.3, 0.32)
+            let m = p0.lerp(p1, 0.5)
+            g.cyl(m, sstand_tie(a, 0.96), 0.085, 0.085, 14)
+            g.cyl(m, sstand_tie(b, 0.96), 0.085, 0.085, 14)
+        }
+    }
+}
+/// Access walkway with handrails, kick plates and a caged ladder.
+priv fn sstand_walkway(mut g: Geo) {
+    let wi = 5.16
+    let wo = 6.25
+    let z = -0.72
+    g.m("grating")
+    g.revolve([v2(wi, z), v2(wo, z), v2(wo, z + 0.03), v2(wi, z + 0.03)], 96)
+    g.m("stand_black")
+    g.revolve([v2(wo, z - 0.16), v2(wo + 0.05, z - 0.16), v2(wo + 0.05, z + 0.14), v2(wo, z + 0.14)], 96)
+    for i in 0..24u64 {
+        g.with(rz(15.0 * i.to_f64())) { h =>
+            h.beam(v3(5.0, 0.0, -0.9), v3(wo, 0.0, z - 0.06), 0.07, 0.09)
+        }
+    }
+    let gap = 360.0 / 4.0 * 0.5 + 45.0
+    g.m("deck_light")
+    let pts: Vec<V3> = []
+    for i in 0..=44u64 {
+        pts.push(cylp(wo - 0.02, gap + 5.0 + 350.0 * i.to_f64() / 44.0, z + 0.03))
+    }
+    g.railing(pts, 1.1, Rail { sp: 1.0 })
+    g.with(rz(gap)) { h =>
+        h.m("deck_light")
+        h.ladder(v3(wo + 0.12, 0.0, -SSTAND_H + 0.05), v3(wo + 0.12, 0.0, z + 1.1), 0.5, v3(1.0, 0.0, 0.0), true)
+    }
+}
+/// Service panel with umbilical drops and work lights around the base.
+priv fn sstand_service(mut g: Geo) {
+    let gap = 360.0 / 4.0 * 0.5 + 45.0
+    let wo = 6.25
+    let z = -0.72
+    g.with(rz(gap + 60.0)) { h =>
+        h.m("cabinet_grey")
+        h.cbox(5.55, 0.0, -SSTAND_H + 1.0, 0.5, 1.2, 1.7, 0.03)
+        h.m("dark_panel")
+        h.box(5.81, 0.0, -SSTAND_H + 1.25, 0.01, 0.9, 0.7)
+        h.m("gse_steel")
+        for k in 0..5u64 {
+            let y = -0.4 + k.to_f64() * 0.2
+            h.pipe([v3(5.5, y, -SSTAND_H + 1.8), v3(5.35, y, -2.6), v3(4.9, y, -1.1)], 0.028, 0.2, 10)
+        }
+    }
+    for i in 0..4u64 {
+        g.with(rz(90.0 * i.to_f64() + gap + 22.0)) { h =>
+            h.m("gse_steel")
+            h.cyl(v3(wo, 0.0, z), v3(wo, 0.0, z + 2.1), 0.03, 0.03, 10)
+            h.cbox(wo - 0.04, 0.0, z + 2.1, 0.16, 0.42, 0.26, 0.03)
+            h.m("light_glass")
+            h.box(wo - 0.125, 0.0, z + 2.1, 0.01, 0.34, 0.19)
+        }
+    }
+}
+/// Ground support stand that holds a separated ship upright.
+pub fn build_ship_stand(mut s: Scene) -> i32 {
+    let g = Geo.new("Ship_Stand")
+    sstand_girder(mut g)
+    sstand_clamps(mut g)
+    sstand_legs(mut g)
+    sstand_braces(mut g)
+    sstand_walkway(mut g)
+    sstand_service(mut g)
+    s.one(-1, move g)
+}
+
+// ---- booster transport stand ------------------------------------------------
+
+priv fn bstand_s(a: f64, z: f64, d: f64 = 0.0) -> V3 { cylp(BSTAND_R + d, a, z) }
+priv fn bstand_mid(i: u64) -> f64 { BSTAND_PANEL * (i.to_f64() + 0.5) }
+priv fn bstand_sta(i: u64) -> f64 { BSTAND_PANEL * i.to_f64() }
+priv fn bstand_open(i: u64) -> bool { i == 0 || i == 2 || i == 5 || i == 8 || i == 10 || i == 13 }
+/// Point of an opening on the drum skin.
+priv fn bstand_pp(am: f64, zc: f64, da: f64, p: V2, d: f64) -> V3 {
+    bstand_s(am + p.x * da, zc + p.y, d)
+}
+/// Offsets a point of the opening outline outwards by m.
+priv fn bstand_e(p: V2, m: f64) -> V2 {
+    let l = hyp(p.x, p.y)
+    let k = 1.0 + m / l
+    v2(p.x * k, p.y * k)
+}
+/// Inner rounded rectangle of an opening in panel coordinates.
+priv fn bstand_cap(t: f64, hw: f64, hh: f64) -> V2 {
+    let c = t.cos()
+    let s = t.sin()
+    let h = hh - hw
+    let k = hw / c.abs().max(0.000001)
+    if (k * s).abs() <= h { return v2(k * c, k * s) }
+    let sg = if s > 0.0 { 1.0 } else if s < 0.0 { -1.0 } else { 0.0 }
+    let sy = sg * h
+    let b = -s * sy
+    let q = (b * b - (sy * sy - hw * hw)).max(0.0).sqrt()
+    v2((-b + q) * c, (-b + q) * s)
+}
+/// Outer outline of an opening clipped to the panel.
+priv fn bstand_rec(t: f64, w: f64, h0: f64, h1: f64) -> V2 {
+    let c = t.cos()
+    let s = t.sin()
+    let k = (w / c.abs().max(0.000000001)).min((if s > 0.0 { h1 } else { -h0 }) / s.abs().max(0.000000001))
+    v2(k * c, k * s)
+}
+/// Wall of the drum: sixteen panels, six with tall framed openings, weld seams, stiffeners and numbers.
+priv fn bstand_wall(mut g: Geo) {
+    let hw: f64 = 0.60
+    let zc = ((BSTAND_BOT + 0.80) + (BSTAND_TOP - 0.46)) / 2.0
+    let hh = ((BSTAND_TOP - 0.46) - (BSTAND_BOT + 0.80)) / 2.0
+    let da = 1.0 / BSTAND_R / D2R
+    for i in 0..16u64 {
+        let a0 = bstand_sta(i)
+        let a1 = bstand_sta(i + 1)
+        let am = bstand_mid(i)
+        g.m("stand_drum")
+        if !bstand_open(i) {
+            g.patch(10, 3, false) { u, v => bstand_s(a0 + BSTAND_PANEL * u, BSTAND_BOT + (BSTAND_TOP - BSTAND_BOT) * v) }
+            g.patch(10, 3, true) { u, v => bstand_s(a0 + BSTAND_PANEL * u, BSTAND_BOT + (BSTAND_TOP - BSTAND_BOT) * v, -0.03) }
+        } else {
+            let w = BSTAND_PANEL / 2.0 / da
+            let h0 = BSTAND_BOT - zc
+            let h1 = BSTAND_TOP - zc
+            let th: Vec<f64> = [h1.atan2(w), h1.atan2(-w), h0.atan2(-w) + TAU, h0.atan2(w) + TAU]
+            for k in 0..72u64 { th.push(k.to_f64() * TAU / 72.0) }
+            th.sort()
+            let inner: Vec<V2> = [bstand_cap(t, hw, hh) for t in th]
+            let outer: Vec<V2> = [bstand_rec(t, w, h0, h1) for t in th]
+            let n = th.len()
+            for k in 0..n {
+                let j = (k + 1) % n
+                for r in 0..4u64 {
+                    let t0 = r.to_f64() / 4.0
+                    let t1 = (r.to_f64() + 1.0) / 4.0
+                    let q0 = inner[k].lerp(outer[k], t0)
+                    let q1 = inner[k].lerp(outer[k], t1)
+                    let q2 = inner[j].lerp(outer[j], t1)
+                    let q3 = inner[j].lerp(outer[j], t0)
+                    g.poly([bstand_pp(am, zc, da, q0, 0.0), bstand_pp(am, zc, da, q1, 0.0), bstand_pp(am, zc, da, q2, 0.0), bstand_pp(am, zc, da, q3, 0.0)])
+                    g.poly_rev([bstand_pp(am, zc, da, q0, -0.03), bstand_pp(am, zc, da, q1, -0.03), bstand_pp(am, zc, da, q2, -0.03), bstand_pp(am, zc, da, q3, -0.03)])
+                }
+                let aa = inner[k]
+                let bb = inner[j]
+                let a2 = bstand_e(aa, 0.07)
+                let b2 = bstand_e(bb, 0.07)
+                g.poly([bstand_pp(am, zc, da, aa, 0.035), bstand_pp(am, zc, da, a2, 0.035), bstand_pp(am, zc, da, b2, 0.035), bstand_pp(am, zc, da, bb, 0.035)])
+                g.poly([bstand_pp(am, zc, da, a2, 0.035), bstand_pp(am, zc, da, a2, 0.0), bstand_pp(am, zc, da, b2, 0.0), bstand_pp(am, zc, da, b2, 0.035)])
+                g.poly([bstand_pp(am, zc, da, aa, -0.14), bstand_pp(am, zc, da, aa, 0.035), bstand_pp(am, zc, da, bb, 0.035), bstand_pp(am, zc, da, bb, -0.14)])
+            }
+        }
+        g.beam(bstand_s(a0, BSTAND_BOT + 0.1, 0.001), bstand_s(a0, BSTAND_TOP - 0.12, 0.001), 0.035, 0.008, cylp(1.0, a0 + 90.0, 0.0))
+        for b in [a0, am] {
+            if b != am || !bstand_open(i) {
+                g.beam(bstand_s(b, BSTAND_BOT + 0.1, -0.14), bstand_s(b, BSTAND_TOP - 0.05, -0.14), 0.22, 0.03, cylp(1.0, b, 0.0))
+            }
+        }
+        g.m("stencil")
+        let num = (i + 6) % 16 + 1
+        text(mut g, "$num", 0.19, Txt { w: 1.0, sub: 0.4 }) { x, y =>
+            bstand_s(a0 + x * da, BSTAND_BOT + 0.92 + y, 0.0012)
+        }
+    }
+}
+/// Rings of the drum, deck with engine well and lights, and the bearing pads with clamps.
+priv fn bstand_rings(mut g: Geo) {
+    g.m("stand_drum")
+    g.revolve([v2(BSTAND_R - 0.30, BSTAND_BOT), v2(BSTAND_R + 0.10, BSTAND_BOT), v2(BSTAND_R + 0.10, BSTAND_BOT + 0.05), v2(BSTAND_R + 0.012, BSTAND_BOT + 0.05), v2(BSTAND_R + 0.012, BSTAND_BOT + 0.20), v2(BSTAND_R, BSTAND_BOT + 0.21)], 160)
+    g.revolve([v2(BSTAND_R - 0.30, BSTAND_BOT), v2(BSTAND_R - 0.30, BSTAND_BOT + 0.26), v2(BSTAND_R - 0.03, BSTAND_BOT + 0.26)], 160, Rev { flip: true })
+    for zz in [-0.55f64, 0.95] {
+        g.revolve([v2(BSTAND_R - 0.03, zz), v2(BSTAND_R - 0.34, zz), v2(BSTAND_R - 0.34, zz + 0.03), v2(BSTAND_R - 0.03, zz + 0.03)], 128, Rev { flip: true })
+    }
+    g.m("deck_plate")
+    g.revolve([v2(BSTAND_R + 0.09, BSTAND_TOP), v2(4.86, BSTAND_TOP)], 160)
+    g.m("stand_drum")
+    g.revolve([v2(BSTAND_R, BSTAND_TOP - 0.12), v2(BSTAND_R + 0.09, BSTAND_TOP - 0.12), v2(BSTAND_R + 0.09, BSTAND_TOP)], 160)
+    g.revolve([v2(4.86, BSTAND_TOP), v2(4.86, BSTAND_TOP - 0.42), v2(BSTAND_R - 0.03, BSTAND_TOP - 0.42)], 160, Rev { flip: false })
+    for i in 0..40u64 {
+        g.with(rz(9.0 * i.to_f64())) { h => h.box(5.7, 0.0, BSTAND_TOP - 0.26, 1.66, 0.025, 0.28) }
+    }
+    g.m("deck_light")
+    g.revolve([v2(BSTAND_R + 0.095, BSTAND_TOP - 0.015), v2(BSTAND_R + 0.105, BSTAND_TOP - 0.015), v2(BSTAND_R + 0.105, BSTAND_TOP + 0.15), v2(BSTAND_R + 0.085, BSTAND_TOP + 0.15), v2(BSTAND_R + 0.085, BSTAND_TOP + 0.001)], 160)
+    g.m("steel_cast")
+    g.revolve([v2(5.02, BSTAND_TOP + 0.004), v2(4.88, BSTAND_TOP + 0.004)], 160)
+}
+/// Twenty bearing pads with hold-down clamps in line with the slots of the skirt, and two hose rings.
+priv fn bstand_pads(mut g: Geo) {
+    for i in 0..20u64 {
+        g.with(rz(18.0 * i.to_f64())) { h =>
+            h.m("stand_drum")
+            h.cbox(5.12, 0.0, BSTAND_TOP + 0.12, 0.62, 0.52, 0.24, 0.02)
+            h.cbox(4.70, 0.0, BSTAND_TOP + 0.18, 0.72, 0.30, 0.22, 0.02)
+            h.m("steel_cast")
+            h.cbox(4.53, 0.0, BSTAND_TOP + 0.31, 0.26, 0.26, 0.04, 0.006)
+            for y in [-0.2f64, 0.2] {
+                h.m("stand_drum")
+                h.poly([v3(4.95, y - 0.02, BSTAND_TOP + 0.24), v3(5.4, y - 0.02, BSTAND_TOP + 0.24), v3(5.3, y - 0.02, BSTAND_TOP + 0.62), v3(5.02, y - 0.02, BSTAND_TOP + 0.62)])
+                h.poly([v3(4.95, y + 0.02, BSTAND_TOP + 0.24), v3(5.02, y + 0.02, BSTAND_TOP + 0.62), v3(5.3, y + 0.02, BSTAND_TOP + 0.62), v3(5.4, y + 0.02, BSTAND_TOP + 0.24)])
+                h.beam(v3(5.4, y, BSTAND_TOP + 0.24), v3(5.3, y, BSTAND_TOP + 0.62), 0.04, 0.02, v3(0.0, 1.0, 0.0))
+                h.beam(v3(5.3, y, BSTAND_TOP + 0.62), v3(5.02, y, BSTAND_TOP + 0.62), 0.04, 0.02, v3(0.0, 1.0, 0.0))
+            }
+            h.m("steel_bright")
+            h.cyl(v3(5.17, -0.24, BSTAND_TOP + 0.52), v3(5.17, 0.24, BSTAND_TOP + 0.52), 0.045, 0.045, 14)
+            h.m("clamp_grey")
+            h.cbox(4.98, 0.0, BSTAND_TOP + 0.50, 0.52, 0.16, 0.15, 0.02)
+            h.m("steel_cast")
+            h.cyl(v3(5.62, 0.0, BSTAND_TOP + 0.16), v3(5.28, 0.0, BSTAND_TOP + 0.46), 0.055, 0.055, 14)
+            h.m("hose_black")
+            h.pipe([v3(5.62, 0.05, BSTAND_TOP + 0.16), v3(5.78, 0.10, BSTAND_TOP + 0.10), v3(5.86, 0.3, BSTAND_TOP + 0.04)], 0.018, 0.06, 7)
+        }
+    }
+    for rzv in [v2(5.9, 0.06), v2(6.0, 0.05)] {
+        g.m("gse_steel")
+        g.torus(rzv.x, 0.028, BSTAND_TOP + rzv.y, 128, 8)
+    }
+}
+/// Actuator boxes under the edge of the deck with their hoses, and small lamps.
+priv fn bstand_actuators(mut g: Geo) {
+    for i in 0..16u64 {
+        let a = bstand_sta(i)
+        g.with(rz(a).mul(mt(BSTAND_R, 0.0, BSTAND_TOP))) { h =>
+            h.m("cabinet_grey")
+            for y in [-0.25f64, 0.25] {
+                h.cbox(0.09, y, -0.42, 0.17, 0.05, 0.50, 0.008)
+            }
+            h.cbox(0.09, 0.0, -0.19, 0.17, 0.55, 0.05, 0.008)
+            h.m("dark_hole")
+            h.box(0.02, 0.0, -0.42, 0.02, 0.45, 0.46)
+            h.m("steel_cast")
+            h.cbox(0.10, 0.0, -0.34, 0.10, 0.26, 0.16, 0.015)
+            h.m("eng_dark")
+            h.cyl(v3(0.12, 0.0, -0.40), v3(0.12, 0.0, -0.86), 0.085, 0.085, 18)
+            h.m("stand_drum")
+            h.cbox(0.09, 0.0, -0.66, 0.13, 0.52, 0.07, 0.01)
+            h.m("steel_bright")
+            h.cyl(v3(0.12, 0.0, -0.86), v3(0.12, 0.0, -0.98), 0.04, 0.04, 12)
+            h.m("hose_black")
+            for s in [-1.0f64, 1.0] {
+                h.pipe([v3(0.14, s * 0.06, -0.80), v3(0.20, s * 0.15, -0.92), v3(0.12, s * 0.24, -0.84), v3(0.05, s * 0.27, -0.60)], 0.016, 0.06, 7)
+            }
+        }
+        if i % 2 == 0 {
+            g.with(rz(a + 4.6).mul(mt(BSTAND_R, 0.0, BSTAND_TOP - 0.34))) { h =>
+                h.m("gse_steel")
+                h.cbox(0.07, 0.0, 0.0, 0.05, 0.10, 0.10, 0.008)
+                h.m("light_glass")
+                h.box(0.10, 0.0, 0.0, 0.012, 0.07, 0.07)
+            }
+        }
+    }
+}
+/// Bent tube guard rail panel along an arc with round corners.
+priv fn bstand_rail(mut g: Geo, r: f64, b0: f64, b1: f64, z: f64, h: f64, n: u64) {
+    let k = 1.0 / r / D2R
+    let c = 0.16
+    let a = b0 + 0.05 * k
+    let b = b1 - 0.05 * k
+    let pi2 = PI / 2.0
+    let pts: Vec<V3> = [cylp(r, a, z), cylp(r, a, z + h - c)]
+    for j in 1..=5u64 {
+        let t = j.to_f64() / 5.0 * pi2
+        pts.push(cylp(r, a + c * (1.0 - t.cos()) * k, z + h - c + c * t.sin()))
+    }
+    for j in 1..6u64 {
+        pts.push(cylp(r, a + c * k + (b - a - 2.0 * c * k) * j.to_f64() / 6.0, z + h))
+    }
+    for jj in 0..6u64 {
+        let j = 5u64 - jj
+        let t = j.to_f64() / 5.0 * pi2
+        pts.push(cylp(r, b - c * (1.0 - t.cos()) * k, z + h - c + c * t.sin()))
+    }
+    pts.push(cylp(r, b, z))
+    g.tube(pts, 0.026, 8)
+    for q in [0.36f64, 0.68] {
+        for j in 0..4u64 {
+            let a0 = a + (b - a) * j.to_f64() / 4.0
+            let a1 = a + (b - a) * (j.to_f64() + 1.0) / 4.0
+            g.cyl(cylp(r, a0, z + h * q), cylp(r, a1, z + h * q), 0.02, 0.02, 7)
+        }
+    }
+    for j in 1..n {
+        let az = a + (b - a) * j.to_f64() / n.to_f64()
+        g.cyl(cylp(r, az, z), cylp(r, az, z + h), 0.022, 0.022, 8)
+    }
+}
+/// Guard rails around the deck edge with a gate at the ladder, and the black ladder up the wall.
+priv fn bstand_rails_ladder(mut g: Geo) {
+    let da = 1.0 / BSTAND_R / D2R
+    let al = bstand_mid(BSTAND_LADDER)
+    let gate = 0.48 * da
+    g.m("deck_light")
+    for i in 0..16u64 {
+        let a = bstand_sta(i)
+        if i == BSTAND_LADDER {
+            bstand_rail(mut g, BSTAND_R + 0.04, a, al - gate, BSTAND_TOP, 1.15, 1)
+            bstand_rail(mut g, BSTAND_R + 0.04, al + gate, a + BSTAND_PANEL, BSTAND_TOP, 1.15, 1)
+        } else {
+            bstand_rail(mut g, BSTAND_R + 0.04, a, a + BSTAND_PANEL, BSTAND_TOP, 1.15, 2)
+        }
+        if i % 2 == 1 && i != BSTAND_LADDER {
+            bstand_rail(mut g, 5.72, a + 3.0, a + BSTAND_PANEL - 3.0, BSTAND_TOP, 1.0, 2)
+        }
+    }
+    g.m("stand_drum")
+    g.with(rz(al)) { h =>
+        let x = BSTAND_R + 0.24
+        let z0 = BSTAND_BOT + 0.95
+        let z1 = BSTAND_TOP + 1.12
+        for y in [-0.42f64, 0.42] {
+            h.beam(v3(x, y, z0), v3(x, y, z1), 0.09, 0.035, v3(1.0, 0.0, 0.0))
+            for k in 0..4u64 {
+                let zz = z0 + 0.35 + k.to_f64() * 1.02
+                h.beam(v3(BSTAND_R, y, zz), v3(x, y, zz), 0.05, 0.05)
+            }
+        }
+        let z = z0 + 0.12
+        while z < z1 {
+            h.cbox(x, 0.0, z, 0.05, 0.82, 0.035, 0.004)
+            z += 0.29
+        }
+    }
+}
+/// Work lights on the inside of the wall, aimed up at the engines.
+priv fn bstand_lights(mut g: Geo) {
+    for i in 0..8u64 {
+        g.with(rz(45.0 * i.to_f64() + 22.5).mul(mt(6.05, 0.0, BSTAND_BOT + 0.42))) { h =>
+            h.m("gse_steel")
+            h.cbox(0.26, 0.0, -0.05, 0.30, 0.06, 0.06, 0.01)
+            h.with(ry(-32.0)) { k =>
+                k.m("eng_dark")
+                k.cbox(0.0, 0.0, 0.0, 0.34, 0.42, 0.10, 0.015)
+                k.m("light_glass")
+                k.box(0.0, 0.0, 0.054, 0.28, 0.36, 0.008)
+            }
+        }
+    }
+}
+/// Six legs that carry the stand when the transporter drives out.
+priv fn bstand_legs(mut g: Geo) {
+    for s in [0.0f64, 180.0] {
+        for d in [-43.0f64, 0.0, 43.0] {
+            g.with(rz(s + d + 4.0).mul(mt(6.08, 0.0, 0.0))) { h =>
+                h.m("stand_drum")
+                h.cyl(v3(0.0, 0.0, BSTAND_GROUND + 0.1), v3(0.0, 0.0, BSTAND_BOT), 0.24, 0.24, 28)
+                h.cbox(0.0, 0.0, BSTAND_BOT - 0.10, 0.72, 0.86, 0.20, 0.02)
+                for a in [45.0f64, 135.0, 225.0, 315.0] {
+                    h.with(rz(a)) { k =>
+                        k.poly([v3(0.23, -0.012, BSTAND_BOT - 0.2), v3(0.23, -0.012, BSTAND_BOT - 0.62), v3(0.40, -0.012, BSTAND_BOT - 0.2)])
+                        k.poly([v3(0.23, 0.012, BSTAND_BOT - 0.2), v3(0.40, 0.012, BSTAND_BOT - 0.2), v3(0.23, 0.012, BSTAND_BOT - 0.62)])
+                    }
+                }
+                h.cbox(0.0, 0.0, BSTAND_GROUND + 0.05, 0.82, 0.82, 0.09, 0.012)
+                h.cyl(v3(0.0, 0.0, BSTAND_GROUND + 0.09), v3(0.0, 0.0, BSTAND_GROUND + 0.22), 0.30, 0.25, 28)
+                h.m("steel_cast")
+                for x in [-0.32f64, 0.32] {
+                    for y in [-0.32f64, 0.32] {
+                        h.cyl(v3(x, y, BSTAND_GROUND + 0.095), v3(x, y, BSTAND_GROUND + 0.14), 0.035, 0.03, 6)
+                    }
+                }
+            }
+        }
+    }
+}
+/// Booster transport stand: closed black drum after photographs of the roll-outs. The booster hangs from its hold-down ring, the engines stay free inside.
+pub fn build_booster_stand(mut s: Scene) -> i32 {
+    let g = Geo.new("Booster_Stand")
+    bstand_wall(mut g)
+    bstand_rings(mut g)
+    bstand_pads(mut g)
+    bstand_actuators(mut g)
+    bstand_rails_ladder(mut g)
+    bstand_lights(mut g)
+    bstand_legs(mut g)
+    let root = s.one(-1, move g)
+    let tg = s.geo(transporter())
+    s.node("Booster_Stand_Transporter", root, tg)
+    root
+}

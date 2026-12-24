@@ -1,0 +1,212 @@
+namespace geo
+
+priv fn tower_crown_p() -> [V2; 5] {
+    [v2(-30.25, -8.55), v2(-18.6, -1.2), v2(-18.6, 1.4), v2(-28.6, 8.2), v2(-34.4, 7.9)]
+}
+priv fn tower_crown_pr() -> [V2; 7] {
+    let p = tower_crown_p()
+    [v2(-31.1, -9.95), v2(-29.95, -9.75), p[1], p[2], p[3], p[4], v2(-41.2, -1.9)]
+}
+priv fn tower_crown_at(p: V2, u: V2, o: V2, s: f64, d: f64, z: f64) -> V3 {
+    v3(p.x + u.x * s + o.x * d, p.y + u.y * s + o.y * d, z)
+}
+priv fn tower_crown_edge(mut g: Geo, mut r: Rng, i: u64, zf: f64, z1: f64, zr: f64, zt: f64) {
+    let poly = tower_crown_p()
+    let n = 5u64
+    let p = poly[i]
+    let q = poly[(i + 1) % n]
+    let len = hyp(q.x - p.x, q.y - p.y)
+    let u = v2((q.x - p.x) / len, (q.y - p.y) / len)
+    let o = v2(u.y, -u.x)
+    let back = i == n - 1
+    if !back {
+        let k = if i == 1 { 2.0 } else { jround(len / 1.55).max(2.0) }
+        for j in 0..k.to_u64() {
+            let a = j.to_f64() * len / k + 0.012
+            let b = (j.to_f64() + 1.0) * len / k - 0.012
+            let t = 0.82 + 0.32 * r.next()
+            g.m("crown_panel")
+            g.tint = v3(t, t * 0.995, t * 0.98)
+            g.poly_uv([tower_crown_at(p, u, o, a, 0.05, zf + 0.3), tower_crown_at(p, u, o, b, 0.05, zf + 0.3), tower_crown_at(p, u, o, b, 0.05, z1), tower_crown_at(p, u, o, a, 0.05, z1)], [v2(a, 0.0), v2(b, 0.0), v2(b, 5.0), v2(a, 5.0)])
+            g.shade(1.0)
+            g.m("eng_dark")
+            if i != 1 {
+                for s in [a + 0.5, b - 0.3] {
+                    g.with(basis(v3(u.x, u.y, 0.0), v3(0.0, 0.0, 1.0), v3(o.x, o.y, 0.0), tower_crown_at(p, u, o, s, 0.06, z1 - 0.55))) { h =>
+                        h.box(0.0, 0.0, 0.0, 0.06, 0.2, 0.03)
+                    }
+                }
+            }
+        }
+        g.m("seam_dark")
+        g.poly([tower_crown_at(p, u, o, 0.0, 0.02, zf + 0.2), tower_crown_at(p, u, o, len, 0.02, zf + 0.2), tower_crown_at(p, u, o, len, 0.02, z1), tower_crown_at(p, u, o, 0.0, 0.02, z1)])
+    }
+    for band in [v3(zf + 0.12, 0.42, 0.0), v3(z1 + 0.18, 0.42, 0.0)] {
+        if !back {
+            g.m("gusset_white")
+            g.beam(tower_crown_at(p, u, o, 0.0, 0.12, band.x), tower_crown_at(p, u, o, len, 0.12, band.x), band.y, 0.26)
+            g.m("tower_dark")
+            let s = 0.2
+            while s < len {
+                g.beam(tower_crown_at(p, u, o, s, 0.26, band.x - band.y * 0.36), tower_crown_at(p, u, o, s, 0.26, band.x + band.y * 0.30), 0.05, 0.05, v3(o.x, o.y, 0.0))
+                s += 0.41
+            }
+        }
+    }
+    g.m("tower_steel")
+    g.beam(tower_crown_at(p, u, o, -0.1, 0.02, zf - 0.2), tower_crown_at(p, u, o, len + 0.1, 0.02, zf - 0.2), 0.34, 0.34)
+    g.m("dark_hole")
+    g.beam(tower_crown_at(p, u, o, 0.3, -0.7, (z1 + zr) / 2.0 + 0.15), tower_crown_at(p, u, o, len - 0.3, -0.7, (z1 + zr) / 2.0 + 0.15), zr - z1, 0.1)
+    g.m("tower_steel")
+    let s = 0.3
+    while s < len {
+        let c = tower_crown_at(p, u, o, s, -0.1, (z1 + zr) / 2.0 + 0.1)
+        g.cbox(c.x, c.y, c.z, 0.55, 0.55, zr - z1 + 0.2, 0.02)
+        s += 3.2
+    }
+    g.m("crown_beam")
+    g.beam(tower_crown_at(p, u, o, -0.12, 0.22, zr + 0.42), tower_crown_at(p, u, o, len + 0.12, 0.22, zr + 0.42), 0.84, 0.3)
+    g.m("seam_dark")
+    s = 3.4
+    while s < len - 1.0 {
+        g.beam(tower_crown_at(p, u, o, s, 0.375, zr + 0.03), tower_crown_at(p, u, o, s, 0.375, zr + 0.82), 0.02, 0.02)
+        s += 3.4
+    }
+    g.m("gusset_white")
+    g.beam(tower_crown_at(p, u, o, -0.12, 0.3, zt - 0.22), tower_crown_at(p, u, o, len + 0.12, 0.3, zt - 0.22), 0.06, 0.5)
+}
+priv fn tower_crown_roof_run(mut g: Geo, a: V2, b: V2, zf: f64, z1: f64, zr: f64) {
+    let len = hyp(b.x - a.x, b.y - a.y)
+    g.m("crown_beam")
+    g.beam(v3(a.x, a.y, zr + 0.42), v3(b.x, b.y, zr + 0.42), 0.84, 0.3, v3(0.0, 0.0, 1.0), 0.1)
+    g.m("tower_steel")
+    g.beam(v3(a.x, a.y, z1 - 0.2), v3(b.x, b.y, z1 - 0.2), 0.5, 0.34)
+    g.m("tower_dark")
+    let k = jround(len / 3.0)
+    for i in 0..k.to_u64() {
+        let p = v3(a.x, a.y, z1 - 0.3).lerp(v3(b.x, b.y, z1 - 0.3), i.to_f64() / k)
+        let q = v3(a.x, a.y, zf).lerp(v3(b.x, b.y, zf), (i.to_f64() + 1.0) / k)
+        if len > 2.0 { g.beam(p, q, 0.24, 0.24) }
+    }
+}
+priv fn tower_crown_floor(mut g: Geo, zf: f64, zt: f64) {
+    let poly = tower_crown_p()
+    let pr = tower_crown_pr()
+    g.m("tower_dark")
+    g.prism([poly[0], poly[1], poly[2], poly[3], poly[4]], zf - 0.02, zf + 0.06)
+    g.m("grating")
+    g.prism([pr[0], pr[1], pr[2], pr[3], pr[4], pr[5], pr[6]], zt - 0.07, zt - 0.01)
+    let mid = v2(-29.5, 0.6)
+    g.m("tower_dark")
+    for i in 0..=7u64 {
+        let t = i.to_f64() / 7.0
+        let a = v3(poly[0].x, poly[0].y, zf - 0.3).lerp(v3(poly[1].x, poly[1].y, zf - 0.3), t)
+        let b = v3(poly[4].x, poly[4].y, zf - 0.3).lerp(v3(poly[2].x, poly[2].y, zf - 0.3), t)
+        g.ibeam(a, b, 0.42, 0.22)
+    }
+    for e in [poly[1], poly[2], v2(-24.0, -4.0), v2(-24.0, 4.8)] {
+        g.beam(v3(mid.x, mid.y, zf - 0.42), v3(e.x, e.y, zf - 0.42), 0.24, 0.24)
+    }
+    let rc = tower_to_w(-TOWER_HALF, -TOWER_HALF)
+    for e in [v2(-19.4, -1.2), v2(-19.4, 1.2), v2(-27.4, -5.3), v2(-27.2, 6.7)] {
+        g.m("tower_steel")
+        g.beam(v3(rc.x, rc.y, zf - 3.4), v3(e.x, e.y, zf - 0.4), 0.4, 0.4)
+    }
+    g.m("column_steel")
+    g.cbox(rc.x, rc.y, zf - 0.5, 2.6, 2.6, 0.5, 0.08)
+    g.m("light_warm")
+    for p in [v2(-28.6, -2.8), v2(-26.2, -1.6)] {
+        g.m("light_warm")
+        g.cyl(v3(p.x, p.y, zf - 0.5), v3(p.x, p.y, zf - 0.68), 0.2, 0.24, 14)
+        g.m("gse_steel")
+        g.cyl(v3(p.x, p.y, zf), v3(p.x, p.y, zf - 0.5), 0.05, 0.05, 8)
+    }
+}
+priv fn tower_crown_nose(mut g: Geo) {
+    for s in [-1.0f64, 1.0] {
+        for k in 0..4u64 {
+            g.m("tower_steel")
+            g.cbox(-18.42, s * (0.35 + (k % 2).to_f64() * 0.6), 142.2 + k.to_f64() * 1.15, 0.42, 0.34, 0.5, 0.03)
+            g.m("eng_dark")
+            g.cbox(-18.22, s * 0.72, 142.7 + k.to_f64() * 1.05, 0.3, 0.5, 0.16, 0.02)
+        }
+    }
+    for s in [-1.0f64, 1.0] {
+        g.m("tower_steel")
+        g.cbox(-18.43, s * 0.72, 143.95, 0.16, 0.5, 3.9, 0.02)
+    }
+    g.m("gusset_white")
+    g.cbox(-18.42, 0.0, 143.8, 0.16, 0.34, 4.8, 0.02)
+    g.m("steel_cast")
+    for s in [-1.0f64, 1.0] {
+        for x in [-20.8f64, -20.0] {
+            g.cyl(v3(x, s * 1.25 - 0.2, 142.3), v3(x, s * 1.25 + 0.2, 142.3), 0.7, 0.7, 32)
+        }
+    }
+}
+priv fn tower_crown_roof(mut g: Geo, zt: f64) {
+    let pr = tower_crown_pr()
+    g.m("white_paint")
+    g.railing([v3(pr[0].x, pr[0].y, zt), v3(pr[1].x, pr[1].y, zt), v3(pr[2].x, pr[2].y, zt), v3(pr[3].x, pr[3].y, zt), v3(pr[4].x, pr[4].y, zt), v3(pr[5].x, pr[5].y, zt), v3(pr[6].x, pr[6].y, zt)], 1.15, Rail { closed: true, sp: 1.25 })
+    let posts: [V3; 10] = [v3(1.0, 2.0, 0.02), v3(1.0, 2.0, 0.36), v3(1.0, 2.0, 0.69), v3(1.0, 2.0, 0.99), v3(2.0, 3.0, 0.98), v3(3.0, 4.0, 0.5), v3(3.0, 4.0, 0.97), v3(4.0, 5.0, 0.98), v3(6.0, 0.0, 0.02), v3(6.0, 0.0, 0.5)]
+    for post in posts {
+        let a = post.x.to_u64()
+        let b = post.y.to_u64()
+        let p = v3(pr[a].x, pr[a].y, zt).lerp(v3(pr[b].x, pr[b].y, zt), post.z)
+        g.cyl(p, v3(p.x, p.y, zt + 2.05), 0.055, 0.055, 10)
+    }
+    g.cyl(v3(-31.0, -7.3, zt - 0.05), v3(-31.0, -7.3, zt + 2.06), 0.055, 0.055, 10)
+    g.m("red_cap")
+    g.cyl(v3(-31.0, -7.3, zt + 2.05), v3(-31.0, -7.3, zt + 2.3), 0.09, 0.09, 12)
+    g.m("gse_steel")
+    g.cbox(-28.0, 1.2, zt + 0.7, 3.2, 2.4, 1.5, 0.06)
+    g.m("crown_beam")
+    g.cbox(-24.0, 0.0, zt + 0.55, 2.4, 2.8, 1.2, 0.06)
+    g.m("gse_steel")
+    g.cyl(v3(-29.6, 5.0, zt), v3(-29.6, 5.0, zt + 4.2), 0.06, 0.02, 8)
+}
+priv fn tower_crown_stairs(mut g: Geo, zf: f64, z1: f64) {
+    let y = tower_x0() + 0.25
+    let hh = TOWER_HALF
+    let kk = tower_k()
+    g.with(tower_frame()) { h =>
+        h.m("white_paint")
+        h.stairs(v3(-3.6, y, z1 + 0.3), v3(0.6, y, 143.6), 0.8)
+        h.stairs(v3(0.6, y + 0.9, 143.6), v3(-3.4, y + 0.9, 141.0), 0.8)
+        h.m("grating")
+        h.box(1.3, y + 0.45, 143.55, 1.4, 1.9, 0.06)
+        h.m("white_paint")
+        h.railing([v3(0.7, y + 1.4, 143.6), v3(2.0, y + 1.4, 143.6), v3(2.0, y - 0.4, 143.6)], 1.1, Rail { sp: 0.9 })
+        h.m("tower_dark")
+        h.beam(v3(-kk, hh, zf), v3(0.0, hh, z1 - 0.4), 0.34, 0.34)
+        h.beam(v3(kk, hh, zf), v3(0.0, hh, z1 - 0.4), 0.34, 0.34)
+        h.m("tower_steel")
+        for row in [v3(1.3, 1.4, 143.42), v3(2.0, 1.4, 143.42), v3(-3.45, 1.35, 140.92), v3(-3.6, 0.45, z1 + 0.2)] {
+            h.beam(v3(row.x, hh - 0.1, row.z), v3(row.x, y + row.y, row.z), 0.16, 0.16)
+            h.beam(v3(row.x, hh - 0.1, row.z - 1.1), v3(row.x, y + row.y - 0.15, row.z - 0.05), 0.1, 0.1)
+        }
+    }
+}
+
+/// Winch house: blunt nose toward the rocket, flush with the -Y column.
+pub fn tower_crown() -> Geo {
+    let g = Geo.new("Tower_Crown")
+    let zf = TOWER_CROWN
+    let z1 = 146.4
+    let zr = 147.15
+    let zt = TOWER_TOP
+    let r = Rng.new(77)
+    for i in 0..5u64 { tower_crown_edge(mut g, mut r, i, zf, z1, zr, zt) }
+    let poly = tower_crown_p()
+    let pr = tower_crown_pr()
+    tower_crown_roof_run(mut g, poly[4], pr[6], zf, z1, zr)
+    tower_crown_roof_run(mut g, pr[6], pr[0], zf, z1, zr)
+    tower_crown_roof_run(mut g, pr[0], poly[0], zf, z1, zr)
+    g.m("crown_beam")
+    g.cbox(-31.1, -10.1, zr + 0.5, 1.5, 1.2, 0.7, 0.05)
+    tower_crown_floor(mut g, zf, zt)
+    tower_crown_nose(mut g)
+    tower_crown_roof(mut g, zt)
+    tower_crown_stairs(mut g, zf, z1)
+    g
+}

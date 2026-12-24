@@ -1,0 +1,153 @@
+namespace app
+
+const TURN: f64 = 6.283185307179586
+/// Points from which the whole scene is seen in the three arrangements: camera and target.
+const OVER: [[f64; 6]; 3] = [[162.0, -209.0, 24.0, -9.0, 0.0, 70.0], [96.0, -128.0, 66.0, -9.0, 0.0, 88.0], [190.0, -118.0, 24.0, 34.0, -5.0, 43.0]]
+
+pub fn view_of(p: geo.V3, t: geo.V3) -> View {
+    let q = p.sub(t)
+    let d = q.dot(q).sqrt()
+    View { t: [t.x, t.y, t.z], az: q.y.atan2(q.x), el: (q.z / d).max(-1.0).min(1.0).asin(), d }
+}
+priv fn dir_of(v: View) -> geo.V3 { geo.v3(v.el.cos() * v.az.cos(), v.el.cos() * v.az.sin(), v.el.sin()) }
+fn eye_of(v: View) -> geo.V3 { geo.v3(v.t[0], v.t[1], v.t[2]).mad(dir_of(v), v.d) }
+/// The same view with the eye above the ground; only the flame trench may be entered.
+priv fn dry(v: View) -> View {
+    let e = eye_of(v)
+    let far = (e.x * e.x + e.y * e.y).sqrt()
+    let trench = far < 62.0 && e.z < 3.0 && e.z > -12.0 && (e.x * -0.80902 + e.y * 0.58779).abs() < 8.4
+    if trench || e.z >= 2.3 || far > 700.0 { return v }
+    View { el: v.el.max(((2.3 - v.t[2]) / v.d).max(-1.0).min(1.0).asin()), ..v }
+}
+pub fn sheet(a: App) -> bool { a.w <= 760.0 }
+/// How far the picture is moved up, in half heights: on a phone the lower part of the window belongs to the text until that is folded away.
+priv fn raise(a: App) -> f64 { if sheet(a) { 0.18 * (1.0 - a.folded * a.folded * (3.0 - 2.0 * a.folded)) } else { 0.0 } }
+pub fn overview(mut a: App, ms: f64) {
+    let o = OVER[a.mode.to_u64()]
+    let q = a.w / a.h
+    let k = if q < 1.25 { 1.0 + (1.25 - q) * 0.52 } else { 1.0 }
+    let t = geo.v3(o[3], o[4], o[5])
+    // from further back the eye stays as high, otherwise it would sink into the grass
+    let e = t.mad(geo.v3(o[0], o[1], o[2]).sub(t), k)
+    fly(mut a, view_of(geo.v3(e.x, e.y, e.z.max(o[2])), t), ms)
+}
+/// Starts a flight; along the way the camera pulls back a little.
+pub fn fly(mut a: App, v: View, ms: f64) {
+    a.from = a.cam
+    a.to = dry(v)
+    let d = v.az - a.cam.az
+    a.to.az = a.cam.az + d.sin().atan2(d.cos())
+    a.flen_ms = if a.calm == 1 { 1.0 } else { ms.max(1.0) }
+    a.fly = a.time
+    a.gliding = 1
+    a.vel = View { t: [0.0; 3], az: 0.0, el: 0.0, d: 0.0 }
+}
+/// Fingers and buttons: one turns, two or the right button move the picture.
+pub fn pointer(mut a: App, kind: u32, id: i32, x: f64, y: f64, button: i32, modifier: bool) {
+    if kind == 0 {
+        if a.nfinger > 1 { return }
+        a.finger[a.nfinger.to_u64()] = Finger { id, x, y }
+        a.nfinger += 1
+        a.pan = if button == 2 || button == 1 || modifier { 1 } else { 0 }
+        a.gliding = 0
+        return
+    }
+    let i = 9u64
+    for k in 0..a.nfinger.to_u64() { if a.finger[k].id == id { i = k } }
+    if i == 9 { return }
+    if kind > 1 {
+        if i == 0 { a.finger[0] = a.finger[1] }
+        a.nfinger -= 1
+        return
+    }
+    let f = a.finger[i]
+    let dx = x - f.x
+    let dy = y - f.y
+    if a.nfinger == 2 {
+        let g = a.finger[1 - i]
+        let was = (f.x - g.x).hypot(f.y - g.y).max(1.0)
+        let is = (x - g.x).hypot(y - g.y).max(1.0)
+        a.vel.d += (was / is).ln()
+        aim_at(mut a, (x + g.x) / 2.0, (y + g.y) / 2.0)
+        slide(mut a, dx / 2.0, dy / 2.0)
+    } else if a.pan == 1 { slide(mut a, dx, dy) } else {
+        a.vel.az -= TURN * dx / a.h
+        a.vel.el += TURN * dy / a.h
+    }
+    a.finger[i] = Finger { id, x, y }
+}
+priv fn aim_at(mut a: App, x: f64, y: f64) {
+    a.aimx = (x - a.w / 2.0) / (a.h / 2.0)
+    a.aimy = (a.h / 2.0 - y) / (a.h / 2.0) - raise(a)
+}
+priv fn slide(mut a: App, dx: f64, dy: f64) {
+    let f = dir_of(a.cam).mul(-1.0)
+    let s = f.cross(geo.v3(0.0, 0.0, 1.0)).norm()
+    let u = s.cross(f)
+    let k = 2.0 * a.cam.d / a.focal / a.h
+    let q = s.mul(-dx * k).mad(u, dy * k)
+    a.vel.t = [a.vel.t[0] + q.x, a.vel.t[1] + q.y, a.vel.t[2] + q.z]
+}
+pub fn wheel(mut a: App, x: f64, y: f64, dy: f64, pinch: bool) {
+    a.gliding = 0
+    aim_at(mut a, x, y)
+    a.vel.d += dy.max(-240.0).min(240.0) * (if pinch { 0.0085 } else { 0.00085 })
+}
+pub fn turn(mut a: App, az: f64, el: f64, zoom: f64) {
+    a.gliding = 0
+    a.aimx = 0.0
+    a.aimy = 0.0
+    a.vel.az += az
+    a.vel.el += el
+    a.vel.d += zoom
+}
+/// Moves the camera by one frame; false when it rests.
+pub fn step(mut a: App, dt: f64) -> bool {
+    if a.gliding == 1 {
+        let u = ((a.time - a.fly) / a.flen_ms).max(0.0).min(1.0)
+        let q = -2.0 * u + 2.0
+        let e = if u < 0.5 { 4.0 * u * u * u } else { 1.0 - q * q * q / 2.0 }
+        let p = 0.0
+        for i in 0..3u64 {
+            let d = a.to.t[i] - a.from.t[i]
+            p += d * d
+            a.cam.t[i] = a.from.t[i] + d * e
+        }
+        a.cam.az = a.from.az + (a.to.az - a.from.az) * e
+        a.cam.el = a.from.el + (a.to.el - a.from.el) * e
+        a.cam.d = a.from.d + (a.to.d - a.from.d) * e + (p.sqrt() * 0.35).min(40.0) * (e * 3.141592653589793).sin()
+        a.cam = dry(a.cam)
+        if u >= 1.0 { a.gliding = 0 }
+        return true
+    }
+    let v = a.vel
+    let size = v.az.abs() + v.el.abs() + v.d.abs() + (v.t[0].abs() + v.t[1].abs() + v.t[2].abs()) / a.cam.d
+    if size == 0.0 { return false }
+    let k = if a.calm == 1 || size < 0.0004 { 1.0 } else { 1.0 - (-dt * 17.0).exp() }
+    a.cam.az += v.az * k
+    a.cam.el = (a.cam.el + v.el * k).max(-1.005).min(1.5697)
+    if v.d != 0.0 {
+        let d = (a.cam.d * (v.d * k).exp()).max(0.6).min(900.0)
+        // what lies under the pointer stays there
+        let f = dir_of(a.cam).mul(-1.0)
+        let s = f.cross(geo.v3(0.0, 0.0, 1.0)).norm()
+        let q = s.mul(a.aimx).mad(s.cross(f), a.aimy).mul((a.cam.d - d) / a.focal)
+        a.cam.t = [a.cam.t[0] + q.x, a.cam.t[1] + q.y, a.cam.t[2] + q.z]
+        a.cam.d = d
+    }
+    for i in 0..3u64 { a.cam.t[i] += v.t[i] * k }
+    let r = (a.cam.t[0] * a.cam.t[0] + a.cam.t[1] * a.cam.t[1]).sqrt()
+    if r > 1500.0 { for i in 0..2u64 { a.cam.t[i] *= 1500.0 / r } }
+    a.cam.t[2] = a.cam.t[2].max(-8.0).min(400.0)
+    let w = 1.0 - k
+    a.vel = View { t: [v.t[0] * w, v.t[1] * w, v.t[2] * w], az: v.az * w, el: v.el * w, d: v.d * w }
+    a.cam = dry(a.cam)
+    true
+}
+/// Matrix of the camera.
+pub fn aim(mut a: App) {
+    a.focal = 1.0 / (if a.w < a.h { 0.3639702 } else { 0.2867454 })
+    let e = eye_of(a.cam)
+    a.eye = [e.x, e.y, e.z]
+    a.vp = mul4(lens(a.focal, a.w / a.h, (a.cam.d * 0.02).max(0.04).min(2.5), 7000.0, 0.0, -raise(a)), look(e, geo.v3(a.cam.t[0], a.cam.t[1], a.cam.t[2])))
+}

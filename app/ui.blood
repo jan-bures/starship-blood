@@ -1,0 +1,172 @@
+namespace app
+
+const LIFT: u64 = 0
+const LAYERS: [str; 6] = ["#show-ship", "#show-booster", "#show-engines", "#show-pad", "#show-tower", "#show-site"]
+const MODES: [str; 3] = ["#mode-stacked", "#mode-lifted", "#mode-side"]
+
+priv fn tenth(v: f64) -> str {
+    let n = (v * 10.0).round().to_i64()
+    "${n / 10}.${n % 10}"
+}
+/// The first text where fingers do the work.
+const FINGERS: str = "Ship and booster stand 124.4 metres tall on the launch mount at Pad 2. Drag to look around, pinch to move closer, or tap Parts to choose one."
+priv fn caption(mut a: App, i: i32) needs { Js } {
+    a.active = i
+    for k in 0..STATIONS.len() {
+        let on = if i == k.to_i32() { 1u32 } else { 0u32 }
+        Js.aria("#st-$k", "aria-pressed", on)
+        Js.flag("#dot-$k", "on", on)
+    }
+    if i < 0 {
+        Js.text("#cap-title", INTRO[a.mode.to_u64()][0])
+        Js.text("#cap-text", if a.small == 1 && a.mode == 0 { FINGERS } else { INTRO[a.mode.to_u64()][1] })
+    } else {
+        Js.text("#cap-title", STATIONS[i.to_u64()].name)
+        Js.text("#cap-text", STATIONS[i.to_u64()].text)
+    }
+    Js.flag("#caption", "at", if i < 0 { 0 } else { 1 })
+    Js.flag("#panel", "open", 0)
+    Js.aria("#parts", "aria-expanded", 0)
+}
+priv fn lift_to(mut a: App, v: f64) needs { Js } {
+    a.goal[LIFT] = v
+    Js.set("#lift", "value", v)
+    Js.text("#lift-out", "${tenth(v)} m")
+}
+priv fn mark_mode(mut a: App, m: u32) needs { Js } {
+    if a.mode != m { a.shold = 0 }
+    a.mode = m
+    for i in 0..3u64 { Js.bool(MODES[i], "checked", if m.to_u64() == i { 1 } else { 0 }) }
+    Js.bool("#lift-row", "hidden", if m == SIDE { 1 } else { 0 })
+}
+priv fn set_mode(mut a: App, m: u32, show: bool) needs { Js } {
+    mark_mode(mut a, m)
+    if m == 0 { lift_to(mut a, 0.0) }
+    if m == 1 && a.goal[LIFT] < 0.5 { lift_to(mut a, 9.5) }
+    a.dirty = 3
+    if show {
+        caption(mut a, -1)
+        overview(mut a, 1700.0)
+    }
+}
+priv fn visit(mut a: App, i: u64) needs { Js } {
+    let s = STATIONS[i]
+    if s.stand && a.mode != SIDE { set_mode(mut a, SIDE, false) }
+    if s.pad && a.mode == SIDE { set_mode(mut a, 0, false) }
+    if a.hide[s.layer] == 1 {
+        a.hide[s.layer] = 0
+        Js.bool(LAYERS[s.layer], "checked", 1)
+        a.shold = 0
+    }
+    caption(mut a, i.to_i32())
+    let m = if s.on == 0 { geo.ID } else { rigs(a)[s.on] }
+    let t = m.pt(geo.v3(s.at[0], s.at[1], s.at[2]))
+    let p = m.pt(geo.v3(s.cam[0], s.cam[1], s.cam[2]))
+    let k = s.k * (if a.w < a.h { 1.45 } else { 1.0 })
+    fly(mut a, view_of(t.mad(p.sub(t), k), t), 1700.0)
+}
+/// A control of the page was used; the numbers are those of its data-e.
+pub fn control(mut a: App, id: u32, v: f64) needs { Js } {
+    if id > 0 && id < 4 { set_mode(mut a, id - 1, true) }
+    if id == 4 {
+        a.goal[LIFT] = v
+        Js.text("#lift-out", "${tenth(v)} m")
+        mark_mode(mut a, if v > 0.05 { 1 } else { 0 })
+        if a.active < 0 { caption(mut a, -1) }
+    }
+    if id == 5 {
+        a.goal[1] = v
+        Js.text("#arms-out", "${v.round().to_i64()}°")
+    }
+    if id == 6 {
+        a.goal[2] = v
+        Js.text("#qd-out", "${v.round().to_i64()}°")
+    }
+    if id > 9 && id < 16 {
+        a.hide[id.to_u64() - 10] = if v > 0.5 { 0 } else { 1 }
+        a.shold = 0
+    }
+    if id == 20 {
+        caption(mut a, -1)
+        overview(mut a, 1700.0)
+    }
+    if id == 21 {
+        let open = Js.media("(max-width: 760px)") == 1 && Js.get("#drawing", "clientHeight") == 0.0
+        Js.flag("#panel", "open", if open { 1 } else { 0 })
+        Js.aria("#parts", "aria-expanded", if open { 1 } else { 0 })
+        if open { elevation(a) }
+    }
+    if id == 22 {
+        a.fold = 1 - a.fold
+        Js.flag("#side", "folded", a.fold)
+        Js.text("#fold", if a.fold == 1 { "Show" } else { "Hide" })
+    }
+    if id >= 30 && id.to_u64() < 30 + STATIONS.len() { visit(mut a, id.to_u64() - 30) }
+    a.dirty = 3
+}
+pub fn key(mut a: App, code: u32) needs { Js } {
+    match code {
+        1 => control(mut a, 20, 1.0)
+        2 => turn(mut a, -0.2, 0.0, 0.0)
+        3 => turn(mut a, 0.2, 0.0, 0.0)
+        4 => turn(mut a, 0.0, 0.12, 0.0)
+        5 => turn(mut a, 0.0, -0.12, 0.0)
+        6 => turn(mut a, 0.0, 0.0, -0.2)
+        7 => turn(mut a, 0.0, 0.0, 0.2)
+        _ => ()
+    }
+}
+/// Labels of the elevation drawing. Every label sits at its true height, unless its neighbours need room.
+pub fn elevation(a: App) needs { Js } {
+    let n = STATIONS.len()
+    let hh = Js.get("#drawing", "clientHeight")
+    if hh < 10.0 { return }
+    let gap = (2500.0 / hh).min(96.8 / (n - 1).to_f64())
+    let y: Vec<f64> = []
+    for s in STATIONS { y.push((150.0 - s.dot[1]) / 1.58) }
+    for it in 0..80u64 {
+        for i in 1..n {
+            let d = gap - (y[i] - y[i - 1])
+            if d > 0.0 {
+                y[i] += d / 2.0
+                y[i - 1] -= d / 2.0
+            }
+        }
+    }
+    for i in 0..n { y[i] = y[i].max(1.6 + i.to_f64() * gap) }
+    for i in 0..n { y[n - 1 - i] = y[n - 1 - i].min(98.4 - i.to_f64() * gap) }
+    let list = ""
+    let line = ""
+    let dots = ""
+    for i in 0..n {
+        let s = STATIONS[i]
+        let on = a.active == i.to_i32()
+        list = "$list<button type=\"button\" class=\"st\" id=\"st-$i\" data-e=\"${30 + i}\" style=\"top:${y[i]}%\" aria-pressed=\"$on\">${s.name}</button>"
+        line = "$line<polyline points=\"${s.dot[0]},${-s.dot[1]} 7,${-s.dot[1]} 16,${y[i] * 1.58 - 150.0}\"/>"
+        dots = "$dots<circle class=\"dot${if on { " on" } else { "" }}\" id=\"dot-$i\" data-e=\"${30 + i}\" cx=\"${s.dot[0]}\" cy=\"${-s.dot[1]}\" r=\"1.15\"/>"
+    }
+    Js.html("#stations", list)
+    Js.html("#leaders", line)
+    Js.html("#dots", dots)
+}
+/// Moves the sliders' parts towards their goals.
+pub fn glide(mut a: App, dt: f64) -> bool {
+    let on = false
+    let speed: [f64; 3] = [6.0, 30.0, 50.0]
+    for i in 0..3u64 {
+        let d = a.goal[i] - a.now[i]
+        if d == 0.0 { continue }
+        let s = if a.calm == 1 { d.abs() } else { speed[i] * dt }
+        a.now[i] = if d.abs() <= s { a.goal[i] } else { a.now[i] + s.copysign(d) }
+        on = true
+    }
+    if on { a.shold = 0 }
+    // the picture moves to the middle of what is free; its shadows stay
+    let f = a.fold.to_f64() - a.folded
+    if f != 0.0 {
+        let s = if a.calm == 1 { 1.0 } else { 4.0 * dt }
+        a.folded = if f.abs() <= s { a.fold.to_f64() } else { a.folded + s.copysign(f) }
+        on = true
+    }
+    on
+}

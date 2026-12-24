@@ -1,0 +1,135 @@
+namespace app
+
+@export("app_size")
+pub fn app_size() -> u32 { std.mem.size_of<App>().to_u32() }
+
+@export("app_start")
+pub fn app_start(mut s: [App], w: f64, h: f64) needs { Js } {
+    s[0].w = w
+    s[0].h = h
+    s[0].focal = 3.0
+    s[0].active = -1
+    s[0].patience = 1500.0
+    s[0].cam = View { t: [-9.0, 0.0, 70.0], az: -0.9, el: -0.17, d: 270.0 }
+    boot(mut s[0])
+    Js.text("#status", "Starting the renderer")
+    // the first view does not fly in
+    control(mut s[0], 1, 1.0)
+    s[0].flen_ms = 1.0
+    elevation(s[0])
+}
+@export("app_image")
+pub fn app_image(mut s: [App], slot: u32, w: u32, h: u32) needs { Js } { picture(mut s[0], slot, w, h) }
+@export("app_pointer")
+pub fn app_pointer(mut s: [App], kind: u32, id: i32, x: f64, y: f64, button: i32, modifier: u32) { pointer(mut s[0], kind, id, x, y, button, modifier == 1) }
+@export("app_wheel")
+pub fn app_wheel(mut s: [App], x: f64, y: f64, dy: f64, pinch: u32) { wheel(mut s[0], x, y, dy, pinch == 1) }
+@export("app_ui")
+pub fn app_ui(mut s: [App], id: u32, v: f64) needs { Js } { control(mut s[0], id, v) }
+@export("app_key")
+pub fn app_key(mut s: [App], code: u32) needs { Js } { key(mut s[0], code) }
+/// For tests: puts the camera somewhere at once.
+@export("app_look")
+pub fn app_look(mut s: [App], ex: f64, ey: f64, ez: f64, tx: f64, ty: f64, tz: f64) {
+    s[0].gliding = 0
+    s[0].cam = view_of(geo.v3(ex, ey, ez), geo.v3(tx, ty, tz))
+    s[0].dirty = 3
+}
+@export("app_force")
+pub fn app_force(mut s: [App], level: u32) {
+    s[0].force = level
+    s[0].dirty = 3
+}
+@export("app_stat")
+pub fn app_stat(s: [App], i: u32) -> f64 {
+    match i {
+        0 => s[0].drawn[0].to_f64()
+        1 => s[0].drawn[1].to_f64()
+        2 => s[0].drawn[2].to_f64()
+        3 => s[0].still.to_f64()
+        4 => s[0].pr
+        5 => if s[0].at > 0 && s[0].left == 0 { 1.0 } else { 0.0 }
+        6 => s[0].shots.to_f64()
+        7 => s[0].shown.to_f64()
+        8 => s[0].bay.to_f64() * 10.0 + s[0].bay_step.to_f64()
+        9 => s[0].dirty.to_f64()
+        _ => 0.0
+    }
+}
+priv fn loaded(a: App) -> bool {
+    for i in 0..10u64 { if a.pic[i].ready == 0 { return false } }
+    a.at > 0 && a.left == 0
+}
+/// One frame. `scene` is the scene file as long as it is needed; the answer says whether there is more to do.
+@export("app_frame")
+pub fn app_frame(mut s: [App], t: f64, w: f64, h: f64, dpr: f64, scene: [u8]) -> bool needs { Js } {
+    let dt = ((t - s[0].time) / 1000.0).max(0.0).min(0.05)
+    let gap = t - s[0].time
+    s[0].time = t
+    if w != s[0].w || h != s[0].h || dpr != s[0].dpr {
+        s[0].w = w
+        s[0].h = h
+        s[0].dpr = dpr
+        elevation(s[0])
+        if s[0].active < 0 { overview(mut s[0], 0.0) }
+        s[0].dirty = 3
+    }
+    if s[0].shown == 0 {
+        if !linked(mut s[0]) { return true }
+        if scene.len() == 0 { return true }
+        if s[0].at == 0 { open_scene(mut s[0], scene) }
+        let t0 = Js.now()
+        while s[0].left > 0 && Js.now() - t0 < 14.0 { next_mesh(mut s[0], scene) }
+        if s[0].left > 0 {
+            let done = s[0].total - s[0].left
+            Js.text("#status", "Unpacking the model, part $done of ${s[0].total}")
+            return true
+        }
+        if !loaded(s[0]) {
+            Js.text("#status", "Preparing the textures")
+            return true
+        }
+        cube(mut s[0])
+        s[0].shown = 1
+        Js.text("#status", "")
+        Js.flag("body", "ready", 1)
+        for i in 0..2u64 { s[0].shsize[i] = if s[0].small == 1 { 2048 } else { 4096 } }
+        s[0].shots = if s[0].small == 1 { 36 } else { 48 }
+        s[0].dirty = 3
+    }
+    cube(mut s[0])
+    let full = s[0].dpr.min(if s[0].small == 1 { 1.6 } else { 2.0 })
+    let glid = glide(mut s[0], dt)
+    let went = step(mut s[0], dt)
+    let moves = glid || went || s[0].nfinger > 0 && s[0].dirty > 0
+    // pictures of an engine bay take seven frames
+    if s[0].bay > 0 && s[0].bay_step < 7 && s[0].dirty == 0 { s[0].dirty = 1 }
+    if moves || s[0].dirty > 0 {
+        if moves { s[0].dirty = 1 } else { s[0].dirty -= 1 }
+        // a card that cannot keep up draws fewer pixels as long as the picture moves
+        if moves && gap < 200.0 {
+            s[0].slow += (gap - s[0].slow) * 0.08
+            if s[0].slow > 22.0 && s[0].scale > 0.55 {
+                s[0].scale *= 0.88
+                s[0].slow = 17.0
+                s[0].fast = t
+                s[0].patience = (s[0].patience * 1.6).min(60000.0)
+            } else if s[0].slow > 18.5 { s[0].fast = t } else if s[0].scale < 1.0 && t - s[0].fast > s[0].patience {
+                s[0].scale = (s[0].scale * 1.1).min(1.0)
+                s[0].fast = t
+            }
+        } else { s[0].slow = 16.7 }
+        s[0].pr = full * (if moves { s[0].scale } else { 1.0 })
+        aim(mut s[0])
+        paint(mut s[0], 0)
+        s[0].still = 0
+        return true
+    }
+    if s[0].nfinger > 0 && s[0].still == 0 { return false }
+    if s[0].still < s[0].shots {
+        s[0].pr = full
+        refine(mut s[0])
+        return s[0].still < s[0].shots
+    }
+    false
+}

@@ -1,0 +1,544 @@
+namespace geo
+
+// Pad 2 integration tower. Proportions were measured from a camera-matched photograph of the stacked vehicle.
+pub const TOWER_X: f64 = -32.65
+pub const TOWER_Y: f64 = -1.29
+pub const TOWER_ROT: f64 = 144.0
+pub const TOWER_HALF: f64 = 5.5
+pub const TOWER_COL: f64 = 0.9
+pub const TOWER_BASE: f64 = 13.94
+pub const TOWER_PITCH: f64 = 5.555
+pub const TOWER_LEVELS: u64 = 23
+pub const TOWER_CROWN: f64 = 141.1
+pub const TOWER_TOP: f64 = 148.1
+pub const TOWER_RAILZ: f64 = 123.17
+pub const TOWER_HINGE_X: f64 = -20.4
+pub const TOWER_HINGE_Y: f64 = 1.15
+
+priv fn tower_k() -> f64 { TOWER_HALF - TOWER_COL }
+priv fn tower_x0() -> f64 { TOWER_HALF + TOWER_COL }
+/// Tower frame: origin at the pad, yawed so the rocket face looks at the vehicle.
+priv fn tower_frame() -> M4 { mt(TOWER_X, TOWER_Y, 0.0).mul(rz(TOWER_ROT)) }
+priv fn tower_to_w(x: f64, y: f64) -> V2 {
+    let p = tower_frame().pt(v3(x, y, 0.0))
+    v2(p.x, p.y)
+}
+/// Frames of the four faces: x across, y up, z outward. Order: rocket/-Y, +Y, back, -Y/back.
+priv fn tower_face(d: f64, fi: u64) -> M4 {
+    if fi == 0 { basis(v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(-1.0, 0.0, 0.0), v3(-d, 0.0, 0.0)) }
+    else if fi == 1 { basis(v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, -1.0, 0.0), v3(0.0, -d, 0.0)) }
+    else if fi == 2 { basis(v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 0.0), v3(d, 0.0, 0.0)) }
+    else { basis(v3(-1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 1.0, 0.0), v3(0.0, d, 0.0)) }
+}
+priv fn tower_plate(mut g: Geo, poly: [V2], t: f64, z: f64) { g.prism(poly, z, z + t) }
+priv fn tower_arc(cx: f64, cy: f64, r: f64, a0: f64, a1: f64, n: u64) -> Vec<V2> {
+    let o: Vec<V2> = []
+    for i in 0..=n {
+        let a = (a0 + (a1 - a0) * i.to_f64() / n.to_f64()) * D2R
+        o.push(v2(cx + r * a.cos(), cy + r * a.sin()))
+    }
+    o
+}
+priv fn tower_cr(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let t2 = t * t
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * (t2 * t))
+}
+/// Catmull-Rom resampling of a 3D polyline, eight samples per span.
+priv fn tower_smooth3(p: [V3]) -> Vec<V3> {
+    let o: Vec<V3> = []
+    let last = p.len() - 1
+    for i in 0..last {
+        let a = p[if i == 0 { 0 } else { i - 1 }]
+        let b = p[i]
+        let c = p[i + 1]
+        let d = p[std.num.min(last, i + 2)]
+        for k in 0..8u64 {
+            let t = k.to_f64() / 8.0
+            o.push(v3(tower_cr(a.x, b.x, c.x, d.x, t), tower_cr(a.y, b.y, c.y, d.y, t), tower_cr(a.z, b.z, c.z, d.z, t)))
+        }
+    }
+    o.push(p[last])
+    o
+}
+priv fn tower_rev3(p: [V3]) -> Vec<V3> { [p[p.len() - 1 - i] for i in 0..p.len()] }
+priv fn tower_rev2u(p: [V2]) -> Vec<V2> { rev2(p) }
+
+priv fn tower_col_sec(is_r: bool) -> Vec<V2> {
+    let w = TOWER_COL
+    let b = 0.09
+    if is_r {
+        let cf = 0.82
+        [v2(-w, -w + cf), v2(-w + cf, -w), v2(w - b, -w), v2(w, -w + b), v2(w, w - b), v2(w - b, w), v2(-w + b, w), v2(-w, w - b)]
+    } else {
+        [v2(-w + b, -w), v2(w - b, -w), v2(w, -w + b), v2(w, w - b), v2(w - b, w), v2(-w + b, w), v2(-w, w - b), v2(-w, -w + b)]
+    }
+}
+priv fn tower_col_cuts(z0: f64, zt: f64, off: f64) -> Vec<f64> {
+    let cuts: Vec<f64> = [z0]
+    let z = z0 + 9.0 + off
+    while z < zt - 4.0 {
+        cuts.push(z)
+        z += 3.0 * TOWER_PITCH
+    }
+    cuts.push(zt)
+    cuts
+}
+priv fn tower_col_splice(mut h: Geo, z: f64) {
+    let w = TOWER_COL
+    h.m("seam_rust")
+    h.box(0.0, 0.0, z, 2.0 * w + 0.012, 2.0 * w + 0.012, 0.05)
+    h.m("column_steel")
+    h.cbox(0.0, 0.0, z, 2.0 * w - 0.3, 2.0 * w + 0.05, 0.36, 0.01)
+    h.cbox(0.0, 0.0, z, 2.0 * w + 0.05, 2.0 * w - 0.3, 0.36, 0.01)
+    h.m("eng_dark")
+    for d in [v2(-1.0, 0.0), v2(0.0, 1.0), v2(0.0, -1.0), v2(1.0, 0.0)] {
+        h.with(mt(d.x * (w + 0.03), d.y * (w + 0.03), z + 1.35)) { k =>
+            k.box(0.0, 0.0, 0.0, if d.x != 0.0 { 0.1 } else { 0.06 }, if d.x != 0.0 { 0.06 } else { 0.1 }, 0.34)
+        }
+    }
+}
+priv fn tower_col_shoe(mut h: Geo, sec: [V2]) {
+    let w = TOWER_COL
+    h.m("column_steel")
+    let a: Vec<u32> = [h.v(p.x * 1.42, p.y * 1.42, TOWER_BASE - 0.02) for p in sec]
+    let b: Vec<u32> = [h.v(p.x * 1.03, p.y * 1.03, TOWER_BASE + 0.85) for p in sec]
+    for i in 0..8u64 {
+        let j = (i + 1) % 8
+        h.f([a[i], a[j], b[j], b[i]])
+    }
+    h.m("gusset_white")
+    for d in [v2(-1.0, 0.0), v2(0.0, 1.0), v2(0.0, -1.0), v2(1.0, 0.0)] {
+        for t in 0..5u64 {
+            let k = t.to_f64() - 2.0
+            let ox = if d.x != 0.0 { 0.0 } else { k * 0.38 }
+            let oy = if d.x != 0.0 { k * 0.38 } else { 0.0 }
+            h.with(mt(d.x * (w + 0.16) + ox, d.y * (w + 0.16) + oy, TOWER_BASE + 0.75)) { rib =>
+                rib.box(0.0, 0.0, 0.0, if d.x != 0.0 { 0.3 } else { 0.06 }, if d.x != 0.0 { 0.06 } else { 0.3 }, 1.5)
+            }
+        }
+    }
+}
+priv fn tower_rail_at(ax_x: bool, u: f64, d: f64) -> V2 {
+    if ax_x { v2(-tower_x0() - d, u) } else { v2(u, -tower_x0() - d) }
+}
+/// Machined carriage rail: dark bar on a rust-stained backing strip.
+priv fn tower_rail(mut g: Geo, ax_x: bool, u: f64, s: f64, wide: f64, z0: f64, z1: f64) {
+    let p = tower_rail_at(ax_x, u, 0.03)
+    let p2 = tower_rail_at(ax_x, u, 0.09)
+    let o = s * (wide / 2.0 + 0.13)
+    let zc = (z0 + z1) / 2.0 + 0.5
+    let hz = z1 - z0 - 1.0
+    g.m("rust_strip")
+    g.box(if ax_x { p.x } else { p.x + o }, if ax_x { p.y + o } else { p.y }, zc, if ax_x { 0.06 } else { wide + 0.28 }, if ax_x { wide + 0.28 } else { 0.06 }, hz)
+    g.m("rail_rust")
+    g.box(p2.x, p2.y, zc, if ax_x { 0.14 } else { wide }, if ax_x { wide } else { 0.14 }, hz)
+    g.m("rail_rust")
+    let z = z0 + 1.2
+    while z < z1 - 1.0 {
+        let q = tower_rail_at(ax_x, u, 0.165)
+        g.box(q.x, q.y, z, if ax_x { 0.012 } else { 0.07 }, if ax_x { 0.07 } else { 0.012 }, 0.07)
+        z += 0.74
+    }
+}
+
+/// Four corner columns with splice collars, flared shoes and the carriage rails.
+pub fn tower_columns() -> Geo {
+    let g = Geo.new("Tower_Columns")
+    let z0 = TOWER_BASE - 0.1
+    let z1 = TOWER_CROWN - 0.1
+    g.with(tower_frame()) { h =>
+        for sy in [-1.0f64, 1.0] {
+            for sx in [-1.0f64, 1.0] {
+                let is_n = sx < 0.0 && sy > 0.0
+                let is_r = sx < 0.0 && sy < 0.0
+                let is_l = sx > 0.0 && sy > 0.0
+                let zt = if is_n { TOWER_TOP + 0.15 } else if is_l { 146.9 } else { z1 }
+                let sec = tower_col_sec(is_r)
+                let off = (sx + 2.0 * sy + 3.0) * 2.1
+                let cuts = tower_col_cuts(z0, zt, off)
+                for i in 0..cuts.len() - 1 {
+                    let z = cuts[i]
+                    let e = cuts[i + 1]
+                    let code = i.to_i32() * 5 + sx.to_i32() + 2 * sy.to_i32() + 7
+                    h.mk("column_steel", 0.95 + 0.09 * (code % 4).to_f64() / 4.0)
+                    h.with(mt(sx * TOWER_HALF, sy * TOWER_HALF, 0.0)) { c =>
+                        c.prism(sec, z + 0.01, e - 0.01)
+                        c.shade(1.0)
+                        if i != 0 { tower_col_splice(mut c, z) }
+                    }
+                }
+                h.shade(1.0)
+                h.with(mt(sx * TOWER_HALF, sy * TOWER_HALF, 0.0)) { c => tower_col_shoe(mut c, sec) }
+            }
+        }
+        tower_rail(mut h, true, 5.04, -1.0, 0.24, z0, z1)
+        tower_rail(mut h, true, -4.95, 1.0, 0.5, z0, z1)
+        tower_rail(mut h, false, 5.04, -1.0, 0.24, z0, z1)
+        tower_rail(mut h, false, -4.95, 1.0, 0.5, z0, z1)
+        h.m("hose_black")
+        for x in [-4.32f64, -3.92] { h.box(x, tower_x0() + 0.12, (TOWER_BASE + 138.0) / 2.0, 0.07, 0.16, 138.0 - TOWER_BASE) }
+        let z = TOWER_BASE + 0.4
+        while z < 138.0 {
+            h.box(-4.12, tower_x0() + 0.12, z, 0.4, 0.1, 0.09)
+            z += 0.5
+        }
+        h.m("gse_steel")
+        z = TOWER_BASE + 2.0
+        while z < 138.0 {
+            h.box(-4.12, tower_x0() - 0.5, z, 0.1, 1.2, 0.1)
+            h.box(-4.12, tower_x0() + 0.04, z, 0.5, 0.1, 0.07)
+            z += TOWER_PITCH
+        }
+    }
+    g
+}
+
+priv fn tower_clad_at(face: u64, x: f64, u: f64, d: f64) -> V2 {
+    if face == 0 { v2(x - d, u) } else { v2(u, x - d) }
+}
+priv fn tower_clad_edges(mut r: Rng) -> Vec<f64> {
+    let base: [f64; 7] = [-4.24, -2.35, -1.19, 0.05, 1.33, 2.53, 4.6]
+    let e: Vec<f64> = []
+    for i in 0..7u64 {
+        if i != 0 && i < 6 { e.push(base[i] + (r.next() - 0.5) * 0.22) } else { e.push(base[i]) }
+    }
+    e
+}
+priv fn tower_clad_lim(face: u64, k: u64) -> u64 {
+    if face == 0 {
+        if k < 9 { 6 } else if k == 9 { 5 } else if k == 10 { 4 } else { 3 }
+    } else if k < 11 { 6 } else { 4 }
+}
+
+/// Storey-high precast planks on the two pad-facing faces, stepped down toward the open corner.
+pub fn tower_cladding() -> Geo {
+    let g = Geo.new("Tower_Cladding")
+    let r = Rng.new(404)
+    let n = 12u64
+    let x = -tower_x0() - 0.02
+    g.with(tower_frame()) { h =>
+        for face in 0..2u64 {
+            for k in 0..n {
+                let e = tower_clad_edges(mut r)
+                let lim = tower_clad_lim(face, k)
+                let z = TOWER_BASE + k.to_f64() * TOWER_PITCH
+                let zt = if k == n - 1 { z + 5.3 } else { z + TOWER_PITCH }
+                for i in 0..lim {
+                    let a = e[i] + 0.012
+                    let b = e[i + 1] - 0.012
+                    let t = r.next()
+                    let kk = 0.84 + 0.3 * r.next()
+                    h.m("clad_panel")
+                    if t < 0.17 { h.tint = v3(kk * 1.08, kk * 0.985, kk * 0.86) }
+                    else if t < 0.42 { h.tint = v3(kk * 0.84, kk * 0.86, kk * 0.89) }
+                    else { h.tint = v3(kk * 0.99, kk, kk * 1.01) }
+                    let mid = tower_clad_at(face, x, (a + b) / 2.0, 0.05)
+                    h.cbox(mid.x, mid.y, (z + zt) / 2.0, if face == 0 { 0.16 } else { b - a }, if face == 0 { b - a } else { 0.16 }, zt - z - 0.03, 0.012)
+                    h.shade(1.0)
+                    if r.next() < 0.3 {
+                        let p = tower_clad_at(face, x, (a + b) / 2.0, 0.135)
+                        h.m("white_paint")
+                        h.box(p.x, p.y, z + 0.8 + r.next() * 3.6, if face == 0 { 0.006 } else { 0.8 }, if face == 0 { 0.8 } else { 0.006 }, 0.035)
+                    }
+                    h.m("eng_dark")
+                    for u in [a + 0.22, b - 0.22] {
+                        for zz in [z + 0.42, zt - 0.5] {
+                            let p = tower_clad_at(face, x, u, 0.135)
+                            h.box(p.x, p.y, zz, 0.02, 0.05, 0.09)
+                        }
+                    }
+                }
+                h.m("seam_dark")
+                let span = e[lim] - e[0]
+                let seam = tower_clad_at(face, x, (e[0] + e[lim]) / 2.0, 0.02)
+                h.box(seam.x, seam.y, z, if face == 0 { 0.14 } else { span }, if face == 0 { span } else { 0.14 }, 0.05)
+                if k != 0 {
+                    for j in 0..14u64 {
+                        let u = -3.93 + j.to_f64() * 0.616
+                        if u > e[lim] - 0.1 { continue }
+                        let p = tower_clad_at(face, x, u, 0.16)
+                        h.m("eng_dark")
+                        h.cbox(p.x, p.y, z, if face == 0 { 0.1 } else { 0.21 }, if face == 0 { 0.21 } else { 0.1 }, 0.42, 0.012)
+                        h.m("gse_steel")
+                        let p2 = tower_clad_at(face, x, u, 0.215)
+                        h.box(p2.x, p2.y, z - 0.02, if face == 0 { 0.012 } else { 0.05 }, if face == 0 { 0.05 } else { 0.012 }, 0.26)
+                    }
+                    for ch in [v2(4.77, 1.0), v2(-4.36, -1.0)] {
+                        let p = tower_clad_at(face, x, ch.x, 0.08)
+                        h.m("white_paint")
+                        h.cbox(p.x, p.y, z - 1.0, if face == 0 { 0.12 } else { 0.17 }, if face == 0 { 0.17 } else { 0.12 }, 2.1, 0.01)
+                        let q = tower_clad_at(face, x, ch.x + ch.y * 0.05, 0.1)
+                        h.m("eng_dark")
+                        h.box(q.x, q.y, z - 2.1, 0.1, 0.12, 0.1)
+                    }
+                }
+            }
+        }
+    }
+    g
+}
+
+priv fn tower_zs(y: f64, yt: f64, zt: f64, slope: f64) -> f64 {
+    if y <= yt { zt } else { zt - (y - yt) * slope }
+}
+priv fn tower_base_clip(aa: f64, bb: f64, c: f64, d: f64, yt: f64, zt: f64, slope: f64) -> Vec<V2> {
+    let gap = 0.022
+    let za = tower_zs(aa, yt, zt, slope)
+    let zb = tower_zs(bb, yt, zt, slope)
+    let p0 = v2(aa + gap, c + gap)
+    let p1 = v2(bb - gap, c + gap)
+    let p2 = v2(bb - gap, d.min(zb) - gap)
+    let p3 = v2(aa + gap, d.min(za) - gap)
+    let q: Vec<V2> = []
+    if p2.y < c + gap {
+        q.push(p0)
+        q.push(v2(aa + (bb - aa) * (za - c) / (za - zb).max(0.01), c + gap))
+        q.push(p3)
+    } else {
+        q.push(p0)
+        q.push(p1)
+        q.push(p2)
+        q.push(p3)
+    }
+    if d < za && d > zb {
+        let nq: Vec<V2> = [q[0], q[1]]
+        if zb > c { nq.push(v2(bb - gap, zb - gap)) }
+        nq.push(v2(yt + (zt - d) / slope, d - gap))
+        nq.push(v2(aa + gap, d - gap))
+        q = nq
+        if zb <= c { q[1] = v2(yt + (zt - c) / slope, c + gap) }
+    }
+    q
+}
+priv fn tower_base_walls(mut g: Geo, mut r: Rng, a: f64, ye: f64, yt: f64, y1: f64, z1: f64, zt: f64, zb: f64, slope: f64) {
+    let ys: [f64; 8] = [ye, -4.11, 4.27, yt, 6.35, 8.6, 11.4, y1]
+    let hz: [f64; 6] = [zb, 4.57, 6.84, 9.05, 11.38, zt]
+    for s in [-1.0f64, 1.0] {
+        for i in 0..7u64 {
+            for j in 0..5u64 {
+                let aa = ys[i]
+                let bb = ys[i + 1]
+                let c = hz[j]
+                let d = hz[j + 1]
+                if c >= tower_zs(aa, yt, zt, slope) - 0.02 { continue }
+                let q = tower_base_clip(aa, bb, c, d, yt, zt, slope)
+                let k = 0.84 + 0.26 * r.next()
+                g.m("podium")
+                g.tint = v3(k, k * 0.985, k * 0.95)
+                let pts: Vec<V3> = [v3(s * a, v.x, v.y) for v in q]
+                let uv: Vec<V2> = [v2(v.x, v.y) for v in q]
+                if s > 0.0 { g.poly_uv(pts, uv) } else { g.poly_uv(tower_rev3(pts), tower_rev2u(uv)) }
+            }
+        }
+    }
+    g.shade(1.0)
+    g.m("seam_rust")
+    for s in [-1.0f64, 1.0] {
+        let pts: Vec<V3> = [v3(s * (a - 0.03), ye, zb), v3(s * (a - 0.03), y1, zb), v3(s * (a - 0.03), y1, z1), v3(s * (a - 0.03), yt, zt), v3(s * (a - 0.03), ye, zt)]
+        if s > 0.0 { g.poly(pts) } else { g.poly(tower_rev3(pts)) }
+    }
+    for j in 0..5u64 {
+        for i in 0..4u64 {
+            let aa = -a + i.to_f64() * a / 2.0 + 0.02
+            let bb = aa + a / 2.0 - 0.04
+            let k = 0.8 + 0.25 * r.next()
+            g.m("podium")
+            g.tint = v3(k, k * 0.985, k * 0.95)
+            g.poly([v3(aa, ye, hz[j] + 0.02), v3(bb, ye, hz[j] + 0.02), v3(bb, ye, hz[j + 1] - 0.02), v3(aa, ye, hz[j + 1] - 0.02)])
+        }
+    }
+    g.shade(1.0)
+    g.m("seam_rust")
+    g.poly([v3(-a, ye + 0.03, zb), v3(a, ye + 0.03, zb), v3(a, ye + 0.03, zt), v3(-a, ye + 0.03, zt)])
+}
+priv fn tower_base_gallery(mut g: Geo, a: f64, y1: f64, z1: f64, zb: f64) {
+    g.m("dark_hole")
+    g.poly([v3(a - 0.5, y1 + 0.02, zb), v3(-a + 0.5, y1 + 0.02, zb), v3(-a + 0.5, y1 + 0.02, z1 - 0.3), v3(a - 0.5, y1 + 0.02, z1 - 0.3)])
+    for k in 0..6u64 {
+        g.m("podium")
+        g.box(-a + 0.5 + k.to_f64() * (2.0 * a - 1.0) / 5.0, y1 + 2.4, (zb + z1) / 2.0, 0.55, 0.55, z1 - zb)
+    }
+    g.box(0.0, y1 + 1.3, z1 - 0.25, 2.0 * a, 2.8, 0.45)
+    g.m("gse_steel")
+    g.railing([v3(-a, y1 + 2.65, z1), v3(a, y1 + 2.65, z1)], 1.1, Rail { sp: 1.6 })
+    let mats: [str; 4] = ["eng_dark", "gse_steel", "clamp_dark", "white_panel"]
+    for k in 0..9u64 {
+        g.m(mats[(k % 4)])
+        g.cbox(-6.4 + k.to_f64() * 1.6, y1 + 0.9, zb + 0.3 + 1.0 + (k % 3).to_f64() * 0.2, 1.2, 1.1, 2.0 + (k % 3).to_f64() * 0.4, 0.05)
+    }
+    g.m("podium")
+    g.box(0.0, y1 + 0.9, zb + 0.15, 14.6, 1.5, 0.32)
+    for k in 0..6u64 {
+        g.m(if k % 2 == 1 { "pipe_white" } else { "gse_steel" })
+        let y = y1 + 0.5 + k.to_f64() * 0.3
+        let z = z1 - 0.9 - (k % 2).to_f64() * 0.3
+        g.cyl(v3(-a, y, z), v3(a, y, z), 0.11, 0.11, 14)
+    }
+    g.m("gse_steel")
+    for k in 0..6u64 {
+        for x in [-0.8 * a, -0.27 * a, 0.27 * a, 0.8 * a] {
+            let y = y1 + 0.5 + k.to_f64() * 0.3
+            let z = z1 - 0.9 - (k % 2).to_f64() * 0.3
+            g.cyl(v3(x, y, z), v3(x, y, z1 - 0.3), 0.014, 0.014, 6)
+            g.cyl(v3(x - 0.03, y, z), v3(x + 0.03, y, z), 0.125, 0.125, 14)
+        }
+    }
+}
+priv fn tower_base_corbel(mut g: Geo) {
+    g.m("column_steel")
+    let pr: [V2; 6] = [v2(-24.6, 11.6), v2(-23.9, 12.3), v2(-22.45, 13.95), v2(-22.1, 14.1), v2(-22.1, 14.8), v2(-24.6, 14.85)]
+    let w = 0.85
+    let left: Vec<u32> = [g.v(p.x, -w, p.y) for p in pr]
+    let right: Vec<u32> = [g.v(p.x, w, p.y) for p in pr]
+    g.f(left)
+    let rr: Vec<u32> = [right[5 - i] for i in 0..6u64]
+    g.f(rr)
+    for i in 0..6u64 {
+        let j = (i + 1) % 6
+        g.f([left[j], left[i], right[i], right[j]])
+    }
+}
+
+/// Cast concrete podium with a sloping lean-to on the approach side.
+pub fn tower_base() -> Geo {
+    let g = Geo.new("Tower_Base")
+    let a = 7.6
+    let ye = -6.4
+    let yt = 5.6
+    let y1 = 14.2
+    let z1 = 6.35
+    let zt = TOWER_BASE - 0.12
+    let zb = 1.8 - 0.3
+    let r = Rng.new(61)
+    let slope = (zt - z1) / (y1 - yt)
+    g.with(tower_frame()) { h =>
+        tower_base_walls(mut h, mut r, a, ye, yt, y1, z1, zt, zb, slope)
+        h.m("concrete_floor")
+        h.box(0.0, (ye + yt) / 2.0, TOWER_BASE - 0.13, 2.0 * a, yt - ye, 0.24)
+        h.m("roof_orange")
+        h.poly(tower_rev3([v3(-a, yt, zt), v3(a, yt, zt), v3(a, y1, z1), v3(-a, y1, z1)]))
+        for s in [-1.0f64, 1.0] {
+            h.m("trim_pale")
+            h.beam(v3(s * (a - 0.3), yt - 0.2, zt + 0.1), v3(s * (a - 0.3), y1 + 0.2, z1 - 0.05), 0.3, 0.95, v3(0.0, slope, 1.0))
+        }
+        h.m("trim_pale")
+        h.beam(v3(-a, y1, z1), v3(a, y1, z1), 0.35, 0.5)
+        h.m("hose_red")
+        h.tube(tower_smooth3([v3(-a + 1.4, 4.8, TOWER_BASE + 0.8), v3(-a + 1.6, 7.5, tower_zs(7.5, yt, zt, slope) + 0.4), v3(-a + 1.3, 10.0, tower_zs(10.0, yt, zt, slope) + 0.25), v3(-a + 1.7, 13.0, tower_zs(13.0, yt, zt, slope) + 0.3)]), 0.06, 7)
+        tower_base_gallery(mut h, a, y1, z1, zb)
+        h.m("trim_pale")
+        for j in 0..15u64 {
+            h.cbox(-tower_x0() - 0.55, -4.0 + j.to_f64() * 0.61, TOWER_BASE + 0.13, 0.5, 0.34, 0.3, 0.02)
+            h.m("eng_dark")
+            h.box(-tower_x0() - 0.82, -4.0 + j.to_f64() * 0.61 + 0.2, TOWER_BASE + 0.12, 0.04, 0.07, 0.26)
+            h.m("trim_pale")
+        }
+        h.m("rust_strip")
+        h.box(-tower_x0() - 0.5, 0.4, TOWER_BASE + 0.3, 0.7, 9.6, 0.05)
+        h.m("door_grey")
+        h.cbox(-a - 0.02, 9.6, zb + 1.9, 0.12, 2.4, 3.3, 0.02)
+        h.cbox(3.0, ye - 0.02, zb + 1.7, 1.3, 0.12, 2.7, 0.02)
+    }
+    tower_base_corbel(mut g)
+    g
+}
+
+priv fn tower_qd_t(mut g: Geo, a: V3, b: V3, r: f64, seg: u64) {
+    g.m("arm_black")
+    g.cyl(a, b, r, r, seg)
+}
+priv fn tower_qd_pad(mut g: Geo, x: f64, y: f64, z: f64, w: f64, h: f64) {
+    g.m("arm_black")
+    g.cbox(x, y + 0.05, z, w, 0.1, h, 0.015)
+    g.m("steel_cast")
+    for i in [-1.0f64, 1.0] {
+        for k in [-1.0f64, 0.0, 1.0] {
+            g.cyl(v3(x + i * (w / 2.0 - 0.12), y + 0.08, z + k * (h / 2.0 - 0.14)), v3(x + i * (w / 2.0 - 0.12), y + 0.15, z + k * (h / 2.0 - 0.14)), 0.045, 0.045, 6)
+        }
+    }
+}
+priv fn tower_qd_shelf(mut g: Geo, z0: f64, z1: f64, a0: f64) {
+    let x0 = tower_x0()
+    g.m("arm_black")
+    g.prism([v2(-6.25, x0), v2(-4.75, x0), v2(-5.02, 9.15), v2(-5.98, 9.15)], z0, z1)
+    for x in [-5.95f64, -5.05] {
+        g.beam(v3(x, x0 + 0.02, z0 - 0.22), v3(x + (a0 - x) * 0.3, 8.9, z0 - 0.1), 0.4, 0.05)
+    }
+}
+priv fn tower_qd_pipe(mut g: Geo, a0: f64, b0: f64, q: f64, z: f64, x: f64, zd: f64, xi: f64) {
+    let top = z - if q > 0.18 { 0.9 } else { 0.95 }
+    let fl = if q > 0.18 { 75.5 } else { 81.05 }
+    let way: Vec<V3> = []
+    way.push(v3(a0, b0, top))
+    way.push(v3(a0, b0, z))
+    way.push(v3(x, 6.85, z))
+    if zd < z { way.push(v3(x, 6.85, zd)) }
+    way.push(v3(xi, 6.85, zd))
+    way.push(v3(xi, 4.7, zd))
+    way.push(v3(xi, 4.7, fl - 0.3))
+    g.m("conduit_tan")
+    g.pipe(way, q, 0.42, 18)
+    let flanges: [V3; 4] = [v3(x * 0.45 + a0 * 0.55, 7.6, z), v3((x + xi) / 2.0, 6.85, zd), v3(xi, 6.1, zd), v3(xi, 4.7, fl + 0.25)]
+    let dirs: [V3; 4] = [v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)]
+    for i in 0..4u64 {
+        if dirs[i].y != 0.0 && flanges[i].y > 7.0 { continue }
+        let e = dirs[i].mul(0.05)
+        g.cyl(flanges[i].sub(e), flanges[i].add(e), q * 1.7, q * 1.7, 24)
+    }
+    g.m("gse_steel")
+    g.beam(v3(x, tower_x0(), zd + 0.02), v3(x, 6.85, zd + 0.02), 0.1, 0.3)
+    g.beam(v3(-4.75, tower_x0(), zd - 0.02), v3(-4.75, 6.85, zd - 0.02), 0.1, 0.3)
+}
+
+/// Fixed half of the ship QD hinge: brackets, bearings and supply pipes that stay on the tower.
+pub fn tower_qd_hinge() -> Geo {
+    let g = Geo.new("Ship_QD_Hinge")
+    let a0 = -5.5
+    let b0 = 8.6
+    g.with(tower_frame()) { h =>
+        tower_qd_shelf(mut h, 72.55, 73.0, a0)
+        tower_qd_pad(mut h, a0, tower_x0(), 72.6, 1.7, 1.7)
+        h.m("steel_cast")
+        h.cyl(v3(a0, b0, 73.0), v3(a0, b0, 73.25), 0.55, 0.55, 32)
+        h.cyl(v3(a0, b0, 73.0), v3(a0, b0, 74.35), 0.24, 0.24, 24)
+        h.m("arm_black")
+        h.cyl(v3(a0, b0, 74.3), v3(a0, b0, 74.4), 0.34, 0.34, 6)
+        tower_qd_t(mut h, v3(a0, 8.9, 72.6), v3(a0, tower_x0() + 0.05, 68.9), 0.26, 22)
+        tower_qd_pad(mut h, a0, tower_x0(), 68.9, 1.3, 1.1)
+        tower_qd_t(mut h, v3(-5.15, 8.8, 72.8), v3(-1.25, 5.8, 75.32), 0.2, 22)
+        tower_qd_pad(mut h, -1.25, 5.755, 75.32, 0.8, 0.5)
+        tower_qd_t(mut h, v3(-5.3, 9.1, 72.75), v3(-5.05, 10.9, 72.42), 0.045, 10)
+        tower_qd_shelf(mut h, 89.95, 90.25, a0)
+        h.m("tower_steel")
+        h.prism([v2(-6.3, tower_x0()), v2(-4.7, tower_x0()), v2(-4.97, 9.2), v2(-6.03, 9.2)], 90.25, 90.31)
+        tower_qd_pad(mut h, a0, tower_x0(), 90.0, 1.7, 1.2)
+        tower_qd_t(mut h, v3(a0, b0, 85.75), v3(a0, b0, 90.0), 0.24, 26)
+        h.m("steel_cast")
+        h.cyl(v3(a0, b0, 84.6), v3(a0, b0, 85.8), 0.2, 0.2, 24)
+        h.cyl(v3(a0, b0, 85.68), v3(a0, b0, 85.92), 0.4, 0.4, 28)
+        tower_qd_t(mut h, v3(a0, b0, 86.2), v3(a0, tower_x0() + 0.05, 87.9), 0.17, 22)
+        tower_qd_pad(mut h, a0, tower_x0(), 87.9, 1.1, 0.9)
+        tower_qd_t(mut h, v3(-5.15, 8.8, 90.1), v3(-1.25, 5.8, 91.97), 0.16, 22)
+        tower_qd_pad(mut h, -1.25, 5.755, 91.97, 0.8, 0.5)
+        tower_qd_pipe(mut h, a0, b0, 0.2, 78.5, -5.85, 76.4, -3.4)
+        tower_qd_pipe(mut h, a0, b0, 0.17, 82.85, -5.35, 82.85, -3.2)
+    }
+    g
+}
+
+/// Launch tower: podium, columns, cladding, crown, QD hinge and the stacked storeys.
+pub fn build_tower(mut s: Scene) -> i32 {
+    let root = s.node("tower", -1)
+    s.one(root, tower_base())
+    s.one(root, tower_columns())
+    s.one(root, tower_cladding())
+    s.one(root, tower_crown())
+    s.one(root, tower_qd_hinge())
+    let ga = s.geo(tower_storey(0))
+    let gb = s.geo(tower_storey(1))
+    for k in 0..TOWER_LEVELS {
+        let gi = if k == 17 || k == 19 || k == 20 { gb } else { ga }
+        s.node("Tower_Storey", root, gi, tower_frame().mul(mt(0.0, 0.0, TOWER_BASE + k.to_f64() * TOWER_PITCH)))
+    }
+    root
+}

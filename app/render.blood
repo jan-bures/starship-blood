@@ -1,0 +1,526 @@
+namespace app
+
+pub const SUN: geo.V3 = geo.V3 { x: 0.7776, y: -0.3142, z: 0.5446 }
+pub const Z_BOOSTER: f64 = 12.1
+pub const Z_SHIP: f64 = 84.4
+const Z_RAIL: f64 = 123.17
+const Z_CABLE: f64 = 142.0
+const SIDE: u32 = 2
+
+/// Where the moving parts are: 0 the ground, 1 ship, 2 booster, 3 carriage, 4 and 5 the arms, 6 hoist cables, 7 the ship QD arm.
+pub fn rigs(a: App) -> [geo.M4; 8] {
+    let o: [geo.M4; 8] = [geo.ID; 8]
+    let side = a.mode == SIDE
+    let l = if side { 0.0 } else { a.now[0] }
+    if side {
+        o[1] = geo.mt(49.0, 9.0, 8.55).mul(geo.rz(62.0))
+        o[2] = geo.mt(62.0, -27.0, 6.25).mul(geo.rz(14.0))
+    } else {
+        o[1] = geo.mt(0.0, 0.0, Z_SHIP + l)
+        o[2] = geo.mt(0.0, 0.0, Z_BOOSTER)
+    }
+    let at: [geo.V3; 8] = [geo.v3(0.0, 0.0, 0.0); 8]
+    for i in 3..8u64 { at[i] = geo.v3(a.origin[i][0].to_f64(), a.origin[i][1].to_f64(), a.origin[i][2].to_f64()) }
+    o[3] = geo.mt(at[3].x, at[3].y, Z_RAIL + l)
+    o[4] = o[3].mul(geo.mt(at[4].x, at[4].y, at[4].z)).mul(geo.rz(a.now[1]))
+    o[5] = o[3].mul(geo.mt(at[5].x, at[5].y, at[5].z)).mul(geo.rz(-a.now[1]))
+    let k = Z_CABLE - Z_RAIL - 2.35
+    o[6] = geo.mt(at[6].x, at[6].y, at[6].z).mul(geo.ms(1.0, 1.0, (k - l) / k))
+    o[7] = geo.mt(at[7].x, at[7].y, at[7].z).mul(geo.rz(-a.now[2].max(if side { 45.0 } else { 45.0 * (l / 1.2).max(0.0).min(1.0) })))
+    o
+}
+priv fn mat_of(s: codec.Spot) -> geo.M4 {
+    let m: [f64; 12] = [0.0; 12]
+    for i in 0..12u64 { m[i] = s.m[i].to_f64() }
+    geo.M4 { x: geo.v3(m[0], m[1], m[2]), y: geo.v3(m[3], m[4], m[5]), z: geo.v3(m[6], m[7], m[8]), o: geo.v3(m[9], m[10], m[11]) }
+}
+/// One run of indices to draw; the key sorts by program, distance of the mesh, mesh and place.
+@derive(Copy)
+struct Item { key: u64, prog: u32, mesh: u32, spot: u32, at: u32, n: u32 }
+
+/// Program and picture set for a kind of surface: hulls of booster, ship and nose use the same program.
+priv fn prog_of(kind: u32) -> u64 { if kind > 5 { HULL } else { kind.to_u64() } }
+
+/// What a view asks for: its planes, the eye, how many pixels one metre covers at one metre of distance, the error it accepts in pixels. For the sun `flat` is set and the scale does not depend on distance.
+struct Ask { p: [[f64; 4]; 6], eye: geo.V3, px: f64, err: f64, flat: bool }
+
+priv fn collect(a: App, q: Ask, rig: [geo.M4; 8], mut tris: u32) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let bit = if a.mode == SIDE { 2u32 } else { 1u32 }
+    for mi in 0..a.nmesh.to_u64() {
+        let m = a.mesh[mi]
+        if m.inst > 0 || q.flat && m.casts == 0 { continue }
+        for si in m.spot..m.spot + m.nspot {
+            let s = a.spot[si.to_u64()]
+            if s.on & bit == 0 || a.hide[s.layer().to_u64() & 7] == 1 { continue }
+            if s.layer() == 6 && a.hide[1] == 1 || s.layer() == 7 && a.hide[0] == 1 { continue }
+            let w = rig[s.rig().to_u64()].mul(mat_of(s))
+            let pl = planes_in(q.p, w)
+            let e = local(w, q.eye)
+            let near: f64 = 1.0e9
+            let lod: [u8; 900] = [0; 900]
+            for g in 0..m.ngroup.to_u64() {
+                let b = a.group[m.group.to_u64() + g]
+                let d = if q.flat { 1.0 } else { gap(e, b.lo, b.hi).max(0.2) }
+                near = near.min(d)
+                let l = 0u64
+                while l < 4 && m.err[l + 1].to_f64() * q.px / d <= q.err { l += 1 }
+                if a.force > 0 { l = a.force.to_u64() - 1 }
+                lod[g] = l.to_u8()
+            }
+            if m.size.to_f64() * q.px / near < 1.2 { continue }
+            let far = (near * 8.0).min(16000.0).to_u64()
+            for ci in m.chunk..m.chunk + m.nchunk {
+                let c = a.chunk[ci.to_u64()]
+                let r = c.run[lod[c.group.to_u64()].to_u64()]
+                if r.n == 0 || !inside(pl, c.lo, c.hi) { continue }
+                let d = if q.flat { 0u64 } else { (gap(e, c.lo, c.hi) * 8.0).min(16000.0).to_u64() }
+                let pr = if q.flat { if c.kind == 4 { DEPTHCUT } else { DEPTH } } else { prog_of(c.kind) }
+                let set = if q.flat { 0u64 } else { c.kind.to_u64() }
+                tris += r.n / 3
+                out.push(Item { key: pr << 60 | set << 56 | far << 42 | mi << 34 | si.to_u64() << 24 | d, prog: pr.to_u32(), mesh: mi.to_u32(), spot: si, at: r.at * 4, n: r.n })
+            }
+        }
+    }
+    out.sort_by { x, y => if x.key < y.key { Ordering.Less } else if x.key > y.key { Ordering.Greater } else { Ordering.Equal } }
+    out
+}
+priv fn vec4(l: u32, v: [f32; 4]) needs { Js } { Js.u4(l, v[0], v[1], v[2], v[3]) }
+priv fn place(a: App, p: u64, m: geo.M4) needs { Js } {
+    let r: [f32; 12] = [m.x.x.to_f32(), m.y.x.to_f32(), m.z.x.to_f32(), m.o.x.to_f32(), m.x.y.to_f32(), m.y.y.to_f32(), m.z.y.to_f32(), m.o.y.to_f32(), m.x.z.to_f32(), m.y.z.to_f32(), m.z.z.to_f32(), m.o.z.to_f32()]
+    Js.u4v(a.prog[p].l[U_M], r)
+}
+priv fn draw(mut a: App, items: [Item], rig: [geo.M4; 8]) needs { Js } {
+    let cnt: [u32; 512] = [0; 512]
+    let off: [u32; 512] = [0; 512]
+    let n = 0u64
+    let prog = 99u64
+    let mesh = 0xFFFFFFFFu32
+    let spot = 0xFFFFFFFFu32
+    let kind = 99u64
+    let mirror = false
+    let set = if a.mode == SIDE { 1u64 } else { 0u64 }
+    for it in items {
+        let k = it.key >> 56
+        if it.mesh != mesh || it.spot != spot || k != kind || n == 512 {
+            if n > 0 {
+                Js.multi(cnt[0..n], off[0..n])
+                a.drawn[1] += 1
+                n = 0
+            }
+        }
+        if k != kind {
+            kind = k
+            if it.prog.to_u64() != prog {
+                prog = it.prog.to_u64()
+                Js.use_prog(a.prog[prog].id)
+                mesh = 0xFFFFFFFF
+            }
+            let h = k & 15
+            if prog == HULL {
+                let b = if h == 1 { 4u64 } else if h == 6 { 6u64 } else { 8u64 }
+                Js.bind_tex(5, TEX2, a.pic[b].tex)
+                Js.bind_tex(6, TEX2, a.pic[b + 1].tex)
+            }
+        }
+        if it.mesh != mesh || it.spot != spot {
+            let m = a.mesh[it.mesh.to_u64()]
+            let s = a.spot[it.spot.to_u64()]
+            if it.mesh != mesh {
+                Js.bind_vao(m.vao[set])
+                Js.u4(a.prog[prog].l[U_STEP], m.step[0], m.step[1], m.step[2], m.err[if a.small == 1 { 1u64 } else { 0 }])
+            }
+            Js.u4(a.prog[prog].l[U_ORG], m.org[0], m.org[1], m.org[2], 4.0 * (if set == 0 { s.fa } else { s.fb }))
+            let w = rig[s.rig().to_u64()].mul(mat_of(s))
+            place(a, prog, w)
+            // mirrored copies turn their corners the other way
+            let m2 = w.det() < 0.0
+            if m2 != mirror {
+                mirror = m2
+                Js.cull(if mirror { 0x0404 } else { 0x0405 })
+            }
+            mesh = it.mesh
+            spot = it.spot
+        }
+        cnt[n] = it.n
+        off[n] = it.at
+        n += 1
+    }
+    if n > 0 {
+        Js.multi(cnt[0..n], off[0..n])
+        a.drawn[1] += 1
+    }
+    if mirror { Js.cull(0x0405) }
+}
+/// Plants near the eye, field by field.
+priv fn plants_near(mut a: App, q: Ask) needs { Js } {
+    if a.hide[5] == 1 { return }
+    let reach = if a.small == 1 { 70.0 } else { 170.0 }
+    let first = true
+    let set: u64 = if a.mode == SIDE { 1 } else { 0 }
+    for mi in 0..a.nmesh.to_u64() {
+        let m = a.mesh[mi]
+        if m.inst == 0 { continue }
+        for i in m.spot..m.spot + m.nspot {
+            let c = a.patch[i.to_u64()]
+            let r: f32 = 38.0
+            let lo: [f32; 3] = [c.c[0] - r, c.c[1] - r, c.c[2] - 3.0]
+            let hi: [f32; 3] = [c.c[0] + r, c.c[1] + r, c.c[2] + 4.0]
+            if gap(q.eye, lo, hi) > reach || !inside(q.p, lo, hi) { continue }
+            if first {
+                Js.use_prog(a.prog[LEAF].id)
+                Js.off(0x0B44)
+                place(a, LEAF, geo.ID)
+                first = false
+            }
+            Js.bind_vao(m.vao[set])
+            for k in 0..3u32 { Js.attr(5 + k, m.inst, 4, 0x1406, 0, 48, c.at * 48 + k * 16, 1) }
+            Js.u4(a.prog[LEAF].l[U_ORG], m.org[0], m.org[1], m.org[2], 4.0)
+            Js.u4(a.prog[LEAF].l[U_STEP], m.step[0], m.step[1], m.step[2], reach.to_f32())
+            for ci in m.chunk..m.chunk + m.nchunk {
+                let u = a.chunk[ci.to_u64()].run[0]
+                Js.inst(u.n, u.at * 4, c.n)
+                a.drawn[0] += u.n / 3 * c.n
+                a.drawn[1] += 1
+            }
+        }
+    }
+    if !first { Js.on(0x0B44) }
+}
+/// Draws one of the two shadow maps: 0 the whole scene, 1 a window round the point of interest.
+priv fn shadow(mut a: App, k: u64, sun: geo.V3, rig: [geo.M4; 8]) needs { Js } {
+    let n = a.shsize[k]
+    let c = geo.v3(-14.0, 0.0, 62.0)
+    let hw: f64 = 56.0
+    let hh: f64 = 95.0
+    if a.mode == SIDE {
+        c = geo.v3(22.0, -6.0, 60.0)
+        hw = 88.0
+        hh = 102.0
+    }
+    if k == 1 {
+        c = geo.v3(a.shbox[0].to_f64(), a.shbox[1].to_f64(), a.shbox[2].to_f64())
+        hw = a.shbox[3].to_f64()
+        hh = hw
+    }
+    let vp = mul4(ortho(hw, hh, 40.0, 700.0), look(c.mad(sun, 360.0), c))
+    let half: [f64; 16] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 1.0]
+    a.shvp[k] = to32(mul4(half, vp))
+    if a.shadow[k] == 0 {
+        Js.bind_tex(15, TEX2, 0)
+        a.shadow[k] = Js.tex(TEX2)
+        Js.store2(TEX2, 1, 0x81A6, n, n)
+        sampler(TEX2, 0x2601, 0x2601, 0x812F, 0x812F)
+        Js.tex_par(TEX2, 0x884C, 0x884E)
+        Js.tex_par(TEX2, 0x884D, 0x0203)
+        a.shfbo[k] = Js.fbo()
+        Js.bind_fbo(a.shfbo[k])
+        Js.attach2(0x8D00, TEX2, a.shadow[k], 0)
+        Js.no_color()
+    }
+    Js.bind_fbo(a.shfbo[k])
+    Js.view(0, 0, n, n)
+    Js.on(0x0B71)
+    Js.depth(0x0203, 1)
+    Js.clear(0x100, 0.0, 0.0, 0.0, 0.0)
+    Js.on(0x8037)
+    Js.off(0x0B44)
+    Js.shift(1.2, 2.0)
+    let q = Ask { p: planes(vp), eye: c.mad(sun, 360.0), px: n.to_f64() / (2.0 * hw), err: 0.7, flat: true }
+    // casters between the sun and the window count, whatever their depth
+    q.p[4] = [0.0, 0.0, 0.0, 1.0]
+    let t = 0u32
+    let items = collect(a, q, rig, mut t)
+    a.drawn[2] += t
+    for p in [DEPTH, DEPTHCUT] {
+        Js.use_prog(a.prog[p].id)
+        Js.m4(a.prog[p].l[U_VP], to32(vp))
+    }
+    draw(mut a, items, rig)
+    Js.off(0x8037)
+    Js.on(0x0B44)
+    Js.bind_fbo(0)
+}
+/// Halton numbers for the places inside a pixel.
+priv fn halton(i: u32, b: u32) -> f64 {
+    let f: f64 = 1.0
+    let r: f64 = 0.0
+    let k = i
+    while k > 0 {
+        f /= b.to_f64()
+        r += f * (k % b).to_f64()
+        k = k / b
+    }
+    r
+}
+/// Draws the scene. `sample` 0 is a frame in motion; from 1 on the frame is one of many that are averaged while nothing moves.
+pub fn paint(mut a: App, sample: u32) needs { Js } {
+    let rig = rigs(a)
+    let still = sample > 0
+    let sun = SUN.norm()
+    let w = (a.w * a.pr).round().max(1.0)
+    let h = (a.h * a.pr).round().max(1.0)
+    a.drawn = [0; 4]
+    Js.off(0x0BE2)
+    Js.on(0x0B44)
+    if still {
+        // the sun is a disc of half a degree, which softens shadows with distance
+        let r = 0.0047 * ((sample.to_f64() - 0.5) / a.shots.to_f64()).sqrt()
+        let t = sample.to_f64() * 2.399963229728653
+        let x = sun.cross(geo.v3(0.0, 0.0, 1.0)).norm()
+        let y = x.cross(sun)
+        sun = sun.mad(x, r * t.cos()).mad(y, r * t.sin()).norm()
+    }
+    if a.shold == 0 || still {
+        shadow(mut a, 0, sun, rig)
+        a.shold = if still { 0 } else { 1 }
+        a.nearon = 0
+    }
+    // window of the sharp shadow map
+    let want = a.cam.d * 0.62
+    if want < 44.0 {
+        let s: f64 = 5.0
+        while s < want { s *= 1.4142 }
+        let c = geo.v3(a.cam.t[0], a.cam.t[1], a.cam.t[2])
+        let o = geo.v3(a.shbox[0].to_f64(), a.shbox[1].to_f64(), a.shbox[2].to_f64())
+        if a.nearon == 0 || (a.shbox[3].to_f64() - s).abs() > 0.01 || o.dist(c) > s * 0.3 || still {
+            if !still || a.nearon == 0 { a.shbox = [c.x.to_f32(), c.y.to_f32(), c.z.to_f32(), s.to_f32()] }
+            shadow(mut a, 1, sun, rig)
+            a.nearon = 1
+        }
+    } else { a.nearon = 0 }
+    bays(mut a, sun, rig)
+    if still { Js.bind_fbo(a.acc[2]) } else { Js.size(w.to_u32(), h.to_u32()) }
+    Js.view(0, 0, w.to_u32(), h.to_u32())
+    Js.on(0x0B71)
+    Js.depth(0x0203, 1)
+    Js.clear(0x100, 0.0, 0.0, 0.0, 1.0)
+    let vp = a.vp
+    if still {
+        let j: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, (halton(sample, 2) - 0.5) * 2.2 / w, (halton(sample, 3) - 0.5) * 2.2 / h, 0.0, 1.0]
+        vp = mul4(j, vp)
+    }
+    let err = if still { 0.55 } else if a.small == 1 { 1.5 } else if a.gpu == 2 { 0.75 } else { 1.1 }
+    scene(mut a, vp, geo.v3(a.eye[0], a.eye[1], a.eye[2]), a.focal * h / 2.0, err, sun, rig, sample.to_f64() * 5.588238, false)
+}
+priv fn ramp(x: f64, a: f64, b: f64) -> f64 {
+    let t = ((x - a) / (b - a)).max(0.0).min(1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// The camera opens up in the dark under the booster on the launch mount, as any camera would.
+priv fn exposure(a: App) -> f64 {
+    if a.mode == SIDE { return a.expo }
+    let up = (a.cam.t[2] - a.eye[2]) / a.cam.d
+    a.expo * (1.0 + 4.0 * ramp((a.eye[0] * a.eye[0] + a.eye[1] * a.eye[1]).sqrt(), 14.0, 8.0) * ramp(a.eye[2], 15.5, 12.0) * ramp(up, -0.1, 0.4))
+}
+/// Everything that is seen from `eye`; `bay` draws plain light for a picture of the surroundings instead of film colours.
+priv fn scene(mut a: App, vp: [f64; 16], eye: geo.V3, px: f64, err: f64, sun: geo.V3, rig: [geo.M4; 8], dither: f64, bay: bool) needs { Js } {
+    let q = Ask { p: planes(vp), eye, px, err, flat: false }
+    let texel: [f32; 2] = [0.0; 2]
+    let wide: f32 = if a.mode == SIDE { 176.0 } else { 112.0 }
+    texel[0] = wide / a.shsize[0].to_f32()
+    texel[1] = 2.0 * a.shbox[3] / a.shsize[1].to_f32()
+    Js.bind_tex(0, TEX2, a.shadow[0])
+    Js.bind_tex(1, TEX2, if a.nearon == 1 { a.shadow[1] } else { a.shadow[0] })
+    Js.bind_tex(2, TEXC, a.cube)
+    Js.bind_tex(3, TEX3, a.noise)
+    Js.bind_tex(4, TEX3, a.wave)
+    Js.bind_tex(7, TEX2, a.row)
+    Js.bind_tex(8, TEX2, a.pic[2].tex)
+    Js.bind_tex(9, TEX2, a.pic[3].tex)
+    Js.bind_tex(10, TEX2, a.pic[0].tex)
+    let ready = a.bay_step == 7 && !bay
+    let expo = exposure(a)
+    Js.bind_tex(11, TEXC, if ready { a.bay_tex } else { a.cube })
+    let mid = bay_at(a, rig)
+    let flag: f32 = if bay { 1.0 } else { 0.0 }
+    for p in 0..7u64 {
+        Js.use_prog(a.prog[p].id)
+        Js.m4(a.prog[p].l[U_VP], to32(vp))
+        Js.u4(a.prog[p].l[U_EYE], eye.x.to_f32(), eye.y.to_f32(), eye.z.to_f32(), (1.0 / px).to_f32())
+        Js.u4(a.prog[p].l[U_SUN], sun.x.to_f32(), sun.y.to_f32(), sun.z.to_f32(), expo.to_f32())
+        Js.u4(a.prog[p].l[U_MODE], 0.0, flag, dither.to_f32(), 0.0)
+        Js.u4(a.prog[p].l[U_ST], 1.0 / a.shsize[0].to_f32(), if a.nearon == 1 { 1.0 / a.shsize[1].to_f32() } else { 0.0 }, texel[0], texel[1])
+        Js.u4(a.prog[p].l[U_PR], mid.x.to_f32(), mid.y.to_f32(), mid.z.to_f32(), if ready { 9.0 } else { 0.0 })
+        Js.m4(a.prog[p].l[U_S0], a.shvp[0])
+        Js.m4(a.prog[p].l[U_S1], a.shvp[1])
+    }
+    let t = 0u32
+    let items = collect(a, q, rig, mut t)
+    a.drawn[0] += t
+    let k = 0u64
+    while k < items.len() && items[k].prog != CUT.to_u32() { k += 1 }
+    let e = k
+    while e < items.len() && items[e].prog == CUT.to_u32() { e += 1 }
+    draw(mut a, items[0..k], rig)
+    draw(mut a, items[e..items.len()], rig)
+    if !bay { plants_near(mut a, q) }
+    // the sky fills what is left
+    Js.bind_vao(a.blank)
+    Js.use_prog(a.prog[SKY].id)
+    Js.m4(a.prog[SKY].l[U_INV], to32(invert(vp)))
+    Js.u4(a.prog[SKY].l[U_EYE], eye.x.to_f32(), eye.y.to_f32(), eye.z.to_f32(), 0.0)
+    Js.u4(a.prog[SKY].l[U_MODE], a.expo.to_f32(), flag, dither.to_f32(), 0.0)
+    Js.depth(0x0203, 0)
+    Js.off(0x0B44)
+    Js.tri(3)
+    Js.on(0x0B44)
+    if e > k {
+        // gratings last and from the far end, each pixel as dense as the bars in it
+        let cut: Vec<Item> = []
+        for i in 0..e - k { cut.push(items[e - 1 - i]) }
+        Js.on(0x0BE2)
+        Js.over()
+        draw(mut a, cut, rig)
+        Js.off(0x0BE2)
+    }
+    Js.depth(0x0203, 1)
+}
+/// Middle of the engine bay that the camera is near, just below the mouths of the engines.
+priv fn bay_at(a: App, rig: [geo.M4; 8]) -> geo.V3 { rig[std.num.max(a.bay, 1).to_u64()].pt(geo.v3(0.0, 0.0, -1.2)) }
+/// Chooses the engine bay, opens the lens in the dark, and takes the picture of the surroundings, one side of the cube in each frame.
+priv fn bays(mut a: App, sun: geo.V3, rig: [geo.M4; 8]) needs { Js } {
+    let eye = geo.v3(a.eye[0], a.eye[1], a.eye[2])
+    let near = 1.0e9
+    let which = 0u32
+    for k in 1..3u32 {
+        if a.hide[k.to_u64() - 1] == 1 || k == 1 && a.mode != SIDE && a.now[0] < 2.0 { continue }
+        let d = eye.dist(rig[k.to_u64()].pt(geo.v3(0.0, 0.0, -1.2)))
+        if d < near {
+            near = d
+            which = k
+        }
+    }
+    let up = ((a.cam.t[2] - a.eye[2]) / a.cam.d * 2.0 + 0.2).max(0.0).min(1.0)
+    let s = ((11.0 - near) / 5.0).max(0.0).min(1.0) * up
+    a.expo = 1.0 + 0.9 * s * s * (3.0 - 2.0 * s)
+    if near > 36.0 { which = 0 }
+    let pose = a.mode.to_f64() * 1000.0 + a.now[0]
+    if which != a.bay || pose != a.bay_for {
+        a.bay = which
+        a.bay_for = pose
+        a.bay_step = 0
+    }
+    if which == 0 || a.bay_step == 7 { return }
+    let n = 128u32
+    if a.bay_fbo == 0 {
+        a.bay_fbo = Js.fbo()
+        Js.bind_tex(15, TEXC, 0)
+        a.bay_raw = Js.tex(TEXC)
+        Js.store2(TEXC, 8, 0x8058, n, n)
+        sampler(TEXC, 0x2703, 0x2601, 0x812F, 0x812F)
+        Js.bind_tex(15, TEXC, 0)
+        a.bay_tex = Js.tex(TEXC)
+        Js.store2(TEXC, 7, 0x8C3A, n, n)
+        sampler(TEXC, 0x2703, 0x2601, 0x812F, 0x812F)
+        Js.bind_tex(15, TEX2, 0)
+        a.bay_z = Js.tex(TEX2)
+        Js.store2(TEX2, 1, 0x81A6, n, n)
+        sampler(TEX2, 0x2600, 0x2600, 0x812F, 0x812F)
+    }
+    Js.bind_fbo(a.bay_fbo)
+    let f = a.bay_step
+    if f < 6 {
+        Js.attach2(0x8D00, TEX2, a.bay_z, 0)
+        Js.attach2(0x8CE0, 0x8515 + f, a.bay_raw, 0)
+        Js.view(0, 0, n, n)
+        Js.on(0x0B71)
+        Js.depth(0x0203, 1)
+        Js.clear(0x100, 0.0, 0.0, 0.0, 1.0)
+        let mid = bay_at(a, rig)
+        // sides of a cube map as the card counts them: right and up of each picture
+        let ax: [[f64; 9]; 6] = [
+            [0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0], [-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0],
+        ]
+        let v = ax[f.to_u64()]
+        let r = geo.v3(v[0], v[1], v[2])
+        let u = geo.v3(v[3], v[4], v[5])
+        let d = geo.v3(v[6], v[7], v[8])
+        let m: [f64; 16] = [r.x, u.x, -d.x, 0.0, r.y, u.y, -d.y, 0.0, r.z, u.z, -d.z, 0.0, -r.dot(mid), -u.dot(mid), d.dot(mid), 1.0]
+        scene(mut a, mul4(lens(1.0, 1.0, 0.15, 3000.0, 0.0, 0.0), m), mid, n.to_f64() / 2.0, 1.3, sun, rig, 0.0, true)
+    } else {
+        Js.bind_tex(11, TEXC, a.bay_raw)
+        Js.mips(TEXC)
+        Js.attach2(0x8D00, TEX2, 0, 0)
+        Js.bind_vao(a.blank)
+        Js.use_prog(a.prog[BAY].id)
+        Js.off(0x0B71)
+        Js.off(0x0B44)
+        for l in 0..7u32 {
+            Js.view(0, 0, n >> l, n >> l)
+            for k in 0..6u32 {
+                Js.attach2(0x8CE0, 0x8515 + k, a.bay_tex, l)
+                mode(a, BAY, k.to_f64(), l.to_f64() / 6.0, 0.0, 0.0)
+                Js.tri(3)
+            }
+        }
+        Js.on(0x0B44)
+        Js.on(0x0B71)
+    }
+    a.bay_step += 1
+    Js.bind_fbo(0)
+}
+/// Buffers for the average of many frames at the size of the picture.
+priv fn buffers(mut a: App, w: u32, h: u32) needs { Js } {
+    if a.accw == w && a.acch == h { return }
+    if a.accw > 0 {
+        Js.free_tex(a.acc[0])
+        Js.free_tex(a.acc[1])
+        Js.free_tex(a.acc[4])
+        Js.free_fbo(a.acc[2])
+        Js.free_fbo(a.acc[3])
+    }
+    for k in 0..2u64 {
+        Js.bind_tex(15, TEX2, 0)
+        a.acc[k] = Js.tex(TEX2)
+        Js.store2(TEX2, 1, if k == 0 { 0x8058 } else { 0x881A }, w, h)
+        sampler(TEX2, 0x2600, 0x2600, 0x812F, 0x812F)
+        a.acc[2 + k] = Js.fbo()
+        Js.bind_fbo(a.acc[2 + k])
+        Js.attach2(0x8CE0, TEX2, a.acc[k], 0)
+        if k == 0 {
+            Js.bind_tex(15, TEX2, 0)
+            a.acc[4] = Js.tex(TEX2)
+            Js.store2(TEX2, 1, 0x81A6, w, h)
+            sampler(TEX2, 0x2600, 0x2600, 0x812F, 0x812F)
+            Js.attach2(0x8D00, TEX2, a.acc[4], 0)
+        } else { a.noavg = if Js.fbo_ok() == 1 { 0 } else { 1 } }
+    }
+    Js.bind_fbo(0)
+    a.accw = w
+    a.acch = h
+}
+/// One more frame for the picture at rest: pixels are sampled at another place, the sun from another point of its disc, and the average is shown.
+pub fn refine(mut a: App) needs { Js } {
+    let w = (a.w * a.pr).round().max(1.0).to_u32()
+    let h = (a.h * a.pr).round().max(1.0).to_u32()
+    buffers(mut a, w, h)
+    if a.noavg == 1 {
+        a.still = a.shots
+        return
+    }
+    paint(mut a, a.still + 1)
+    a.still += 1
+    Js.off(0x0B71)
+    Js.bind_vao(a.blank)
+    Js.use_prog(a.prog[COPY].id)
+    Js.bind_fbo(a.acc[3])
+    Js.bind_tex(10, TEX2, a.acc[0])
+    Js.on(0x0BE2)
+    Js.mix((1.0 / a.still.to_f64()).to_f32())
+    Js.u4(a.prog[COPY].l[U_MODE], 0.0, 0.0, 0.0, 0.0)
+    Js.tri(3)
+    Js.off(0x0BE2)
+    Js.bind_fbo(0)
+    if a.still > 7 {
+        Js.size(w, h)
+        Js.view(0, 0, w, h)
+        Js.bind_tex(10, TEX2, a.acc[1])
+        Js.u4(a.prog[COPY].l[U_MODE], 1.0, 0.0, 0.0, 0.0)
+        Js.tri(3)
+    }
+    Js.on(0x0B71)
+    if a.still == a.shots { a.shold = 0 }
+}

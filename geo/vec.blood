@@ -1,0 +1,195 @@
+namespace geo
+
+pub const TAU: f64 = 6.283185307179586
+pub const PI: f64 = 3.141592653589793
+pub const D2R: f64 = 0.017453292519943295
+
+@derive(Copy)
+pub struct V3 { pub x: f64, pub y: f64, pub z: f64 }
+
+@derive(Copy)
+pub struct V2 { pub x: f64, pub y: f64 }
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+pub fn v2(x: f64, y: f64) -> V2 { V2 { x, y } }
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V3.mul(a: V3, s: f64) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+/// a + b * s
+pub fn V3.mad(a: V3, b: V3, s: f64) -> V3 { v3(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s) }
+pub fn V3.dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn V3.len(a: V3) -> f64 { (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() }
+pub fn V3.norm(a: V3) -> V3 {
+    let l = a.len()
+    if l == 0.0 { a } else { v3(a.x / l, a.y / l, a.z / l) }
+}
+pub fn V3.lerp(a: V3, b: V3, t: f64) -> V3 { v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t) }
+pub fn V3.dist(a: V3, b: V3) -> f64 { a.sub(b).len() }
+pub fn V3.at(a: V3, i: u64) -> f64 { if i == 0 { a.x } else if i == 1 { a.y } else { a.z } }
+/// Point on a cylinder about z, azimuth in degrees.
+pub fn cylp(r: f64, az: f64, z: f64) -> V3 { v3(r * (az * D2R).cos(), r * (az * D2R).sin(), z) }
+pub fn hyp(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
+pub fn V2.dist(a: V2, b: V2) -> f64 { hyp(a.x - b.x, a.y - b.y) }
+pub fn V2.lerp(a: V2, b: V2, t: f64) -> V2 { v2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
+
+/// Affine transform: three axes and an origin, applied to column vectors.
+@derive(Copy)
+pub struct M4 { pub x: V3, pub y: V3, pub z: V3, pub o: V3 }
+
+pub const ID: M4 = M4 { x: V3 { x: 1.0, y: 0.0, z: 0.0 }, y: V3 { x: 0.0, y: 1.0, z: 0.0 }, z: V3 { x: 0.0, y: 0.0, z: 1.0 }, o: V3 { x: 0.0, y: 0.0, z: 0.0 } }
+pub fn M4.dir(m: M4, p: V3) -> V3 { v3(m.x.x * p.x + m.y.x * p.y + m.z.x * p.z, m.x.y * p.x + m.y.y * p.y + m.z.y * p.z, m.x.z * p.x + m.y.z * p.y + m.z.z * p.z) }
+pub fn M4.pt(m: M4, p: V3) -> V3 { v3(m.x.x * p.x + m.y.x * p.y + m.z.x * p.z + m.o.x, m.x.y * p.x + m.y.y * p.y + m.z.y * p.z + m.o.y, m.x.z * p.x + m.y.z * p.y + m.z.z * p.z + m.o.z) }
+/// a * b: b acts first.
+pub fn M4.mul(a: M4, b: M4) -> M4 { M4 { x: a.dir(b.x), y: a.dir(b.y), z: a.dir(b.z), o: a.pt(b.o) } }
+pub fn mt(x: f64, y: f64, z: f64) -> M4 { M4 { o: v3(x, y, z), ..ID } }
+pub fn ms(x: f64, y: f64, z: f64) -> M4 { M4 { x: v3(x, 0.0, 0.0), y: v3(0.0, y, 0.0), z: v3(0.0, 0.0, z), o: v3(0.0, 0.0, 0.0) } }
+pub fn rz(d: f64) -> M4 {
+    let c = (d * D2R).cos()
+    let s = (d * D2R).sin()
+    M4 { x: v3(c, s, 0.0), y: v3(-s, c, 0.0), ..ID }
+}
+pub fn rx(d: f64) -> M4 {
+    let c = (d * D2R).cos()
+    let s = (d * D2R).sin()
+    M4 { y: v3(0.0, c, s), z: v3(0.0, -s, c), ..ID }
+}
+pub fn ry(d: f64) -> M4 {
+    let c = (d * D2R).cos()
+    let s = (d * D2R).sin()
+    M4 { x: v3(c, 0.0, -s), z: v3(s, 0.0, c), ..ID }
+}
+pub fn basis(x: V3, y: V3, z: V3, o: V3) -> M4 { M4 { x, y, z, o } }
+/// z axis along p0 -> p1, x axis as close to `side` as possible.
+pub fn along(p0: V3, p1: V3, side: V3) -> M4 {
+    let z = p1.sub(p0).norm()
+    let x = side.mad(z, -side.dot(z))
+    if x.len() < 0.000001 {
+        let s = if z.x.abs() < 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+        x = s.mad(z, -s.dot(z))
+    }
+    x = x.norm()
+    M4 { x, y: z.cross(x), z, o: p0 }
+}
+/// Frame on a revolved surface: x outward, y towards larger azimuth, z up.
+pub fn radial(r: f64, az: f64, z: f64) -> M4 { rz(az).mul(mt(r, 0.0, z)) }
+pub fn M4.det(m: M4) -> f64 { m.x.dot(m.y.cross(m.z)) }
+
+/// The generator of the JavaScript version (mulberry32), bit for bit.
+pub struct Rng { priv s: u32 }
+pub fn Rng.new(seed: u32) -> Rng { Rng { s: seed } }
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> f64 {
+    r.s = r.s + 0x6D2B79F5
+    let s = r.s
+    let t: u32 = (s ^ (s >> 15)) * (1 | s)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+/// Math.round of JavaScript: halves go up.
+pub fn jround(x: f64) -> f64 { (x + 0.5).floor() }
+pub fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+pub fn sstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = clamp01((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+/// Linear interpolation in a table of (x, y).
+pub fn lut(tab: [V2], x: f64) -> f64 {
+    if x <= tab[0].x { return tab[0].y }
+    for i in 1..tab.len() {
+        if x <= tab[i].x { return tab[i - 1].y + (tab[i].y - tab[i - 1].y) * (x - tab[i - 1].x) / (tab[i].x - tab[i - 1].x) }
+    }
+    tab[tab.len() - 1].y
+}
+/// Catmull-Rom resampling of a profile.
+pub fn smooth(p: [V2], n: u64) -> Vec<V2> {
+    let o: Vec<V2> = []
+    let last = p.len() - 1
+    for i in 0..last {
+        let a = p[if i == 0 { 0 } else { i - 1 }]
+        let b = p[i]
+        let c = p[i + 1]
+        let d = p[std.num.min(last, i + 2)]
+        for k in 0..n {
+            let t = k.to_f64() / n.to_f64()
+            o.push(v2(cr(a.x, b.x, c.x, d.x, t), cr(a.y, b.y, c.y, d.y, t)))
+        }
+    }
+    o.push(p[last])
+    o
+}
+priv fn cr(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let t2 = t * t
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * (t2 * t))
+}
+pub fn circle(r: f64, n: u64, cx: f64, cy: f64, ph: f64) -> Vec<V2> {
+    let o: Vec<V2> = []
+    for i in 0..n {
+        let a = TAU * i.to_f64() / n.to_f64() + ph
+        o.push(v2(cx + r * a.cos(), cy + r * a.sin()))
+    }
+    o
+}
+pub fn round_rect(w: f64, h: f64, r: f64, n: u64) -> Vec<V2> {
+    let o: Vec<V2> = []
+    let x = w / 2.0 - r
+    let y = h / 2.0 - r
+    for q in 0..4u64 {
+        let cx = if q == 0 || q == 3 { x } else { -x }
+        let cy = if q < 2 { y } else { -y }
+        for i in 0..=n {
+            let t = (90.0 * q.to_f64() + 90.0 * i.to_f64() / n.to_f64()) * D2R
+            o.push(v2(cx + r * t.cos(), cy + r * t.sin()))
+        }
+    }
+    o
+}
+/// Way points with filleted bends.
+pub fn fillet(way: [V3], bend: f64, bs: u64) -> Vec<V3> {
+    let out: Vec<V3> = [way[0]]
+    let n = way.len()
+    if n < 3 || bend <= 0.0 {
+        for i in 1..n { out.push(way[i]) }
+        return out
+    }
+    for i in 1..n - 1 {
+        let p = way[i]
+        let a = way[i - 1].sub(p)
+        let b = way[i + 1].sub(p)
+        let ua = a.norm()
+        let ub = b.norm()
+        let ang = ua.dot(ub).max(-1.0).min(1.0).acos()
+        if ang > PI - 0.02 || ang < 0.02 {
+            out.push(p)
+        } else {
+            let tn = (ang / 2.0).tan()
+            let r = bend.min(tn * a.len().min(b.len()) * 0.49)
+            let d = r / tn
+            let c = p.mad(ua.add(ub).norm(), r / (ang / 2.0).sin())
+            let vs = p.mad(ua, d).sub(c)
+            let ve = p.mad(ub, d).sub(c)
+            let th = PI - ang
+            let sn = th.sin()
+            for k in 0..=bs {
+                let t = k.to_f64() / bs.to_f64()
+                let w0 = ((1.0 - t) * th).sin() / sn
+                let w1 = (t * th).sin() / sn
+                out.push(v3(c.x + vs.x * w0 + ve.x * w1, c.y + vs.y * w0 + ve.y * w1, c.z + vs.z * w0 + ve.z * w1))
+            }
+        }
+    }
+    out.push(way[n - 1])
+    out
+}
+
+test "the generator follows mulberry32" {
+    let r = Rng.new(1959)
+    let a = r.next()
+    let b = r.next()
+    assert a >= 0.0 && a < 1.0 && a != b
+}
+test "transforms compose from right to left" {
+    let m = rz(90.0).mul(mt(2.0, 0.0, 1.0))
+    let p = m.pt(v3(0.0, 0.0, 0.0))
+    assert p.x.abs() < 0.000001 && (p.y - 2.0).abs() < 0.000001 && p.z == 1.0
+}

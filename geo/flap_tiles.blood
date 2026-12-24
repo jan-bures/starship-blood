@@ -1,0 +1,365 @@
+namespace geo
+
+// Tile helpers of the flaps: hexagons on a flat face, rectangular columns, quilted stainless, half-round rims.
+
+const FLAP_T0: f64 = 0.04
+
+priv struct FlapCellOpt {
+    bev: bool = true
+    pins: bool = true
+    felt: f64 = 0.8
+}
+
+@derive(Copy)
+priv struct FlapVk { x: i64, y: i64, i: u32 }
+
+@derive(Copy)
+priv struct FlapLine { a: V2, b: V2 }
+
+priv struct FlapChain { p: Vec<V2>, n: Vec<V2> }
+
+@derive(Copy)
+priv struct FlapSt { p: V2, n: V2 }
+
+priv struct FlapRimOpt {
+    seed: u32 = 17
+    pitch: f64 = 0.2041
+    la: f64 = 0.0
+    lb: f64 = 0.15
+    kr: u64 = 0
+    trim: f64 = 0.0
+    pins: bool = true
+    felt: f64 = 1.0
+    lip: bool = false
+}
+
+priv struct FlapRimOut {
+    p: Vec<V2>
+    st: Vec<FlapSt>
+    la: f64
+    arc: f64
+    b: f64
+}
+
+priv struct FlapQuiltOpt {
+    ang: f64 = 0.0
+    w: f64 = 0.17
+    h: f64 = 0.62
+    amp: f64 = 0.0052
+    seed: u32 = 31
+    y0: f64 = 0.0
+}
+
+priv fn flap_line(a: V2, b: V2) -> FlapLine { FlapLine { a, b } }
+
+/// Convex region to the left of every directed line.
+priv fn flap_region(lines: [FlapLine]) -> Vec<V2> {
+    let r: Vec<V2> = [v2(-9.0, -9.0), v2(20.0, -9.0), v2(20.0, 30.0), v2(-9.0, 30.0)]
+    for ln in lines {
+        r = clip_h(r) { q => -((ln.b.x - ln.a.x) * (q.y - ln.a.y) - (ln.b.y - ln.a.y) * (q.x - ln.a.x)) }
+    }
+    r
+}
+
+/// Inset an open chain by b towards its left; outward is to the right of travel.
+priv fn flap_inset_chain(pts: [V2], b: f64) -> FlapChain {
+    let nrm: Vec<V2> = []
+    let last_e = pts.len() - 1
+    for i in 0..last_e {
+        let d = v3(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y, 0.0).norm()
+        nrm.push(v2(d.y, -d.x))
+    }
+    let last_n = nrm.len() - 1
+    let p: Vec<V2> = []
+    for i in 0..pts.len() {
+        let a = nrm[if i == 0 { 0 } else { i - 1 }]
+        let c = nrm[if i > last_n { last_n } else { i }]
+        let k = 1.0 + a.x * c.x + a.y * c.y
+        p.push(v2(pts[i].x - b * (a.x + c.x) / k, pts[i].y - b * (a.y + c.y) / k))
+    }
+    FlapChain { p, n: nrm }
+}
+
+priv fn flap_map(a: f64, b: f64, h: f64, side: f64, hz: fn(f64) -> f64) -> V3 {
+    v3(a, b, side * (hz(a) + h - 0.004))
+}
+
+priv fn flap_pin_dot(mut g: Geo, cx: f64, cy: f64, x: f64, y: f64, rr: f64, side: f64, hz: fn(f64) -> f64) {
+    let q: Vec<V3> = []
+    for k in 0..6u64 {
+        let th = k.to_f64() * TAU / 6.0
+        q.push(flap_map(cx + x + rr * th.cos(), cy + y + rr * th.sin(), FLAP_T0 + 0.0022, side, hz))
+    }
+    g.m("tile_pin")
+    if side > 0.0 { g.poly(q) } else { g.poly_rev(q) }
+}
+
+/// One clipped hexagon or rectangle: gap filler, tile, and pins on a full hexagon.
+priv fn flap_cell(mut g: Geo, poly: [V2], side: f64, mut rnd: Rng, o: FlapCellOpt, hz: fn(f64) -> f64) {
+    let ar = area2(poly).abs()
+    if ar < 0.0003 { return }
+    let p = if (area2(poly) > 0.0) != (side > 0.0) { rev2(poly) } else { poly.to_vec() }
+    g.mk("tile_felt", o.felt * (0.6 + 0.6 * rnd.next()))
+    let felt: Vec<V3> = [flap_map(q.x, q.y, FLAP_T0 - 0.0045, side, hz) for q in p]
+    g.poly(felt)
+    let dh = (rnd.next() - 0.5) * 0.0024
+    let gap = if ar < 0.004 { 0.0018 } else { 0.0027 }
+    let bev = o.bev && ar > 0.004
+    let tint = tile_tint(mut rnd)
+    tile(mut g, p, TileOpt { h: FLAP_T0, dh, gap, bev, tint }) { a, b, h => flap_map(a, b, h, side, hz) }
+    if p.len() == 6 && ar > 0.03 && o.pins {
+        let cx: f64 = 0.0
+        let cy: f64 = 0.0
+        for q in p {
+            cx += q.x / 6.0
+            cy += q.y / 6.0
+        }
+        flap_pin_dot(mut g, cx, cy, 0.0, 0.131, 0.0085, side, hz)
+        flap_pin_dot(mut g, cx, cy, 0.057, 0.033, 0.0036, side, hz)
+        flap_pin_dot(mut g, cx, cy, -0.057, 0.033, 0.0036, side, hz)
+        flap_pin_dot(mut g, cx, cy, 0.0, -0.065, 0.0036, side, hz)
+    }
+}
+
+/// Hexagons on a flat face as one smooth skin for the viewer, which draws the tiles in its shader; material "shield_flat", u and v = place in the grid in metres. Its walls are as high as the tiles are thick.
+priv fn flap_planar_tiles(mut g: Geo, out: [V2], side: f64, hz: fn(f64) -> f64) {
+    let all = ccw(out)
+    let b = bounds(all)
+    // the height of a flap has a crease at its root
+    for left in [true, false] {
+        let poly = clip_h(all) { q => if left { q.x } else { -q.x } }
+        if poly.len() < 3 || area2(poly).abs() < 0.0001 { continue }
+        let p = if side > 0.0 { poly } else { rev2(poly) }
+        g.m("shield_flat")
+        let top: Vec<V3> = [flap_map(q.x, q.y, FLAP_T0, side, hz) for q in p]
+        let grid: Vec<V2> = [v2(q.x - b.x0, q.y - b.y0) for q in p]
+        g.poly_uv(top, grid)
+        g.m("tile_edge")
+        for i in 0..p.len() {
+            let a = p[i]
+            let e = p[(i + 1) % p.len()]
+            if a.dist(e) < 0.0001 || a.x.abs() < 0.0001 && e.x.abs() < 0.0001 && b.x0 < -0.0001 && b.x1 > 0.0001 { continue }
+            g.poly([flap_map(a.x, a.y, 0.004, side, hz), flap_map(e.x, e.y, 0.004, side, hz), flap_map(e.x, e.y, FLAP_T0, side, hz), flap_map(a.x, a.y, FLAP_T0, side, hz)])
+        }
+    }
+}
+
+/// A column of rectangular tiles between x0 and x1, from y0 to y1.
+priv fn flap_rect_column(mut g: Geo, x0: f64, x1: f64, y0: f64, y1: f64, side: f64, seed: u32, h: f64, o: FlapCellOpt, hz: fn(f64) -> f64) {
+    let rnd = Rng.new(seed)
+    let n = jround((y1 - y0) / h).max(1.0)
+    let d = (y1 - y0) / n
+    for i in 0..n.to_u64() {
+        let ya = y0 + i.to_f64() * d
+        let yb = y0 + (i.to_f64() + 1.0) * d
+        flap_cell(mut g, [v2(x0, ya), v2(x1, ya), v2(x1, yb), v2(x0, yb)], side, mut rnd, o, hz)
+    }
+}
+
+priv fn flap_weld(id: [FlapVk], kx: i64, ky: i64) -> u32 {
+    let at = 0xFFFFFFFFu32
+    for e in id { if e.x == kx && e.y == ky { at = e.i } }
+    at
+}
+
+/// Quilted stainless skin: rows of narrow pillows between dark weld lines; ang turns the rows (degrees).
+priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64) -> f64) {
+    let c = (o.ang * D2R).cos()
+    let s = (o.ang * D2R).sin()
+    let q0 = ccw(out)
+    g.m("block_seam")
+    let seam: Vec<V3> = [v3(p.x, p.y, side * (hz(p.x) - 0.004)) for p in q0]
+    if side > 0.0 { g.poly(seam) } else { g.poly_rev(seam) }
+    let poly: Vec<V2> = [v2(p.x * c + p.y * s, -p.x * s + p.y * c) for p in q0]
+    let b = bounds(poly)
+    let rnd = Rng.new(o.seed)
+    let y = b.y0 + o.y0 - o.h
+    while y < b.y1 {
+        let id: Vec<FlapVk> = []
+        let y0 = y + 0.0045
+        let y1 = y + o.h - 0.0045
+        let v0: [f64; 5] = [y0, y0 + (y1 - y0) * 0.10, y0 + (y1 - y0) * 0.5, y0 + (y1 - y0) * 0.90, y1]
+        let tint = 0.92 + 0.13 * rnd.next()
+        let k0 = (b.x0 / o.w).floor()
+        let i = k0
+        while i * o.w < b.x1 {
+            let a = o.amp * (0.55 + 0.9 * rnd.next())
+            for u in 0..4u64 {
+                for v in 0..4u64 {
+                    let x0 = (i + u.to_f64() / 4.0) * o.w
+                    let x1 = (i + (u.to_f64() + 1.0) / 4.0) * o.w
+                    let q = clip_poly([v2(x0, v0[v]), v2(x1, v0[v]), v2(x1, v0[v + 1]), v2(x0, v0[v + 1])], poly)
+                    if q.len() < 3 || area2(q).abs() < 0.000001 { continue }
+                    let qq = if side < 0.0 { rev2(q) } else { q }
+                    g.mk("steel_sheet", tint)
+                    let f: Vec<u32> = []
+                    for p in qq {
+                        let kx = jround(p.x * 5000.0).to_i64()
+                        let ky = jround(p.y * 5000.0).to_i64()
+                        let at = flap_weld(id, kx, ky)
+                        if at == 0xFFFFFFFF {
+                            let t = p.x / o.w - (p.x / o.w + 0.000001).floor()
+                            let z = (p.y - y0) / (y1 - y0)
+                            let k = 4.0 * t * (1.0 - t) * (z.min(1.0 - z) / 0.10).min(1.0)
+                            let px = p.x * c - p.y * s
+                            let py = p.x * s + p.y * c
+                            at = g.vp(v3(px, py, side * (hz(px) + 0.001 + a * k.max(0.0))))
+                            id.push(FlapVk { x: kx, y: ky, i: at })
+                        }
+                        f.push(at)
+                    }
+                    let r: Vec<u32> = []
+                    let nf = f.len()
+                    for k in 0..nf { if f[k] != f[(k + nf - 1) % nf] { r.push(f[k]) } }
+                    if r.len() > 2 { g.f(r) }
+                }
+            }
+            i += 1.0
+        }
+        y += o.h
+    }
+    g.shade(1.0)
+}
+
+priv fn flap_rim_mix(a: FlapSt, b: FlapSt, u: f64) -> FlapSt {
+    let n = v3(a.n.x + (b.n.x - a.n.x) * u, a.n.y + (b.n.y - a.n.y) * u, 0.0).norm()
+    FlapSt { p: v2(a.p.x + (b.p.x - a.p.x) * u, a.p.y + (b.p.y - a.p.y) * u), n: v2(n.x, n.y) }
+}
+
+/// Point on the half-round rim at station S, arc length s, offset d along the normal.
+/// Height of the rim section: 0 forward flap, 1 aft flap, 2 aft aero cap.
+priv fn flap_rim_h(kind: u64, x: f64) -> f64 {
+    if kind == 0 { 0.165 - 0.1 * x.max(0.0) / 3.7 + 0.036 } else if kind == 1 { 0.35 + (0.165 - 0.35) * x / 4.0 + 0.036 } else { 0.455 - 0.235 * clamp01((0.8 - x) / 1.05) }
+}
+
+priv fn flap_rim_pt(st: FlapSt, s: f64, d: f64, la: f64, arc: f64, b: f64, kind: u64) -> V3 {
+    let h = flap_rim_h(kind, st.p.x)
+    let off: f64 = 0.0
+    let z: f64 = 0.0
+    let no: f64 = 0.0
+    let nz: f64 = 0.0
+    if s <= la {
+        off = -(la - s)
+        z = h
+        nz = 1.0
+    } else if s >= la + arc {
+        off = -(s - la - arc)
+        z = -h
+        nz = -1.0
+    } else {
+        let f = PI / 2.0 - PI * (s - la) / arc
+        let cf = f.cos()
+        let sf = f.sin()
+        let l = hyp(cf / b, sf / h)
+        off = b * cf
+        z = h * sf
+        no = cf / b / l
+        nz = sf / h / l
+    }
+    off += no * d
+    v3(st.p.x + st.n.x * off, st.p.y + st.n.y * off, z + nz * d)
+}
+
+priv fn flap_rim_quad(a: FlapSt, b: FlapSt, s0: f64, s1: f64, d: f64, la: f64, arc: f64, rad: f64, kind: u64) -> Vec<V3> {
+    [flap_rim_pt(a, s1, d, la, arc, rad, kind), flap_rim_pt(b, s1, d, la, arc, rad, kind), flap_rim_pt(b, s0, d, la, arc, rad, kind), flap_rim_pt(a, s0, d, la, arc, rad, kind)]
+}
+
+/// Half-round rim: half-ellipse sections swept along the inset chain, tiled, with optional trim and lip.
+priv fn flap_rim(mut g: Geo, pts: [V2], b: f64, o: FlapRimOpt, kind: u64) -> FlapRimOut {
+    let chain = flap_inset_chain(pts, b)
+    let rnd = Rng.new(o.seed)
+    let st: Vec<FlapSt> = []
+    for i in 0..chain.n.len() {
+        let a = chain.p[i]
+        let e = chain.p[i + 1]
+        let n = jround(a.dist(e) / o.pitch).max(1.0)
+        for k in 0..=n.to_u64() {
+            let t = k.to_f64() / n
+            st.push(FlapSt { p: v2(a.x + (e.x - a.x) * t, a.y + (e.y - a.y) * t), n: chain.n[i] })
+        }
+    }
+    let la = o.la
+    let lb = o.lb
+    let h0 = flap_rim_h(kind, chain.p[0].x)
+    let arc = PI * ((b * b + h0 * h0) / 2.0).sqrt()
+    let kr = if o.kr > 0 { o.kr } else { jround(arc / 0.21).max(2.0).to_u64() }
+    let rows: Vec<V2> = []
+    let ka = if la != 0.0 { jround(la / 0.2).max(1.0).to_u64() } else { 0 }
+    for i in 0..ka { rows.push(v2(la * i.to_f64() / ka.to_f64(), la * (i.to_f64() + 1.0) / ka.to_f64())) }
+    for i in 0..kr { rows.push(v2(la + arc * i.to_f64() / kr.to_f64(), la + arc * (i.to_f64() + 1.0) / kr.to_f64())) }
+    let kb = if lb != 0.0 { jround(lb / 0.2).max(1.0).to_u64() } else { 0 }
+    for i in 0..kb { rows.push(v2(la + arc + lb * i.to_f64() / kb.to_f64(), la + arc + lb * (i.to_f64() + 1.0) / kb.to_f64())) }
+    let nst = st.len()
+    for i in 0..nst - 1 {
+        let a = st[i]
+        let e = st[i + 1]
+        let corner = a.p.dist(e.p) < 0.000001
+        for row in rows {
+            let s0 = row.x
+            let s1 = row.y
+            let mid = (s0 + s1) / 2.0
+            if corner && (mid < la || mid > la + arc) { continue }
+            let p0 = flap_rim_pt(flap_rim_mix(a, e, 0.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind)
+            let p1 = flap_rim_pt(flap_rim_mix(a, e, 1.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind)
+            let len = p0.dist(p1)
+            let l = if len == 0.0 { 0.05 } else { len }
+            let nu = if corner { 4u64 } else { 1u64 }
+            let nv = if mid > la && mid < la + arc { 4u64 } else { 1u64 }
+            curv_tile(mut g, nu, nv, (0.0028 / l).min(0.12), 0.0028 / (s1 - s0), mut rnd, Curv { flip: true, felt: o.felt }) { u, v, d =>
+                flap_rim_pt(flap_rim_mix(a, e, u), s0 + (s1 - s0) * v, d, la, arc, b, kind)
+            }
+            if !corner && o.pins {
+                let c = flap_rim_pt(flap_rim_mix(a, e, 0.5), (s0 + s1) / 2.0, 0.0024, la, arc, b, kind)
+                let t = flap_rim_pt(flap_rim_mix(a, e, 1.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind).sub(flap_rim_pt(flap_rim_mix(a, e, 0.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind)).norm()
+                let ev = flap_rim_pt(flap_rim_mix(a, e, 0.5), s0 + (s1 - s0) * 0.55, 0.0, la, arc, b, kind).sub(flap_rim_pt(flap_rim_mix(a, e, 0.5), s0 + (s1 - s0) * 0.45, 0.0, la, arc, b, kind)).norm()
+                let pin: Vec<V3> = []
+                for k in 0..6u64 {
+                    let kk = 5 - k
+                    let th = kk.to_f64() * TAU / 6.0
+                    pin.push(c.add(t.mul(0.0075 * th.cos()).add(ev.mul(0.0075 * th.sin()))))
+                }
+                g.m("tile_pin")
+                g.poly(pin)
+            }
+        }
+        if o.trim != 0.0 && !corner {
+            let ta = st[i]
+            let te = st[i + 1]
+            let e_s = la + arc + lb
+            g.mk("tile_felt", 0.8)
+            let q0 = flap_rim_quad(ta, te, e_s - 0.004, e_s + 0.022, -0.012, la, arc, b, kind)
+            g.poly(q0)
+            g.shade(1.0)
+            g.m("steel_bright")
+            let q1 = flap_rim_quad(ta, te, e_s + 0.018, e_s + o.trim, -0.006, la, arc, b, kind)
+            g.poly(q1)
+            g.m("steel_cast")
+            for k in 0..2u64 {
+                let sm = flap_rim_mix(ta, te, (k.to_f64() + 0.5) / 2.0)
+                let pa = flap_rim_pt(sm, e_s + 0.5 * (o.trim + 0.02), -0.006, la, arc, b, kind)
+                let pc = flap_rim_pt(sm, e_s + 0.5 * (o.trim + 0.02), 0.001, la, arc, b, kind)
+                g.cyl(pa, pc, 0.008, 0.007, 6, Cyl { cap0: false })
+            }
+        }
+    }
+    if o.lip {
+        let e0 = st[0]
+        let pl: Vec<V3> = []
+        let tot = la + arc + lb
+        for i in 0..=26u64 { pl.push(flap_rim_pt(e0, tot * i.to_f64() / 26.0, -0.004, la, arc, b, kind)) }
+        g.m("steel_bright")
+        g.tube(pl, 0.013, 8)
+        let pc: Vec<V3> = [v3(p.x - 0.02, p.y + 0.03, p.z) for p in pl]
+        g.m("steel_cast")
+        g.tube(pc, 0.016, 8)
+    }
+    FlapRimOut { p: chain.p, st, la, arc, b }
+}
+
+/// Half-round of the rim at a station, used as the outline of a flat end plate.
+priv fn flap_rim_end(out: FlapRimOut, kind: u64) -> Vec<V3> {
+    let poly: Vec<V3> = []
+    let s = out.st[0]
+    for i in 0..=16u64 { poly.push(flap_rim_pt(s, out.la + out.arc * i.to_f64() / 16.0, -0.004, out.la, out.arc, out.b, kind)) }
+    poly
+}

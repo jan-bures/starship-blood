@@ -1,0 +1,18 @@
+namespace geo
+
+/// The ship without its engines. With `skin` the heat shield is one smooth surface whose tiles the viewer draws in its shader.
+pub fn build_ship(mut s: Scene, skin: bool = true) -> i32 {
+    let root = s.node("ship", -1)
+    s.one(root, ship_hull())
+    let n = 0u64
+    s.one(root, if skin { shield_skin() } else { ship_tiles(mut n) })
+    s.one(root, ship_black())
+    s.one(root, ship_details())
+    s.one(root, catch_pins())
+    ship_aft(mut s, root)
+    for m in [1.0f64, -1.0] {
+        s.one(root, forward_flap(m))
+        s.one(root, aft_flap(m))
+    }
+    root
+}

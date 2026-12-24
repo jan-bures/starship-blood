@@ -1,0 +1,232 @@
+namespace tools
+fn say(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$s\n")? } catch { _ => return }
+}
+fn ms_since(t: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t) / 1000000 }
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "page" {
+        let n = try { build_page("build/index.html")? } catch { _ => return 1 }
+        say("build/index.html: ${n / 1000} kB")
+        return 0
+    }
+    if args.len() > 0 && args[0] == "scene" {
+        let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
+        let q = codec.Pos { at: 0 }
+        let n = codec.getvar(b, mut q)
+        q.at += geo.MATS.len() * 16 + 96
+        for i in 0..n { let _ = codec.getvar(b, mut q) }
+        let sum: [u64; 5] = [0; 5]
+        for i in 0..n {
+            let m = codec.unpack(b, mut q, 0)
+            let t: [u64; 5] = [0; 5]
+            for c in m.chunk { for l in 0..5u64 { t[l] += c.run[l].n.to_u64() / 3 } }
+            say("$i ${m.name}: groups ${m.groups} chunks ${m.chunk.len()} places ${m.at.len()} vertices ${m.pos.len()} triangles ${t[0]} ${t[1]} ${t[2]} ${t[3]} ${t[4]}")
+            for l in 0..5u64 { sum[l] += t[l] * m.at.len() }
+        }
+        say("with all places: ${sum[0]} ${sum[1]} ${sum[2]} ${sum[3]} ${sum[4]}")
+        return 0
+    }
+    let env = try { Env.load(std.sys.Fs.read("assets/env.f32")?) } catch { _ => return 1 }
+    let t0 = std.sys.Clock.now()
+    if args.len() > 10 && args[0] == "view" {
+        // view hopper|dome width height eye(3) target(3) tangent brightness
+        let q: [f64; 10] = [0.0; 10]
+        for i in 0..10u64 { q[i] = std.num.parse_f64(if i + 2 < args.len() { args[i + 2] } else { "1" }) ?? 1.0 }
+        let gs = geo.sample(args[1])
+        provide { std.tasks.PoolTasks } {
+            let b = view(gs, env, q[0].to_u64(), q[1].to_u64(), geo.v3(q[2], q[3], q[4]), geo.v3(q[5], q[6], q[7]), q[8], q[9])
+            try { std.sys.Fs.write_atomic("build/view.rgb", b)? } catch { _ => return 1 }
+        }
+        say("${ms_since(t0)} ms")
+        return 0
+    }
+    if args.len() > 0 && args[0] == "check" {
+        let raw = try { std.sys.Fs.read("build/ref.raw")? } catch { _ => return 1 }
+        provide { std.tasks.PoolTasks } {
+            let w = build_world(false)
+            say("built ${ms_since(t0)} ms")
+            for l in check_world(read_raw(raw), w) { say(l) }
+        }
+        return 0
+    }
+    // rays per vertex in the last round: more give smoother light
+    let rays = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 96 } else { 96 }
+    let w = World {}
+    provide { std.tasks.PoolTasks } { w = build_world(true) }
+    say("geos ${w.geos.len()} parts ${w.parts.len()} nodes ${w.uses.len()} built in ${ms_since(t0)} ms")
+    let water = geo.mat_id("water")
+    provide { std.tasks.PoolTasks } {
+        let ms: Vec<Mesh> = std.tasks.par_map_dynamic(w.geos, 1) { g => first_pass(prepare(g), water) }
+        say("prepared ${ms_since(t0)} ms")
+        let os = pieces(w, move ms)
+        if args.len() > 0 && (args[0] == "levels" || args[0] == "stages") {
+            // the uncut model in the same pieces
+            // with every tile as a body of its own, not the smooth skin
+            let v = build_world(false)
+            let raw: Vec<Mesh> = std.tasks.par_map_dynamic(v.geos, 1) { g => without(prepare(g), water) }
+            let full = whole(v, raw, os)
+            say("both models ready ${ms_since(t0)} ms")
+            if args[0] == "stages" {
+                compare("first pass", full, os, 0, false, 20000, 14, "ship")
+                cull(mut os)
+                compare("culled", full, os, 0, false, 20000, 14, "ship")
+                for o in mut os { if o.name != "terrain" && !o.plant() { tessellate(mut o.mesh, if o.name == "site" { 9.0 } else { 5.0 }, 0.12, o.name == "site") } }
+                compare("divided", full, os, 0, false, 20000, 14, "ship")
+                return 0
+            }
+            let one = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 0 } else { 0 }
+            if args.len() > 2 && one == 0 {
+                let ready = [Obj { name: o.name.clone(), at: o.at.clone(), edge: o.edge, mesh: Mesh { v: o.mesh.v.clone(), i: o.mesh.i.clone() } } for o in os]
+                if !baked(mut ready) { return 1 }
+                compare("baked", full, ready, 0, false, 20000, 8, args[1])
+                for q in mut ready {
+                    if q.name != args[1] { continue }
+                    q.mesh.i = simplify(q.mesh, [Tol { e: finest(q.name), t: 0.08, drop: 0.0 }]).i[0].clone()
+                }
+                compare("coarser", full, ready, 0, false, 20000, 8, args[1])
+                return 0
+            }
+            let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
+            let only = if args.len() > 1 { args[1] } else { "" }
+            for l in 0..5u64 {
+                if one > 0 && l + 1 != one { continue }
+                let cut = unpacked(os, b, l)
+                for side in [false, true] { compare("level ${l + 1}", full, cut, l, side, 20000, 16, only) }
+            }
+            return 0
+        }
+        if args.len() > 0 && args[0] == "pack" {
+            // everything after the light: takes the baked meshes of the last full run
+            if !baked(mut os) {
+                say("no baked meshes for this model")
+                return 1
+            }
+            say("read ${ms_since(t0)} ms")
+            if args.len() > 1 {
+                for o in mut os { if o.name == args[1] { let _ = layers(mut o, true) } }
+                return 0
+            }
+            return pack_all(w, mut os, t0)
+        }
+        if args.len() > 6 && args[0] == "probe" {
+            let q: [f64; 6] = [0.0; 6]
+            for i in 0..6u64 { q[i] = std.num.parse_f64(args[i + 1]) ?? 0.0 }
+            let l = if args.len() > 7 { std.num.parse_u64(args[7]) ?? 0 } else { 0 }
+            let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
+            if args.len() > 11 {
+                // eye, two ends of a line, level, number of rays
+                for i in 0..3u64 { q[i] = std.num.parse_f64(args[i + 7]) ?? 0.0 }
+                scan(unpacked(os, b, (std.num.parse_u64(args[10]) ?? 1) - 1), geo.v3(std.num.parse_f64(args[1]) ?? 0.0, std.num.parse_f64(args[2]) ?? 0.0, std.num.parse_f64(args[3]) ?? 0.0), geo.v3(std.num.parse_f64(args[4]) ?? 0.0, std.num.parse_f64(args[5]) ?? 0.0, std.num.parse_f64(args[6]) ?? 0.0), geo.v3(q[0], q[1], q[2]), std.num.parse_u64(args[11]) ?? 10)
+                return 0
+            }
+            probe(if l > 0 { unpacked(os, b, l - 1) } else { os }, geo.v3(q[0], q[1], q[2]), geo.v3(q[3], q[4], q[5]))
+            return 0
+        }
+        if args.len() > 0 && args[0] == "holes" {
+            let full: Vec<Obj> = [o.clone() for o in os]
+            cull(mut os)
+            for bay in ["ship", "booster", ""] { for side in [true, false] { holes(full, os, side, if bay.len() > 0 { 1200 } else { 6000 }, bay) } }
+            return 0
+        }
+        cull(mut os)
+        say("culled ${ms_since(t0)} ms")
+        for o in mut os { if o.name != "terrain" && !o.plant() { tessellate(mut o.mesh, if o.name == "site" { 9.0 } else { 5.0 }, 0.12, o.name == "site") } }
+        for side in [false, true] {
+            let s = Stage.build(os, side)
+            let dir = sun_up(mut s, os)
+            for o in mut os {
+                let k = 0u64
+                while k < o.at.len() && !o.at[k].on(side) { k += 1 }
+                if k == o.at.len() || o.plant() { continue }
+                refine(mut o.mesh, s, env, o.at[k].m(side), o.edge, 0.12, 0.085, 4, o.name == "site" || o.name == "terrain")
+            }
+        }
+        let nt = 0u64
+        let nv = 0u64
+        for o in os {
+            if o.mesh.tris() > 9000 { say("  ${o.name}: ${o.mesh.tris()} triangles ${o.mesh.v.len()} vertices") }
+            nt += o.mesh.tris()
+            nv += o.mesh.v.len()
+        }
+        say("refined $nt triangles $nv vertices ${ms_since(t0)} ms")
+        bake(mut os, env, false, [48, 48, rays])
+        bake(mut os, env, true, [48, 48, rays])
+        say("baked ${ms_since(t0)} ms")
+        if !keep_baked(os) { say("the light could not be kept") }
+        return pack_all(w, mut os, t0)
+    }
+    0
+}
+/// Packs the baked pieces into the scene file.
+priv fn pack_all(w: World, mut os: Vec<Obj>, t0: u64) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    for o in mut os { if o.name == "ship" { calm_gaps(mut o.mesh) } }
+    os = std.tasks.par_map_dynamic(os, 1) { o =>
+        let q = o.clone()
+        q.high = layers(mut q)
+        q
+    }
+    for o in os { if o.mesh.tris() > 9000 { say("  ${o.name}: triangles in the layers ${o.high[0]} ${o.high[1]} ${o.high[2]} ${o.high[3]} ${o.high[4]} ${o.high[5]} ${o.high[6]} ${o.high[7]} ${o.high[8]}, marks ${o.high[9]}") } }
+    let uvr = uv_ranges(os)
+    let packs: Vec<Pack> = std.tasks.par_map_dynamic(os, 1) { o =>
+        let r = Pack { name: o.name.clone() }
+        let p = arrange(o, uvr)
+        r.tri = p.tri.len() / 3
+        r.nv = p.pos.len()
+        r.lumps = p.lump.len()
+        r.b = codec.pack(p, mut r.st)
+        // reading it back has to give the same shape
+        let u = codec.unpack(r.b, mut codec.Pos { at: 0 }, 0)
+        for c in u.chunk { r.back += c.run[0].n.to_u64() / 3 }
+        r
+    }
+    let head = codec.Out {}
+    head.var(packs.len().to_u32())
+    for r in uvr {
+        head.f32(r.lo.x)
+        head.f32(r.lo.y)
+        head.f32(r.hi.x - r.lo.x)
+        head.f32(r.hi.y - r.lo.y)
+    }
+    for o in rig_origins(w) {
+        head.f32(o.x)
+        head.f32(o.y)
+        head.f32(o.z)
+    }
+    let st: [u64; 8] = [0; 8]
+    for p in packs {
+        head.var(p.b.len().to_u32())
+        for i in 0..8u64 { st[i] += p.st[i] }
+        say("  ${p.name}: ${p.tri} triangles ${p.nv} vertices ${p.lumps} lumps ${p.b.len() / 1024} kB${if p.back == p.tri { "" } else { " BROKEN" }}")
+    }
+    for p in packs { head.b.append_copy(p.b) }
+    say("packed ${head.b.len()} bytes: triangles ${st[0]} levels ${st[1]} positions ${st[2]} normals ${st[3]} uv ${st[4]} tint ${st[5]} light ${st[6]} ${st[7]}  ${ms_since(t0)} ms")
+    try { std.sys.Fs.write_atomic("build/scene.bin", head.b)? } catch { _ => return 1 }
+    0
+}
+struct Pack { name: str, b: Vec<u8> = [], st: [u64; 8] = [0; 8], tri: u64 = 0, nv: u64 = 0, lumps: u64 = 0, back: u64 = 0 }
+/// A mesh without the triangles of one material.
+priv fn without(move m: Mesh, mat: u8) -> Mesh {
+    let i: Vec<u32> = []
+    let t = 0u64
+    while t < m.i.len() {
+        if m.v[m.i[t].to_u64()].m != mat { for e in 0..3u64 { i.push(m.i[t + e]) } }
+        t += 3
+    }
+    m.i = move i
+    compact(mut m)
+    m
+}
+/// Detail below the finest level of the viewer goes away first.
+priv fn first_pass(m: Mesh, water: u8) -> Mesh {
+    let r = simplify(m, [Tol { e: 0.0012, t: 0.05, drop: 0.0 }])
+    let o = Mesh { v: m.v.clone() }
+    // the aerial photograph already shows the flats and the sea
+    let t = 0u64
+    while t < r.i[0].len() {
+        if m.v[r.i[0][t].to_u64()].m != water { for e in 0..3u64 { o.i.push(r.i[0][t + e]) } }
+        t += 3
+    }
+    compact(mut o)
+    o
+}

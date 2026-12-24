@@ -1,0 +1,403 @@
+namespace geo
+
+// Launch site: ground and tidal flats around the pad, the access road, the structures and the scattered vegetation.
+
+// Transform of the launch mount from src/mount.js (PAD).
+priv const SITE_ROT: f64 = 144.0
+priv const SITE_GROUND: f64 = 1.95
+priv const SITE_TRENCH_HALF: f64 = 8.1
+priv const SITE_TRENCH_LEN: f64 = 56.0
+
+priv const SITE_APRON: [V2; 7] = [
+    V2 { x: 84.0, y: -44.0 },
+    V2 { x: 53.0, y: 56.0 },
+    V2 { x: 4.0, y: 164.0 },
+    V2 { x: -60.0, y: 178.0 },
+    V2 { x: -134.0, y: 168.0 },
+    V2 { x: -158.0, y: 86.0 },
+    V2 { x: -163.0, y: -80.0 },
+]
+
+priv const SITE_ROAD: [V2; 8] = [
+    V2 { x: -260.0, y: -900.0 },
+    V2 { x: -215.0, y: -200.0 },
+    V2 { x: -186.0, y: -40.0 },
+    V2 { x: -176.0, y: 60.0 },
+    V2 { x: -158.0, y: 170.0 },
+    V2 { x: -120.0, y: 280.0 },
+    V2 { x: -40.0, y: 460.0 },
+    V2 { x: 120.0, y: 900.0 },
+]
+
+/// Rotates a plan point into the frame of the launch mount.
+priv fn site_rot(p: V2) -> V2 {
+    let c = (SITE_ROT * D2R).cos()
+    let s = (SITE_ROT * D2R).sin()
+    v2(p.x * c - p.y * s, p.x * s + p.y * c)
+}
+
+/// Distance from p to the segment a-b.
+priv fn site_seg_d(p: V2, a: V2, b: V2) -> f64 {
+    let x = b.x - a.x
+    let y = b.y - a.y
+    let t = clamp01(((p.x - a.x) * x + (p.y - a.y) * y) / (x * x + y * y))
+    hyp(p.x - a.x - x * t, p.y - a.y - y * t)
+}
+
+/// Whether p lies inside the polygon P.
+priv fn site_in_poly(p: V2, P: [V2]) -> bool {
+    let c = false
+    let j = P.len() - 1
+    for i in 0..P.len() {
+        if (P[i].y > p.y) != (P[j].y > p.y) {
+            if p.x < (P[j].x - P[i].x) * (p.y - P[i].y) / (P[j].y - P[i].y) + P[i].x { c = !c }
+        }
+        j = i
+    }
+    c
+}
+
+/// Signed distance to the edge of polygon P: positive inside, negative outside.
+priv fn site_edge_d(p: V2, P: [V2]) -> f64 {
+    let d: f64 = 1000000000.0
+    for i in 0..P.len() {
+        d = d.min(site_seg_d(p, P[i], P[(i + 1) % P.len()]))
+    }
+    if site_in_poly(p, P) { d } else { -d }
+}
+
+/// Integer hash of a lattice point, returned in 0..1.
+@overflow(wrap)
+priv fn site_hash(x: f64, y: f64) -> f64 {
+    let h = x.to_i32().to_u32() * 374761393u32 + y.to_i32().to_u32() * 668265263u32
+    h = (h ^ (h >> 13u32)) * 1274126177u32
+    (h ^ (h >> 16u32)).to_f64() / 4294967296.0
+}
+
+/// Smooth value noise.
+priv fn site_vn(x: f64, y: f64) -> f64 {
+    let a = x.floor()
+    let b = y.floor()
+    let f = x - a
+    let g = y - b
+    let u = f * f * (3.0 - 2.0 * f)
+    let v = g * g * (3.0 - 2.0 * g)
+    (site_hash(a, b) * (1.0 - u) + site_hash(a + 1.0, b) * u) * (1.0 - v) + (site_hash(a, b + 1.0) * (1.0 - u) + site_hash(a + 1.0, b + 1.0) * u) * v
+}
+
+/// Fractal value noise of `o` octaves.
+priv fn site_fbm2(x: f64, y: f64, o: u64) -> f64 {
+    let s = 0.0
+    let a = 0.5
+    let xx = x
+    let yy = y
+    for _ in 0..o {
+        s += a * site_vn(xx, yy)
+        xx = xx * 2.03 + 17.1
+        yy = yy * 2.03 + 9.7
+        a *= 0.5
+    }
+    s
+}
+
+/// Height and surface masks of the terrain at a plan point.
+priv struct SiteGround { h: f64, conc: f64, road: f64, veg: f64, d: f64 }
+
+priv fn site_ground_at(x: f64, y: f64) -> SiteGround {
+    let p = v2(x, y)
+    let d = site_edge_d(p, SITE_APRON)
+    let rd: f64 = 1000000000.0
+    for i in 0..SITE_ROAD.len() - 1 {
+        rd = rd.min(site_seg_d(p, SITE_ROAD[i], SITE_ROAD[i + 1]))
+    }
+    let n = site_fbm2(x / 46.0, y / 46.0, 5)
+    let m = site_fbm2(x / 9.0 + 50.0, y / 9.0, 3)
+    let mead = sstep(-40.0, -110.0, y) * sstep(-150.0, -40.0, x)
+    let h0 = -1.15 + (n - 0.47) * 3.4 + (m - 0.45) * 0.42
+    let h1 = h0 * (1.0 - 0.72 * mead) + (-0.62 + (m - 0.45) * 0.5 + (n - 0.47) * 0.8) * 0.72 * mead
+    let flat = sstep(-9.0, -0.6, d).max(sstep(21.0, 14.5, rd))
+    let dist = hyp(x, y)
+    let h2 = h1 * (1.0 - flat) + (if d > -1.2 { 0.0 } else { -0.12 }) * flat
+    let h = if dist > 700.0 { h2 * (1.0 - sstep(700.0, 1500.0, dist)) - 0.9 * sstep(700.0, 1500.0, dist) } else { h2 }
+    let conc = sstep(-2.4, 0.8, d)
+    let road = sstep(5.4, 4.6, rd) * (1.0 - conc)
+    let veg = (1.0 - conc) * (1.0 - road) * sstep(-1.62, -0.9, h) * sstep(14.0, 21.0, rd) * sstep(0.28, 0.5, site_fbm2(x / 21.0 + 7.0, y / 21.0 + 90.0, 4) + 0.12)
+    SiteGround { h, conc, road, veg, d }
+}
+
+/// Sorts a list of numbers in place, ascending.
+priv fn site_sort_asc(mut v: Vec<f64>) {
+    for i in 1..v.len() {
+        let x = v[i]
+        let j = i
+        while j > 0 && v[j - 1] > x {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = x
+    }
+}
+
+/// Whether the list of forced grid values contains v.
+priv fn site_in_key(key: [f64], v: f64) -> bool {
+    for k in key { if k == v { return true } }
+    false
+}
+
+/// Grid coordinates from the trench outward, with the trench edges forced in.
+priv fn site_lines(inner: f64, key: [f64]) -> Vec<f64> {
+    let s: Vec<f64> = []
+    for k in key { s.push(k) }
+    let x: f64 = 0.0
+    let st = inner
+    while x < 4200.0 {
+        x += st
+        if x > 90.0 { st *= 1.035 }
+        if x > 260.0 { st *= 1.05 }
+        if x > 700.0 { st *= 1.12 }
+        let v = jround(x * 1000.0) / 1000.0
+        let has = false
+        for q in s { if q == v { has = true } }
+        if !has { s.push(v) }
+    }
+    site_sort_asc(mut s)
+    let a: Vec<f64> = []
+    for i in 0..s.len() {
+        let v = s[i]
+        let fk = site_in_key(key, v)
+        if i == 0 || v - s[i - 1] > 0.35 || fk { a.push(v) }
+    }
+    let o: Vec<f64> = []
+    for v in a {
+        let in_key = site_in_key(key, v)
+        let near = false
+        if !in_key {
+            for k in key { if (k - v).abs() < 0.8 { near = true } }
+        }
+        if in_key || !near { o.push(v) }
+    }
+    let out: Vec<f64> = []
+    for i in 0..o.len() { out.push(-o[o.len() - 1 - i]) }
+    out.push(0.0)
+    for v in o { out.push(v) }
+    let res: Vec<f64> = []
+    for i in 0..out.len() {
+        if i == 0 || out[i] != out[i - 1] { res.push(out[i]) }
+    }
+    res
+}
+
+/// Terrain mesh with the flame trench cut out and ground cover masks stored per vertex.
+priv fn site_terrain() -> Geo {
+    let g = Geo.new("Terrain")
+    g.m("terrain")
+    let step = 3.2
+    let U = site_lines(step, [SITE_TRENCH_HALF + 0.9])
+    let W = site_lines(step, [SITE_TRENCH_LEN])
+    let id: Vec<u32> = []
+    let tu = SITE_TRENCH_HALF + 0.9
+    let tv = SITE_TRENCH_LEN
+    for v in W {
+        for u in U {
+            let p = site_rot(v2(u, v))
+            let a = site_ground_at(p.x, p.y)
+            id.push(g.v(p.x, p.y, a.h))
+            g.vc.push(v3(a.conc, a.road, a.veg))
+        }
+    }
+    let n = U.len()
+    for j in 0..W.len() - 1 {
+        for i in 0..n - 1 {
+            if U[i] >= -tu - 0.000001 && U[i + 1] <= tu + 0.000001 && W[j] >= -tv - 0.000001 && W[j + 1] <= tv + 0.000001 { continue }
+            let a = j * n + i
+            let q4: [u32; 4] = [id[a], id[a + 1], id[a + n + 1], id[a + n]]
+            g.fuv(q4, [v2(U[i], W[j]), v2(U[i + 1], W[j]), v2(U[i + 1], W[j + 1]), v2(U[i], W[j + 1])])
+        }
+    }
+    g
+}
+
+/// Catmull-Rom point on the road polyline between ROAD[i] and ROAD[i + 1].
+priv fn site_cr(p: [V2], i: u64, t: f64) -> V2 {
+    let a = p[if i == 0 { 0 } else { i - 1 }]
+    let b = p[i]
+    let c = p[i + 1]
+    let d = p[std.num.min(p.len() - 1, i + 2)]
+    let t2 = t * t
+    let t3 = t2 * t
+    let x = 0.5 * (2.0 * b.x + (c.x - a.x) * t + (2.0 * a.x - 5.0 * b.x + 4.0 * c.x - d.x) * t2 + (3.0 * b.x - a.x - 3.0 * c.x + d.x) * t3)
+    let y = 0.5 * (2.0 * b.y + (c.y - a.y) * t + (2.0 * a.y - 5.0 * b.y + 4.0 * c.y - d.y) * t2 + (3.0 * b.y - a.y - 3.0 * c.y + d.y) * t3)
+    v2(x, y)
+}
+
+priv struct SiteSt { p: V2, n: V2 }
+
+/// Point of the road cross-section at offset o and height z.
+priv fn site_at(s: SiteSt, o: f64, z: f64) -> V3 {
+    v3(s.p.x + s.n.x * o, s.p.y + s.n.y * o, z)
+}
+
+/// Quad across the road between stations a and b.
+priv fn site_road_q(a: SiteSt, b: SiteSt, o0: f64, z0: f64, o1: f64, z1: f64) -> [V3; 4] {
+    [site_at(a, o1, z1), site_at(a, o0, z0), site_at(b, o0, z0), site_at(b, o1, z1)]
+}
+
+/// Texture coordinates of that quad along the road.
+priv fn site_road_uv(o0: f64, o1: f64, l: f64, d: f64) -> [V2; 4] {
+    [v2(o1, l), v2(o0, l), v2(o0, l + d), v2(o1, l + d)]
+}
+
+/// Two-lane asphalt road on a low embankment with paint and worn shoulders.
+priv fn site_road() -> Geo {
+    let g = Geo.new("Access_Road")
+    let P: Vec<V2> = []
+    for i in 0..SITE_ROAD.len() - 1 {
+        for k in 0..24u64 { P.push(site_cr(SITE_ROAD, i, k.to_f64() / 24.0)) }
+    }
+    P.push(SITE_ROAD[SITE_ROAD.len() - 1])
+    let st: Vec<SiteSt> = []
+    for i in 0..P.len() {
+        let p = P[i]
+        let a = P[if i == 0 { 0 } else { i - 1 }]
+        let b = P[if i + 1 >= P.len() { P.len() - 1 } else { i + 1 }]
+        let l = hyp(b.x - a.x, b.y - a.y)
+        st.push(SiteSt { p, n: v2(-(b.y - a.y) / l, (b.x - a.x) / l) })
+    }
+    let L = 0.0
+    for i in 0..st.len() - 1 {
+        let a = st[i]
+        let b = st[i + 1]
+        let d = hyp(b.p.x - a.p.x, b.p.y - a.p.y)
+        g.m("asphalt")
+        g.poly_uv(site_road_q(a, b, -3.7, 0.30, 3.7, 0.30), site_road_uv(-3.7, 3.7, L, d))
+        g.m("shoulder")
+        g.poly_uv(site_road_q(a, b, 3.7, 0.30, 13.6, 0.06), site_road_uv(3.7, 13.6, L, d))
+        g.poly_uv(site_road_q(a, b, -13.6, 0.06, -3.7, 0.30), site_road_uv(-13.6, -3.7, L, d))
+        g.poly_uv(site_road_q(a, b, 13.6, 0.06, 19.0, -1.9), site_road_uv(13.6, 19.0, L, d))
+        g.poly_uv(site_road_q(a, b, -19.0, -1.9, -13.6, 0.06), site_road_uv(-19.0, -13.6, L, d))
+        g.m("white_paint")
+        for o in [-3.4f64, 3.4] {
+            g.poly(site_road_q(a, b, o - 0.06, 0.306, o + 0.06, 0.306))
+        }
+        g.m("line_yellow")
+        for o in [-0.12f64, 0.12] {
+            g.poly(site_road_q(a, b, o - 0.05, 0.306, o + 0.05, 0.306))
+        }
+        L += d
+    }
+    g
+}
+
+/// Sorts plan points by their azimuth about the origin.
+priv fn site_sort_angle(mut v: Vec<V2>) {
+    for i in 1..v.len() {
+        let x = v[i]
+        let j = i
+        while j > 0 && v[j - 1].y.atan2(v[j - 1].x) > x.y.atan2(x.x) {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = x
+    }
+}
+
+/// Tidal flats; the pad itself is dry, so the sheet has an opening under the apron and trench.
+priv fn site_water() -> Geo {
+    let g = Geo.new("Tidal_Water")
+    let Z = -1.86
+    let B = 4200.0
+    let q: Vec<V2> = [site_rot(v2(-24.0, -64.0)), site_rot(v2(24.0, -64.0)), site_rot(v2(24.0, 64.0)), site_rot(v2(-24.0, 64.0))]
+    let o: Vec<V2> = [v2(-B, -B), v2(B, -B), v2(B, B), v2(-B, B)]
+    site_sort_angle(mut q)
+    site_sort_angle(mut o)
+    g.m("water")
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        g.poly([v3(o[i].x, o[i].y, Z), v3(o[j].x, o[j].y, Z), v3(q[j].x, q[j].y, Z), v3(q[i].x, q[i].y, Z)])
+    }
+    g
+}
+
+/// One scattered plant position: x, y, ground height, scale and rotation.
+priv struct SiteTuftPlace { x: f64, y: f64, z: f64, s: f64, rot: f64 }
+
+/// Scatters plant positions around the pad in clumps, avoiding concrete, road and water.
+priv fn site_scatter(seed: u32, count: u64, near: f64, far: f64, pow: f64, s0: f64, s1: f64, clump: f64, th: f64) -> Vec<SiteTuftPlace> {
+    let r = Rng.new(seed)
+    let out: Vec<SiteTuftPlace> = []
+    let guard = 0u64
+    while out.len() < count && guard < count * 14 {
+        guard += 1
+        let d = near + (far - near) * r.next().pow(pow)
+        let a = r.next() * TAU
+        let x = d * a.cos()
+        let y = d * a.sin()
+        let t = site_ground_at(x, y)
+        if t.conc > 0.02 || t.road > 0.1 || t.h < -1.5 { continue }
+        let c = site_fbm2(x / clump + 31.0, y / clump + 5.0, 3)
+        if c < th { continue }
+        let sc = s0 + (s1 - s0) * r.next() * ((c - th) * 6.0 + 0.25).min(1.0)
+        let rot = r.next() * 360.0
+        out.push(SiteTuftPlace { x, y, z: t.h - 0.02, s: sc, rot })
+    }
+    out
+}
+
+/// A tuft of coastal plants: 0 green cordgrass, 1 a low shrub of small leaves, 2 dry grass.
+priv fn site_tuft(seed: u32) -> Geo {
+    let g = Geo.new("Tuft_$seed")
+    let r = Rng.new(seed)
+    let sort = seed % 3
+    for i in 0..(if sort == 1 { 16u64 } else { 46u64 }) {
+        let a = TAU * r.next()
+        let d = 0.3 * r.next().sqrt()
+        let turn = a + 1.6 * (r.next() - 0.5)
+        let out = v3(turn.cos(), turn.sin(), 0.0)
+        let h = (0.3 + 0.42 * r.next()) * (1.15 - d)
+        let lean = 0.08 + 0.4 * r.next()
+        let side = v3(-out.y, out.x, 0.0).mul(0.008 + 0.008 * r.next())
+        let p = v3(d * a.cos(), d * a.sin(), -0.03)
+        let q = p.mad(out, lean * 0.34).add(v3(0.0, 0.0, h * 0.66))
+        let e = p.mad(out, lean).add(v3(0.0, 0.0, h))
+        g.m(if (sort == 0) == (i % 5 != 0) { "leaf" } else { "leaf_dry" })
+        g.shade(0.55 + 0.6 * r.next())
+        g.poly([p.sub(side), p.add(side), q.mad(side, 0.8), q.mad(side, -0.8)])
+        g.poly([q.mad(side, -0.8), q.mad(side, 0.8), e])
+    }
+    if sort != 1 { return g }
+    for i in 0..80u64 {
+        let a = TAU * r.next()
+        let d = 0.46 * r.next().sqrt()
+        let h = 0.05 + 0.44 * r.next() * (1.1 - d * 1.4)
+        let p = v3(d * a.cos(), d * a.sin(), h)
+        let n = v3(r.next() - 0.5, r.next() - 0.5, 0.25 + r.next() * 0.8).norm()
+        let x = n.cross(v3(r.next() - 0.5, r.next() - 0.5, 0.3)).norm()
+        let y = n.cross(x)
+        let l = 0.03 + 0.035 * r.next()
+        let w = l * 0.42
+        g.m(if i % 7 != 0 { "leaf" } else { "leaf_dry" })
+        g.shade(0.5 + 0.65 * r.next())
+        g.poly([p.mad(x, -l), p.mad(x, -l * 0.2).mad(y, -w), p.mad(x, l), p.mad(x, -l * 0.2).mad(y, w)])
+    }
+    g
+}
+
+/// Launch site with terrain, tidal water, access road, structures, site gear and three scattered plant tufts.
+pub fn build_site(mut s: Scene) -> i32 {
+    let root = s.node("site", -1, -1, mt(0.0, 0.0, SITE_GROUND))
+    let launch = s.node("Launch_Site", root, -1, ID)
+    s.one(launch, site_terrain())
+    s.one(launch, site_water())
+    s.one(launch, site_road())
+    s.one(launch, site_structures())
+    site_gear(mut s, launch)
+    for i in 0..3u64 {
+        let gi = s.geo(site_tuft(40u32 + i.to_u32()))
+        let places = site_scatter(97u32 + i.to_u32(), 3600, 70.0, 560.0, 0.7, 1.0, 3.0, 34.0, 0.43)
+        for t in places {
+            let m = mt(t.x, t.y, t.z).mul(rz(t.rot)).mul(ms(t.s, t.s, t.s))
+            s.node("t", root, gi, m)
+        }
+    }
+    root
+}

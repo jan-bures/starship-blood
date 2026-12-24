@@ -1,0 +1,246 @@
+namespace geo
+
+// Outer mould line of the ship and helpers shared by the shield, flap and detail modules.
+// z = 0 at the skirt bottom (the top of the booster's hot-stage ring); azimuth 0 = windward (tiled), 180 = leeward and tower side.
+pub const SR: f64 = 4.5
+pub const SZB: f64 = 38.4
+pub const SHIP_H: f64 = 52.1
+const LN: f64 = 14.25
+const RHO: f64 = (SR * SR + LN * LN) / (2.0 * SR)
+pub const SRT: f64 = 0.7
+/// Height of the centre of the spherical tip of the tangent ogive.
+pub fn szt() -> f64 { SZB + LN - (LN - ((RHO - SRT) * (RHO - SRT) - (RHO - SR) * (RHO - SR)).sqrt()) }
+pub fn sztan() -> f64 { szt() + SRT * (RHO * RHO - (RHO - SR) * (RHO - SR)).sqrt() / RHO * 0.985 }
+pub fn ship_r(z: f64) -> f64 {
+    if z <= SZB { return SR }
+    let zt = szt()
+    if z >= zt + SRT { return 0.0 }
+    if z > sztan() { return (SRT * SRT - (z - zt) * (z - zt)).max(0.0).sqrt() }
+    (RHO * RHO - (z - SZB) * (z - SZB)).sqrt() + SR - RHO
+}
+/// Point on the hull at an azimuth and height, d outside of it.
+pub fn surf(az: f64, z: f64, d: f64 = 0.0) -> V3 {
+    let r = ship_r(z)
+    let e = 0.01
+    let s = if z <= SZB { 0.0 } else { (ship_r((z + e).min(szt() + SRT - 0.0001)) - ship_r(z - e)) / (2.0 * e) }
+    let k = 1.0 / hyp(1.0, s)
+    let rr = r + d * k
+    v3(rr * (az * D2R).cos(), rr * (az * D2R).sin(), z - s * k * d)
+}
+/// Frame on the hull: x = outward normal, y = larger azimuth, z = up along the surface.
+pub fn on_hull(az: f64, z: f64, d: f64 = 0.0) -> M4 {
+    let n = surf(az, z, 1.0).sub(surf(az, z, 0.0)).norm()
+    let t = v3(-(az * D2R).sin(), (az * D2R).cos(), 0.0)
+    basis(n, t, n.cross(t), surf(az, z, d))
+}
+/// Keeps the part of the polygon where f <= 0.
+pub fn clip_h(p: [V2], f: V2 -> f64) -> Vec<V2> {
+    let o: Vec<V2> = []
+    let n = p.len()
+    for i in 0..n {
+        let a = p[i]
+        let b = p[(i + 1) % n]
+        let da = f(a)
+        let db = f(b)
+        if da <= 0.0 { o.push(a) }
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) { o.push(a.lerp(b, da / (da - db))) }
+    }
+    o
+}
+pub fn area2(p: [V2]) -> f64 {
+    let a = 0.0
+    let n = p.len()
+    for i in 0..n {
+        let b = p[(i + 1) % n]
+        a += p[i].x * b.y - b.x * p[i].y
+    }
+    a / 2.0
+}
+pub fn rev2(p: [V2]) -> Vec<V2> { [p[p.len() - 1 - i] for i in 0..p.len()] }
+pub fn ccw(p: [V2]) -> Vec<V2> { if area2(p) < 0.0 { rev2(p) } else { p.to_vec() } }
+/// The part of p inside a convex, counter-clockwise polygon.
+pub fn clip_poly(p: [V2], poly: [V2]) -> Vec<V2> {
+    let q = p.to_vec()
+    let n = poly.len()
+    for i in 0..n {
+        if q.len() == 0 { break }
+        let a = poly[i]
+        let b = poly[(i + 1) % n]
+        q = clip_h(q) { c => -((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) }
+    }
+    q
+}
+pub struct Bounds { pub x0: f64, pub x1: f64, pub y0: f64, pub y1: f64 }
+pub fn bounds(p: [V2]) -> Bounds {
+    let b = Bounds { x0: 1e30, x1: -1e30, y0: 1e30, y1: -1e30 }
+    for q in p {
+        b.x0 = b.x0.min(q.x)
+        b.x1 = b.x1.max(q.x)
+        b.y0 = b.y0.min(q.y)
+        b.y1 = b.y1.max(q.y)
+    }
+    b
+}
+/// Value noise of the uneven brightness of the gap filler.
+pub struct Vn { priv t: Vec<f64> }
+pub fn Vn.new() -> Vn {
+    let r = Rng.new(77)
+    let t: Vec<f64> = []
+    for i in 0..4096u64 { t.push(r.next().to_f32().to_f64()) }
+    Vn { t }
+}
+priv fn vg(n: Vn, i: i64, j: i64) -> f64 { n.t[(((i * 73 + j * 1259) % 4096 + 4096) % 4096).to_u64()] }
+pub fn Vn.at(n: Vn, x: f64, y: f64) -> f64 {
+    let xi = x.floor()
+    let yi = y.floor()
+    let a = x - xi
+    let b = y - yi
+    let u = a * a * (3.0 - 2.0 * a)
+    let v = b * b * (3.0 - 2.0 * b)
+    let i = xi.to_i64()
+    let j = yi.to_i64()
+    (vg(n, i, j) * (1.0 - u) + vg(n, i + 1, j) * u) * (1.0 - v) + (vg(n, i, j + 1) * (1.0 - u) + vg(n, i + 1, j + 1) * u) * v
+}
+pub fn tile_tint(mut r: Rng) -> V3 {
+    let t = r.next()
+    let k = 0.78 + 0.44 * r.next()
+    if t < 0.02 { return v3(k * 0.6, k * 0.6, k * 0.6) }
+    if t < 0.07 { return v3(k * 1.4, k * 1.36, k * 1.3) }
+    let a = k * (0.96 + 0.08 * r.next())
+    v3(a, k, k * (1.0 + 0.08 * r.next()))
+}
+pub const HEX: [V2; 6] = [V2 { x: 0.0, y: -1.0 }, V2 { x: 0.8660254, y: -0.5 }, V2 { x: 0.8660254, y: 0.5 }, V2 { x: 0.0, y: 1.0 }, V2 { x: -0.8660254, y: 0.5 }, V2 { x: -0.8660254, y: -0.5 }]
+/// Corners moved towards the middle by a fixed distance.
+pub fn inset(p: [V2], k: f64) -> Vec<V2> {
+    let n = p.len().to_f64()
+    let c = v2(0.0, 0.0)
+    for q in p { c = v2(c.x + q.x / n, c.y + q.y / n) }
+    let o: Vec<V2> = []
+    for q in p {
+        let dx = c.x - q.x
+        let dy = c.y - q.y
+        let h = hyp(dx, dy)
+        let l = if h == 0.0 { 1.0 } else { h }
+        o.push(v2(q.x + dx * k / l, q.y + dy * k / l))
+    }
+    o
+}
+pub struct TileOpt { h: f64, dh: f64 = 0.0, gap: f64, bev: bool = true, tint: V3, mat: str = "tile", felt: f64 = 1.0 }
+/// One flat tile: the outline in local 2D, and the map (x, y, height) to 3D.
+pub fn tile(mut g: Geo, poly: [V2], o: TileOpt, map: (f64, f64, f64) -> V3) {
+    let n = poly.len().to_u32()
+    let h = o.h + o.dh
+    g.m(o.mat)
+    g.tint = o.tint
+    let q = inset(poly, o.gap)
+    let a = g.p.len().to_u32()
+    for p in q { g.vp(map(p.x, p.y, 0.004)) }
+    let b = a + n
+    for p in q { g.vp(map(p.x, p.y, h - (if o.bev { 0.0035 } else { 0.0 }))) }
+    for i in 0..n {
+        let j = (i + 1) % n
+        g.f([a + i, a + j, b + j, b + i])
+    }
+    let top = b
+    if o.bev {
+        top = b + n
+        for p in inset(poly, o.gap + 0.0045) { g.vp(map(p.x, p.y, h)) }
+        for i in 0..n {
+            let j = (i + 1) % n
+            g.f([b + i, b + j, top + j, top + i])
+        }
+    }
+    let f: Vec<u32> = [top + i for i in 0..n]
+    g.f(f)
+    g.shade(1.0)
+}
+@derive(Copy)
+priv struct Vk { x: i64, y: i64, i: u32 }
+priv fn lay(mut g: Geo, p: [V2], h: f64, map: (f64, f64, f64) -> V3) {
+    let c = 0.042
+    let id: Vec<Vk> = []
+    let b = bounds(p)
+    let i = (b.x0 / c).floor()
+    while i * c < b.x1 {
+        let s0 = clip_h(p) { a => i * c - a.x }
+        let s = clip_h(s0) { a => a.x - (i + 1.0) * c }
+        i += 1.0
+        if s.len() < 3 { continue }
+        let j = (b.y0 / c).floor()
+        while j * c < b.y1 {
+            let q0 = clip_h(s) { a => j * c - a.y }
+            let q = clip_h(q0) { a => a.y - (j + 1.0) * c }
+            j += 1.0
+            if q.len() < 3 || area2(q).abs() < 0.0000001 { continue }
+            let f: Vec<u32> = []
+            for a in q {
+                let kx = jround(a.x * 20000.0).to_i64()
+                let ky = jround(a.y * 20000.0).to_i64()
+                let at = 0xFFFFFFFFu32
+                for e in id { if e.x == kx && e.y == ky { at = e.i } }
+                if at == 0xFFFFFFFF {
+                    at = g.vp(map(a.x, a.y, h))
+                    id.push(Vk { x: kx, y: ky, i: at })
+                }
+                f.push(at)
+            }
+            let r: Vec<u32> = []
+            for k in 0..f.len() { if f[k] != f[(k + f.len() - 1) % f.len()] { r.push(f[k]) } }
+            if r.len() > 2 { g.f(r) }
+        }
+    }
+}
+/// One tile draped over a curved relief, cut on a global grid so that neighbouring cells share their points.
+pub fn drape(mut g: Geo, poly: [V2], o: TileOpt, map: (f64, f64, f64) -> V3) {
+    let c = 0.042
+    let n = poly.len()
+    g.mk("tile_felt", o.felt)
+    lay(mut g, poly, o.h - 0.0045, map)
+    g.m("tile")
+    g.tint = o.tint
+    let q = inset(poly, o.gap)
+    lay(mut g, q, o.h + o.dh, map)
+    for i in 0..n {
+        let a = q[i]
+        let b = q[(i + 1) % n]
+        let k = (b.dist(a) / c).ceil().max(1.0)
+        for j in 0..k.to_u64() {
+            let s = a.lerp(b, j.to_f64() / k)
+            let t = a.lerp(b, (j.to_f64() + 1.0) / k)
+            g.poly([map(s.x, s.y, o.h - 0.012), map(t.x, t.y, o.h - 0.012), map(t.x, t.y, o.h + o.dh), map(s.x, s.y, o.h + o.dh)])
+        }
+    }
+    g.shade(1.0)
+}
+pub struct Curv { felt: f64 = 0.8, flip: bool = false, mat: str = "tile", tint: V3 = V3 { x: -1.0, y: 0.0, z: 0.0 } }
+/// Curved tile on a parametric cell: f(u, v, d) with d along the outward normal; du, dv are the gap fractions.
+pub fn curv_tile(mut g: Geo, nu: u64, nv: u64, du: f64, dv: f64, mut rnd: Rng, o: Curv, f: (f64, f64, f64) -> V3) {
+    g.mk("tile_felt", o.felt * (0.6 + 0.6 * rnd.next()))
+    g.patch(nu, nv, o.flip) { u, v => f(u, v, -0.0045) }
+    let dh = (rnd.next() - 0.5) * 0.0024
+    g.m(o.mat)
+    g.tint = if o.tint.x < 0.0 { tile_tint(mut rnd) } else { o.tint }
+    g.patch(nu, nv, o.flip) { u, v => f(du + (1.0 - 2.0 * du) * u, dv + (1.0 - 2.0 * dv) * v, dh) }
+    for side in 0..4u64 {
+        let m = if side < 2 { nu } else { nv }
+        let rev = (side == 1 || side == 2) == o.flip
+        for i in 0..m {
+            let t0 = i.to_f64() / m.to_f64()
+            let t1 = (i.to_f64() + 1.0) / m.to_f64()
+            let e = if side == 0 || side == 2 { 0.0 } else { 1.0 }
+            let p = if side < 2 { v2(t0, e) } else { v2(e, t0) }
+            let q = if side < 2 { v2(t1, e) } else { v2(e, t1) }
+            let pu = du + (1.0 - 2.0 * du) * p.x
+            let pv = dv + (1.0 - 2.0 * dv) * p.y
+            let qu = du + (1.0 - 2.0 * du) * q.x
+            let qv = dv + (1.0 - 2.0 * dv) * q.y
+            g.poly_if([f(pu, pv, dh), f(qu, qv, dh), f(qu, qv, -0.012), f(pu, pv, -0.012)], rev)
+        }
+    }
+    g.shade(1.0)
+}
+
+test "the ogive starts at the barrel radius and closes at the tip" {
+    assert (ship_r(SZB) - SR).abs() < 0.000001 && ship_r(szt() + SRT) == 0.0
+    assert (ship_r(sztan() - 0.0001) - ship_r(sztan() + 0.0001)).abs() < 0.01
+}

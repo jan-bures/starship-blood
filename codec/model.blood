@@ -1,0 +1,440 @@
+namespace codec
+
+pub const LODS: u64 = 5
+/// One place of a mesh on the part that carries it, as three columns and an origin, with the brightness of its light in the two arrangements. `on`: bits 0 and 1 for the arrangements, then the moving part and the layer.
+@repr(C) @derive(Copy)
+pub struct Spot { pub m: [f32; 12], pub fa: f32, pub fb: f32, pub on: u32 }
+pub fn Spot.rig(s: Spot) -> u32 { s.on >> 4 & 15 }
+pub fn Spot.layer(s: Spot) -> u32 { s.on >> 8 }
+/// Triangles that are drawn together: number of the group that shares a level of detail, kind of shader, count.
+@derive(Copy)
+pub struct Lump { pub group: u32, pub kind: u32, pub n: u32 }
+/// A mesh ready to be packed: vertices in the order of their first use, all levels of detail over the same vertices.
+pub struct Part {
+    pub name: str
+    pub org: [f32; 3] = [0.0; 3]
+    pub step: [f32; 3] = [0.0; 3]
+    pub err: [f32; 5] = [0.0; 5]
+    pub at: Vec<Spot> = []
+    pub lump: Vec<Lump> = []
+    pub tri: Vec<u32> = []
+    /// For each step to a coarser level the vertex that takes over; NONE where a loose piece goes away.
+    pub map: Vec<Vec<u32>> = []
+    pub pos: Vec<[u16; 3]> = []
+    pub nrm: Vec<[u16; 2]> = []
+    /// Normals on an octahedron with ten bits each way, 511 is zero. Light as green / 2, red and blue against green / 4 + 64, open sky / 4.
+    pub tint: Vec<[u8; 4]> = []
+    /// Layer plus three: how many surfaces lie under this one.
+    pub lay: Vec<u8> = []
+    pub uv: Vec<[u16; 2]> = []
+    pub la: Vec<[u8; 4]> = []
+    pub lb: Vec<[u8; 4]> = []
+}
+/// The next coarser level, or the same one without triangles that lost their area.
+pub fn coarser(tri: [u32], map: [u32], pos: [[u16; 3]]) -> Vec<u32> {
+    let o: Vec<u32> = Vec.with_capacity(tri.len())
+    let k = 0u64
+    while k < tri.len() {
+        let a = map[tri[k].to_u64()]
+        let b = map[tri[k + 1].to_u64()]
+        let c = map[tri[k + 2].to_u64()]
+        k += 3
+        if a == NONE || b == NONE || c == NONE { continue }
+        if same(pos[a.to_u64()], pos[b.to_u64()]) || same(pos[b.to_u64()], pos[c.to_u64()]) || same(pos[a.to_u64()], pos[c.to_u64()]) { continue }
+        o.push(a)
+        o.push(b)
+        o.push(c)
+    }
+    o
+}
+@inline
+priv fn same(a: [u16; 3], b: [u16; 3]) -> bool { a[0] == b[0] && a[1] == b[1] && a[2] == b[2] }
+@inline
+priv fn pred(a: u32, b: u32, d: u32) -> u32 {
+    let x = a.to_i32() + b.to_i32() - d.to_i32()
+    if x < 0 { 0 } else if x > 65535 { 65535 } else { x.to_u32() }
+}
+/// Byte planes of one mesh: every channel by itself, so that the packer sees similar numbers together.
+priv struct Planes { p: Vec<Vec<u8>> }
+priv fn two(mut p: Planes, k: u64, d: i32) {
+    // steps wrap round, so that sixteen bits are enough for every one of them
+    let z = zig(if d > 32767 { d - 65536 } else if d < -32768 { d + 65536 } else { d })
+    p.p[k].push((z & 255).to_u8())
+    p.p[k + 1].push((z >> 8 & 255).to_u8())
+}
+@overflow(wrap)
+@inline
+priv fn d8(a: u8, b: u8) -> u8 { a - b }
+@overflow(wrap)
+@inline
+priv fn a8(a: u8, b: u8) -> u8 { a + b }
+/// Signed byte with the sign in the lowest bit, so that small steps stay small numbers.
+@inline
+priv fn z8(x: u8) -> u8 { if x > 127 { ((255 - x) << 1) | 1 } else { x << 1 } }
+@inline
+priv fn u8z(x: u8) -> u8 { if x & 1 == 1 { 255 - (x >> 1) } else { x >> 1 } }
+@inline
+priv fn mid(a: u8, b: u8) -> u8 { ((a.to_u32() + b.to_u32()) >> 1).to_u8() }
+
+const PLANES: u64 = 30
+/// Packs a mesh. The sizes of the packed groups of planes are added to `stat`.
+pub fn pack(m: Part, mut stat: [u64]) -> Vec<u8> {
+    let h = Out {}
+    h.text(m.name)
+    for x in m.org { h.u32(x.to_bits()) }
+    for x in m.step { h.u32(x.to_bits()) }
+    for x in m.err { h.u32(x.to_bits()) }
+    h.var(m.at.len().to_u32())
+    let sp = Out {}
+    for k in 0..12u64 { for s in m.at { sp.u32(s.m[k].to_bits()) } }
+    for s in m.at { sp.u32(s.fa.to_bits()) }
+    for s in m.at { sp.u32(s.fb.to_bits()) }
+    for s in m.at { sp.u32(s.on) }
+    h.var(m.lump.len().to_u32())
+    for l in m.lump {
+        h.var(l.group)
+        h.var(l.kind)
+        h.var(l.n)
+    }
+    let nv = m.pos.len()
+    h.var(nv.to_u32())
+    let t = pack_tris(m.tri)
+    let pl = Planes { p: [] }
+    for i in 0..PLANES { pl.p.push([]) }
+    // positions: most vertices repeat one that is already there with another normal
+    let last: Map<u64, u32> = Map.new()
+    let far = Out {}
+    for v in 0..nv {
+        let p = m.pos[v]
+        let key = p[0].to_u64() | p[1].to_u64() << 16 | p[2].to_u64() << 32
+        let r = if last.get_view(key) is .Some(x) { v.to_u32() - x.to_owned() } else { 0 }
+        last.insert(key, v.to_u32())
+        if r > 0 {
+            if r < 255 { pl.p[0].push(r.to_u8()) } else {
+                pl.p[0].push(255u8)
+                far.var(r)
+            }
+        } else {
+            pl.p[0].push(0u8)
+            let c = t.ctx[v]
+            for k in 0..3u64 {
+                let q = if c.d != NONE { pred(m.pos[c.x.to_u64()][k].to_u32(), m.pos[c.y.to_u64()][k].to_u32(), m.pos[c.d.to_u64()][k].to_u32()) } else if v > 0 { m.pos[v - 1][k].to_u32() } else { 0 }
+                two(mut pl, 1 + k * 2, p[k].to_i32() - q.to_i32())
+            }
+        }
+    }
+    let flat = true
+    for u in m.uv { if u[0] != 0 || u[1] != 0 { flat = false } }
+    h.u8(if flat { 0 } else { 1 })
+    for v in 0..nv {
+        let c = t.ctx[v]
+        let a = if c.x != NONE { c.x.to_u64() } else if v > 0 { v - 1 } else { 0 }
+        let b = if c.y != NONE { c.y.to_u64() } else { a }
+        for k in 0..2u64 { two(mut pl, 7 + k * 2, m.nrm[v][k].to_i32() - (if v > 0 { m.nrm[a][k].to_i32() } else { 0 })) }
+        if !flat { for k in 0..2u64 { two(mut pl, 11 + k * 2, m.uv[v][k].to_i32() - (if v > 0 { m.uv[a][k].to_i32() } else { 0 })) } }
+        for k in 0..4u64 { pl.p[15 + k].push(z8(if v > 0 { d8(m.tint[v][k], m.tint[a][k]) } else { m.tint[v][k] })) }
+        pl.p[27].push(z8(if v > 0 { d8(m.lay[v], m.lay[a]) } else { m.lay[v] }))
+        for k in 0..4u64 {
+            let da = if v > 0 { d8(m.la[v][k], mid(m.la[a][k], m.la[b][k])) } else { m.la[v][k] }
+            let db = d8(if v > 0 { d8(m.lb[v][k], mid(m.lb[a][k], m.lb[b][k])) } else { m.lb[v][k] }, da)
+            pl.p[19 + k].push(z8(da))
+            pl.p[23 + k].push(z8(db))
+        }
+    }
+    // who takes over at the coarser levels
+    let mp = Out {}
+    let cur: Vec<u32> = m.tri.clone()
+    h.var(m.map.len().to_u32())
+    for l in m.map {
+        let use = used(cur, nv)
+        for v in 0..nv {
+            if !use[v] { continue }
+            let to = l[v]
+            mp.var(if to == NONE { 1 } else if to.to_u64() == v { 0 } else { 2 + zig(to.to_i32() - v.to_i32()) })
+        }
+        cur = coarser(cur, l, m.pos)
+    }
+    let o = Out {}
+    o.var(h.b.len().to_u32())
+    o.b.append_copy(h.b)
+    let groups: [[u64; 2]; 6] = [[0, 7], [7, 11], [11, 15], [15, 19], [19, 23], [23, 27]]
+    blob(mut o, mut stat, 5, [sp.b])
+    blob(mut o, mut stat, 0, [t.code, t.aux, t.far.b])
+    blob(mut o, mut stat, 1, [mp.b])
+    for g in 0..6u64 {
+        let vs: Vec<Vec<u8>> = []
+        for i in groups[g][0]..groups[g][1] { vs.push(pl.p[i].clone()) }
+        if g == 0 { vs.push(far.b.clone()) }
+        if g == 3 { vs.push(pl.p[27].clone()) }
+        blob(mut o, mut stat, 2 + g, vs)
+    }
+    move o.b
+}
+fn used(tri: [u32], nv: u64) -> Vec<bool> {
+    let u: Vec<bool> = Vec.filled(nv, false)
+    for v in tri { u[v.to_u64()] = true }
+    u
+}
+/// Several byte streams packed as one, each with its length.
+priv fn blob(mut o: Out, mut stat: [u64], k: u64, parts: [Vec<u8>]) {
+    let all: Vec<u8> = []
+    o.u8(parts.len().to_u8())
+    for p in parts {
+        o.var(p.len().to_u32())
+        all.append_copy(p)
+    }
+    let z = std.compress.gzip.compress_level(all, 9)
+    o.var(z.len().to_u32())
+    o.b.append_copy(z)
+    stat[k] += z.len()
+}
+priv struct Streams { b: Vec<u8>, at: [u64; 32] }
+priv fn unblob(b: [u8], mut p: Pos) -> Streams {
+    let n = get8(b, mut p).to_u64()
+    let s = Streams { b: [], at: [0; 32] }
+    for i in 0..n { s.at[i + 1] = s.at[i] + getvar(b, mut p).to_u64() }
+    let z = getvar(b, mut p).to_u64()
+    let _ = try std.compress.gzip.decompress_into(b[p.at..p.at + z], s.at[n] + 64, mut s.b)
+    p.at += z
+    s
+}
+
+/// A lump at one level of detail: first index and count.
+@repr(C) @derive(Copy)
+pub struct Run { pub at: u32, pub n: u32 }
+/// Triangles of one shader in one part of space, with their bounds and their runs of indices at every level.
+@repr(C) @derive(Copy)
+pub struct Chunk { pub group: u32, pub kind: u32, pub lo: [f32; 3], pub hi: [f32; 3], pub run: [Run; 5] }
+/// A mesh ready for the graphics card. Coarse levels use the first vertices only.
+pub struct Model {
+    pub name: str
+    pub org: [f32; 3] = [0.0; 3]
+    pub step: [f32; 3] = [0.0; 3]
+    pub err: [f32; 5] = [0.0; 5]
+    pub at: Vec<Spot> = []
+    pub chunk: Vec<Chunk> = []
+    pub groups: u32 = 0
+    pub nv: u64 = 0
+    pub has_uv: bool = false
+    /// Three numbers and the layer plus three.
+    pub pos: Vec<u16> = []
+    pub nrm: Vec<i16> = []
+    pub tint: Vec<u8> = []
+    pub uv: Vec<u16> = []
+    pub la: Vec<u8> = []
+    pub lb: Vec<u8> = []
+    pub idx: Vec<u32> = []
+}
+@inline
+priv fn duo(s: Streams, k: u64, i: u64) -> i32 { zag(s.b[s.at[k] + i].to_u32() | s.b[s.at[k + 1] + i].to_u32() << 8) }
+/// Unpacks a mesh from `b` at `p`; levels finer than `skip` are left out.
+pub fn unpack(b: [u8], mut p: Pos, skip: u64) -> Model {
+    let hn = getvar(b, mut p).to_u64()
+    let end = p.at + hn
+    let m = Model { name: gettext(b, mut p) }
+    for k in 0..3u64 { m.org[k] = getf(b, mut p) }
+    for k in 0..3u64 { m.step[k] = getf(b, mut p) }
+    for k in 0..5u64 { m.err[k] = getf(b, mut p) }
+    let ns = getvar(b, mut p).to_u64()
+    let first: Vec<u32> = [0u32]
+    let sum = 0u32
+    for i in 0..getvar(b, mut p) {
+        let g = getvar(b, mut p)
+        let k = getvar(b, mut p)
+        sum += getvar(b, mut p)
+        m.groups = std.num.max(m.groups, g + 1)
+        first.push(sum)
+        m.chunk.push(Chunk { group: g, kind: k, lo: [1.0e9; 3], hi: [-1.0e9; 3], run: [Run { at: 0, n: 0 }; 5] })
+    }
+    let nv = getvar(b, mut p).to_u64()
+    m.has_uv = get8(b, mut p) == 1
+    let nmap = getvar(b, mut p).to_u64()
+    p.at = end
+    let sq = unblob(b, mut p)
+    for i in 0..ns {
+        let s = Spot { m: [0.0; 12], fa: getq(sq.b, 12 * ns + i), fb: getq(sq.b, 13 * ns + i), on: std.bytes.load_u32_le(sq.b, (14 * ns + i) * 4) }
+        for k in 0..12u64 { s.m[k] = getq(sq.b, k * ns + i) }
+        m.at.push(s)
+    }
+    let st = unblob(b, mut p)
+    let ctx: Vec<Ctx> = Vec.with_capacity(nv)
+    let tri = unpack_tris(st.b[st.at[0]..st.at[1]], st.b[st.at[1]..st.at[2]], st.b[st.at[2]..st.at[3]], mut ctx)
+    let sm = unblob(b, mut p)
+    // positions
+    let sp = unblob(b, mut p)
+    let pos: Vec<[u16; 3]> = Vec.with_capacity(nv)
+    let j = 0u64
+    let fp = Pos { at: sp.at[7] }
+    for v in 0..nv {
+        let r = sp.b[v].to_u64()
+        if r > 0 {
+            if r == 255 { r = getvar(sp.b, mut fp).to_u64() }
+            pos.push(pos[v - r])
+            continue
+        }
+        let c = ctx[v]
+        let q: [u16; 3] = [0; 3]
+        for k in 0..3u64 {
+            let g = if c.d != NONE { pred(pos[c.x.to_u64()][k].to_u32(), pos[c.y.to_u64()][k].to_u32(), pos[c.d.to_u64()][k].to_u32()) } else if v > 0 { pos[v - 1][k].to_u32() } else { 0 }
+            q[k] = wrap(g.to_i32() + duo(sp, 1 + k * 2, j))
+        }
+        j += 1
+        pos.push(q)
+    }
+    // levels of detail, and the coarsest level that needs each vertex
+    let level: Vec<u8> = Vec.filled(nv, 0u8)
+    let lod: Vec<Vec<u32>> = []
+    let mp = Pos { at: 0 }
+    let cur = move tri
+    let cuts: Vec<Vec<u32>> = []
+    let map: Vec<u32> = Vec.filled(nv, NONE)
+    cuts.push(first.clone())
+    for l in 0..nmap {
+        let use = used(cur, nv)
+        for v in 0..nv {
+            if !use[v] { continue }
+            let x = getvar(sm.b, mut mp)
+            map[v] = if x == 1 { NONE } else if x == 0 { v.to_u32() } else { (v.to_i32() + zag(x - 2)).to_u32() }
+        }
+        // the same step for every lump, so that the borders between lumps move along
+        let nxt: Vec<u32> = Vec.with_capacity(cur.len())
+        let cut: Vec<u32> = [0u32]
+        for c in 0..m.chunk.len() {
+            let part = coarser(cur[cuts[l][c].to_u64() * 3..cuts[l][c + 1].to_u64() * 3], map, pos)
+            nxt.append_copy(part)
+            cut.push((nxt.len() / 3).to_u32())
+        }
+        for v in nxt { level[v.to_u64()] = (l + 1).to_u8() }
+        cuts.push(cut)
+        lod.push(std.mem.replace(mut cur, nxt))
+    }
+    lod.push(move cur)
+    // coarse vertices first
+    let count: [u32; 6] = [0; 6]
+    for l in level { count[l.to_u64()] += 1 }
+    let start: [u32; 6] = [0; 6]
+    let acc = 0u32
+    for k in 0..LODS {
+        let l = LODS - 1 - k
+        start[l] = acc
+        acc += count[l]
+    }
+    let keep = acc
+    for l in 0..std.num.min(skip, nmap) { keep -= count[l] }
+    let to: Vec<u32> = Vec.with_capacity(nv)
+    for v in 0..nv {
+        let l = level[v].to_u64()
+        to.push(start[l])
+        start[l] += 1
+    }
+    let n = keep.to_u64()
+    m.nv = n
+    for k in 0..LODS {
+        if k < skip { continue }
+        let l = std.num.min(k, nmap)
+        for c in 0..m.chunk.len() {
+            let a = cuts[l][c].to_u64() * 3
+            let e = cuts[l][c + 1].to_u64() * 3
+            m.chunk[c].run[k] = Run { at: m.idx.len().to_u32(), n: (e - a).to_u32() }
+            for i in a..e {
+                let v = lod[l][i].to_u64()
+                m.idx.push(to[v])
+                for q in 0..3u64 {
+                    let x = m.org[q] + pos[v][q].to_f32() * m.step[q]
+                    if x < m.chunk[c].lo[q] { m.chunk[c].lo[q] = x }
+                    if x > m.chunk[c].hi[q] { m.chunk[c].hi[q] = x }
+                }
+            }
+        }
+    }
+    // levels that were left out show the finest one that is there
+    for c in mut m.chunk { for k in 0..std.num.min(skip, LODS) { c.run[k] = c.run[skip] } }
+    m.pos = Vec.filled(n * 4, 0u16)
+    for v in 0..nv {
+        let t = to[v].to_u64()
+        if t >= n { continue }
+        for k in 0..3u64 { m.pos[t * 4 + k] = pos[v][k] }
+    }
+    let a: Vec<[u16; 2]> = Vec.with_capacity(nv)
+    let sn = unblob(b, mut p)
+    m.nrm = Vec.filled(n * 2, 0i16)
+    for v in 0..nv {
+        let q: [u16; 2] = [0; 2]
+        let r = near(ctx, v)
+        for k in 0..2u64 { q[k] = wrap((if v > 0 { a[r][k].to_i32() } else { 0 }) + duo(sn, k * 2, v)) }
+        a.push(q)
+        let t = to[v].to_u64()
+        if t < n { for k in 0..2u64 { m.nrm[t * 2 + k] = ((q[k].to_i32() - 511) * 64).to_i16() } }
+    }
+    let su = unblob(b, mut p)
+    if m.has_uv {
+        a.clear()
+        m.uv = Vec.filled(n * 2, 0u16)
+        for v in 0..nv {
+            let q: [u16; 2] = [0; 2]
+            let r = near(ctx, v)
+            for k in 0..2u64 { q[k] = wrap((if v > 0 { a[r][k].to_i32() } else { 0 }) + duo(su, k * 2, v)) }
+            a.push(q)
+            let t = to[v].to_u64()
+            if t < n { for k in 0..2u64 { m.uv[t * 2 + k] = q[k] } }
+        }
+    }
+    let s4 = unblob(b, mut p)
+    let w: Vec<[u8; 4]> = Vec.with_capacity(nv)
+    for v in 0..nv {
+        let q: [u8; 4] = [0; 4]
+        let r = near(ctx, v)
+        for k in 0..4u64 { q[k] = a8(u8z(s4.b[s4.at[k] + v]), if v > 0 { w[r][k] } else { 0 }) }
+        w.push(q)
+    }
+    m.tint = spread(w, to, n)
+    let lay: Vec<u8> = Vec.with_capacity(nv)
+    for v in 0..nv {
+        lay.push(a8(u8z(s4.b[s4.at[4] + v]), if v > 0 { lay[near(ctx, v)] } else { 0 }))
+        let t = to[v].to_u64()
+        if t < n { m.pos[t * 4 + 3] = lay[v].to_u16() }
+    }
+    let sa = unblob(b, mut p)
+    let sb = unblob(b, mut p)
+    let wa: Vec<[u8; 4]> = Vec.with_capacity(nv)
+    let wb: Vec<[u8; 4]> = Vec.with_capacity(nv)
+    for v in 0..nv {
+        let r = near(ctx, v)
+        let y = if ctx[v].y != NONE { ctx[v].y.to_u64() } else { r }
+        let qa: [u8; 4] = [0; 4]
+        let qb: [u8; 4] = [0; 4]
+        for k in 0..4u64 {
+            let da = u8z(sa.b[sa.at[k] + v])
+            let db = u8z(sb.b[sb.at[k] + v])
+            qa[k] = a8(da, if v > 0 { mid(wa[r][k], wa[y][k]) } else { 0 })
+            qb[k] = a8(a8(db, da), if v > 0 { mid(wb[r][k], wb[y][k]) } else { 0 })
+        }
+        wa.push(qa)
+        wb.push(qb)
+    }
+    for q in mut wa { q = light(q) }
+    for q in mut wb { q = light(q) }
+    m.la = spread(wa, to, n)
+    m.lb = spread(wb, to, n)
+    m
+}
+/// Red, green, blue and open sky as bytes from the form in the file.
+pub fn light(q: [u8; 4]) -> [u8; 4] {
+    let g = q[0].to_i32() * 2
+    [lim(g + (q[1].to_i32() - 64) * 4), lim(g), lim(g + (q[2].to_i32() - 64) * 4), lim(q[3].to_i32() * 4)]
+}
+@inline
+priv fn wrap(x: i32) -> u16 { (if x < 0 { x + 65536 } else if x > 65535 { x - 65536 } else { x }).to_u16() }
+@inline
+priv fn lim(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+priv fn getq(b: [u8], i: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b, i * 4)) }
+@inline
+priv fn near(ctx: [Ctx], v: u64) -> u64 { if ctx[v].x != NONE { ctx[v].x.to_u64() } else if v > 0 { v - 1 } else { 0 } }
+priv fn spread(w: [[u8; 4]], to: [u32], n: u64) -> Vec<u8> {
+    let o: Vec<u8> = Vec.filled(n * 4, 0u8)
+    for v in 0..w.len() {
+        let t = to[v].to_u64()
+        if t < n { for k in 0..4u64 { o[t * 4 + k] = w[v][k] } }
+    }
+    o
+}

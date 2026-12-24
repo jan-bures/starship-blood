@@ -1,0 +1,30 @@
+namespace tools
+
+const PICTURES: [[str; 2]; 10] = [["sky", "sky"], ["env", "env"], ["near", "near3"], ["far", "mid2"], ["booster_col", "booster_col"], ["booster_orm", "booster_orm"], ["ship_col", "ship_col"], ["ship_orm", "ship_orm"], ["nose_col", "nose_col"], ["nose_orm", "nose_orm"]]
+priv fn text(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read(p)?) }
+priv fn coded(p: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.enc.base64_str(std.sys.Fs.read(p)?, .Standard) }
+/// Puts page, program, scene, pictures and typeface into one file that needs nothing else.
+pub fn build_page(out: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let page = text("page/index.html")?
+    let a = "assets"
+    let css = ""
+    for f in [["Regular", "400"], ["Bold", "700"]] {
+        css = "$css@font-face{font-family:B612;font-weight:${f[1]};font-display:swap;src:url(data:font/woff2;base64,${coded("$a/font/B612-${f[0]}.woff2")?}) format(\"woff2\")}\n"
+    }
+    // the start view as a picture until the model is there, wide for windows and tall for phones (ref/poster.sh)
+    css = "$css:root{--poster:url(data:image/webp;base64,${coded("assets/poster/wide.webp")?})}\n@media (max-width:760px){:root{--poster:url(data:image/webp;base64,${coded("assets/poster/tall.webp")?})}}"
+    let o = ""
+    let i = page.find("/*FONTS*/") ?? 0
+    let j = page.find("<!--SCRIPTS-->") ?? 0
+    o.push(page[0..i])
+    o.push(css)
+    o.push(page[i + 9..j])
+    o.push("<script type=\"application/octet-stream\" id=\"app\">${coded("build/app.wasm")?}</script>\n")
+    for k in PICTURES { o.push("<script type=\"application/octet-stream\" id=\"${k[0]}\">${coded("$a/${k[1]}.webp")?}</script>\n") }
+    o.push("<script type=\"application/octet-stream\" id=\"scene\">${coded("build/scene.bin")?}</script>\n<script>\n")
+    o.push(text("page/glue.js")?)
+    o.push("</script>")
+    o.push(page[j + 14..page.len()])
+    std.sys.Fs.write_atomic(out, o)?
+    o.len()
+}

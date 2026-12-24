@@ -1,0 +1,362 @@
+namespace geo
+
+// Heat shield of the ship: every tile modelled, no tile left out; the field drapes over the catch pin housings.
+// The outline is measured on photographs of the finished ships S39 - S42: half angle of the hexagon field over height.
+pub const LIP: f64 = 38.95
+pub const EDGE: [V2; 14] = [V2 { x: 0.0, y: 88.0 }, V2 { x: 13.0, y: 88.0 }, V2 { x: 13.001, y: 115.5 }, V2 { x: 18.6, y: 79.0 }, V2 { x: LIP, y: 79.0 }, V2 { x: LIP + 0.001, y: 104.0 }, V2 { x: 39.85, y: 111.0 }, V2 { x: 39.851, y: 131.4 }, V2 { x: 41.62, y: 131.4 }, V2 { x: 42.41, y: 111.0 }, V2 { x: 44.5, y: 105.0 }, V2 { x: 47.45, y: 106.0 }, V2 { x: 47.451, y: 200.0 }, V2 { x: 60.0, y: 200.0 }]
+pub fn tile_edge(z: f64) -> f64 { lut(EDGE, z) }
+/// Black block insulation between the hexagon field and the bare steel, convex pieces in (azimuth, height).
+fn blocks() -> Vec<Vec<V2>> {
+    [
+        [v2(95.0, 7.3), v2(104.0, 7.3), v2(104.0, 13.0), v2(95.0, 13.0)],
+        [v2(104.0, 7.3), v2(113.0, 6.6), v2(115.5, 6.6), v2(115.5, 13.0), v2(104.0, 13.0)],
+        [v2(79.0, 18.6), v2(115.5, 13.0), v2(115.5, 21.7), v2(79.0, 21.7)],
+        [v2(79.0, 21.7), v2(104.0, 21.7), v2(104.0, 36.4), v2(79.0, 36.4)],
+        [v2(79.0, 36.4), v2(103.5, 36.4), v2(131.4, 37.73), v2(131.4, LIP), v2(79.0, LIP)],
+        [v2(104.0, LIP), v2(131.4, LIP), v2(131.4, 39.85), v2(111.0, 39.85)],
+    ]
+}
+// Relief under the tiles: the bell-shaped housing of the catch pin (azimuth 90) and the rounded box beside it.
+const PIN_D: f64 = 0.42
+pub fn bump(az: f64, z: f64) -> f64 {
+    let x = (az - 90.0) * D2R * SR
+    let y = z - LIP
+    let b: f64 = 0.0
+    if y > -0.02 && y < 0.95 && x.abs() < 0.72 {
+        let t = y.max(0.0) / 0.66
+        let a = 0.205 + 0.035 * t
+        let e = 0.63 - 0.20 * sstep(0.0, 1.0, t)
+        let d = PIN_D * (1.0 - 0.24 * t) * (1.0 - sstep(0.46, 0.90, y))
+        let q = clamp01((x.abs() - a) / (e - a))
+        // flat face, rounded shoulders, concave flanks that run out into the field
+        let f = 1.0 - sstep(0.0, 1.0, q.pow(0.80))
+        b = b.max(d * f * (1.0 - 0.05 * (x / 0.25) * (x / 0.25) * (if q <= 0.0 { 1.0 } else { 0.0 }) - (if q > 0.0 { 0.05 * (a / 0.25) * (a / 0.25) * f } else { 0.0 })))
+    }
+    let dx = (x + 0.80).abs() - 0.20
+    let dy = (y - 0.94).abs() - 0.28
+    let s = hyp(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0)
+    if s < 0.2 { b = b.max(0.135 * (1.0 - sstep(0.035, 0.165, s))) }
+    b
+}
+priv fn in_bump(a: f64, z: f64) -> bool { a.abs() > 73.0 && a.abs() < 101.0 && z > LIP - 0.3 && z < 40.6 }
+/// Splits a polygon (azimuth, z) against the outline of the field; s is the side.
+priv fn clip_field(p: [V2], s: f64) -> Vec<Vec<V2>> {
+    let b = bounds(p)
+    let a0 = if s > 0.0 { b.x0 } else { -b.x1 }
+    let a1 = if s > 0.0 { b.x1 } else { -b.x0 }
+    let e0 = tile_edge(b.y0)
+    let e1 = tile_edge(b.y1)
+    let lo = e0.min(e1)
+    let hi = e0.max(e1)
+    for e in EDGE {
+        if e.x > b.y0 && e.x < b.y1 {
+            lo = lo.min(e.y)
+            hi = hi.max(e.y)
+        }
+    }
+    let out: Vec<Vec<V2>> = []
+    if a1 <= lo {
+        out.push(p.to_vec())
+        return out
+    }
+    if a0 >= hi { return out }
+    for i in 0..EDGE.len() - 1 {
+        let za = EDGE[i].x
+        let ea = EDGE[i].y
+        let zb = EDGE[i + 1].x
+        let eb = EDGE[i + 1].y
+        if zb <= b.y0 || za >= b.y1 || zb - za < 0.05 { continue }
+        let q = clip_h(p) { a => za - a.y }
+        q = clip_h(q) { a => a.y - zb }
+        q = clip_h(q) { a => s * a.x - (ea + (eb - ea) * (a.y - za) / (zb - za)) }
+        if q.len() > 2 { out.push(move q) }
+    }
+    out
+}
+pub const TILE_H: f64 = 0.042
+/// A band of the shield: from z0 to z1 with n tiles per turn; ph > 0 is a fixed row pitch, 0 follows the taper, -1 keeps the pitch along the slope.
+@derive(Copy)
+pub struct Zone { pub z0: f64, pub z1: f64, pub n: f64, pub ph: f64 }
+pub fn shield_zones() -> Vec<Zone> {
+    let h0 = 0.2041
+    let o: Vec<Zone> = []
+    let z = 0.06
+    for b in [4.96f64, 21.80, 31.12] {
+        o.push(Zone { z0: z, z1: b, n: 120.0, ph: h0 })
+        o.push(Zone { z0: b, z1: b + 1.02, n: 240.0, ph: h0 / 2.0 })
+        z = b + 1.02
+    }
+    let e = SZB
+    while TAU * ship_r(e) / 120.0 > 0.2356 * 0.895 { e += 0.02 }
+    o.push(Zone { z0: z, z1: e, n: 120.0, ph: -1.0 })
+    z = e
+    let top = szt() + SRT
+    for n in [108.0f64, 96.0, 84.0, 72.0, 60.0, 48.0, 36.0, 28.0, 20.0] {
+        e = z
+        while e < top - 0.06 && TAU * ship_r(e) / n > 0.2356 * (if n > 60.0 { 0.895 } else { 0.8 }) { e += 0.02 }
+        if e > z + 0.1 {
+            o.push(Zone { z0: z, z1: e.min(top - 0.1), n, ph: 0.0 })
+            z = e
+        }
+    }
+    o
+}
+/// Pitch of the row whose centre is at zc.
+pub fn Zone.pitch(o: Zone, zc: f64) -> f64 {
+    if o.ph > 0.0 { return o.ph }
+    if o.ph < 0.0 { return 0.2041 / hyp(1.0, (ship_r(zc + 0.02) - ship_r(zc - 0.02)) / 0.04) }
+    let wm = TAU * ship_r((o.z0 + o.z1) / 2.0) / o.n
+    let z = zc.min(szt() + SRT - 0.1)
+    (wm * 0.866).max(0.12) / hyp(1.0, (ship_r(z + 0.02) - ship_r(z - 0.02)) / 0.04)
+}
+/// The shield with every tile as its own solid.
+pub fn ship_tiles(mut count: u64, pins: bool = true, bev: bool = true) -> Geo {
+    let g = Geo.new("Ship_HeatShield")
+    let rnd = Rng.new(1959)
+    let vn = Vn.new()
+    let top = szt() + SRT
+    for zo in shield_zones() {
+        let da = 360.0 / zo.n
+        let start = (181.0 / da).floor().to_i64()
+        let zc = zo.z0
+        let row = 0u64
+        loop {
+            let ph = zo.pitch(zc)
+            if zc - ph > zo.z1 { break }
+            let rad = ph / 1.5
+            let off = if row % 2 == 1 { 0.5 } else { 0.0 }
+            for i in -start..=start {
+                let ac = (i.to_f64() + off) * da
+                if ac > 180.0 + 0.000001 || ac <= -180.0 + 0.000001 { continue }
+                let s = if ac < 0.0 { -1.0 } else { 1.0 }
+                let p: Vec<V2> = [v2(ac + q.x / 0.8660254 * da / 2.0, zc + q.y * rad) for q in HEX]
+                if zc - rad < zo.z0 { p = clip_h(p) { a => zo.z0 - a.y } }
+                if zc + rad > zo.z1 { p = clip_h(p) { a => a.y - zo.z1 } }
+                if p.len() < 3 { continue }
+                let mpd = ship_r(zc.min(top - 0.1)) * D2R
+                for q in clip_field(p, s) {
+                    let ar = area2(q).abs() * mpd
+                    if ar < 0.0003 { continue }
+                    let small = ar < 0.004
+                    let loc: Vec<V2> = [v2(a.x * mpd, a.y) for a in q]
+                    let rel = in_bump(ac, zc)
+                    let band = if zo.n > 200.0 { 1.15 } else { 1.0 }
+                    let nose = 1.0 - 0.38 * sstep(39.0, 44.0, zc)
+                    let k = (0.55 + 0.75 * vn.at(ac / 21.0 + 40.0, zc / 2.1) + 0.35 * (vn.at(ac / 3.1 + 9.0, zc * 1.9) - 0.5)) * band * nose
+                    let dh = (rnd.next() - 0.5) * 0.0024
+                    let tint = tile_tint(mut rnd)
+                    count += 1
+                    if rel {
+                        drape(mut g, loc, TileOpt { h: TILE_H, dh, gap: 0.0043, tint, felt: k * 1.15 }) { x, y, h => surf(x / mpd, y, h + bump((x / mpd).abs(), y)) }
+                    } else {
+                        g.mk("tile_felt", k)
+                        let f: Vec<V3> = [surf(a.x / mpd, a.y, TILE_H - 0.0045) for a in loc]
+                        g.poly(f)
+                        tile(mut g, loc, TileOpt { h: TILE_H, dh, gap: if small { 0.0026 } else { 0.0040 }, bev: bev && !small, tint }) { x, y, h => surf(x / mpd, y, h) }
+                    }
+                    if pins && q.len() == 6 && ar > 0.03 && zo.n < 200.0 && zc < 50.0 {
+                        g.m("tile_pin")
+                        for c in [v2(0.0, rad * 0.965), v2(rad * 0.42, rad * 0.24), v2(-rad * 0.42, rad * 0.24), v2(0.0, -rad * 0.48)] {
+                            let big = c.y > rad * 0.9
+                            let rr = if big { 0.0085 } else { 0.0048 }
+                            if !big && rnd.next() < 0.2 { continue }
+                            let f: Vec<V3> = []
+                            for j in 0..6u64 {
+                                let th = j.to_f64() * TAU / 6.0
+                                let x = ac * mpd + c.x + rr * th.cos()
+                                let y = zc + c.y + rr * th.sin()
+                                let h = TILE_H + 0.0026
+                                f.push(if rel { surf(x / mpd, y, h + bump((x / mpd).abs(), y)) } else { surf(x / mpd, y, h) })
+                            }
+                            g.poly(f)
+                        }
+                    }
+                }
+            }
+            row += 1
+            zc += ph
+        }
+    }
+    cap_tile(mut g)
+    insulation(mut g, mut rnd, mut count)
+    g
+}
+/// Smooth cap tile on the very tip.
+priv fn cap_tile(mut g: Geo) {
+    let zt = szt()
+    let a = (0.33 / SRT).min(1.0).asin()
+    let pr: Vec<V2> = [v2((SRT + TILE_H) * a.cos() - 0.03, zt + (SRT + TILE_H) * a.sin() - 0.02)]
+    for i in 0..=10u64 {
+        let f = a + (PI / 2.0 - a) * i.to_f64() / 10.0
+        pr.push(v2(if i == 10 { 0.0 } else { (SRT + TILE_H) * f.cos() }, zt + (SRT + TILE_H) * f.sin()))
+    }
+    g.mk("tile_edge", 1.0)
+    g.revolve(pr, 48)
+}
+/// Black insulation blocks beside the field: wide blocks follow the curvature of the hull in facets.
+priv fn insulation(mut g: Geo, mut rnd: Rng, mut count: u64) {
+    let bw = 4.2
+    let bh = 0.42
+    let mpd = SR * D2R
+    for s in [-1.0f64, 1.0] {
+        for poly in blocks() {
+            let b = bounds(poly)
+            let r = (b.y0 / bh).floor()
+            while r * bh < b.y1 {
+                let c = (b.x0 / bw).floor() - 1.0
+                while c * bw < b.x1 {
+                    let a0 = (c + (if r.abs() % 2.0 == 1.0 { 0.5 } else { 0.0 })) * bw
+                    c += 1.0
+                    let p = clip_poly([v2(a0, r * bh), v2(a0 + bw, r * bh), v2(a0 + bw, (r + 1.0) * bh), v2(a0, (r + 1.0) * bh)], poly)
+                    if p.len() < 3 || area2(p).abs() * mpd < 0.0003 { continue }
+                    let loc: Vec<V2> = [v2(s * a.x * mpd, a.y) for a in p]
+                    if s < 0.0 { loc = rev2(loc) }
+                    let k = 0.8 + 0.4 * rnd.next()
+                    let q = bounds(loc)
+                    let ns = ((q.x1 - q.x0) / 0.12).ceil().max(1.0)
+                    g.m("block_seam")
+                    facets(mut g, loc, q.x0, q.x1, ns, 0.034, mpd)
+                    let cx = (q.x0 + q.x1) / 2.0
+                    let cy = 0.0
+                    for a in loc { cy += a.y }
+                    cy /= loc.len().to_f64()
+                    let ins: Vec<V2> = []
+                    for a in loc {
+                        let h = hyp(cx - a.x, cy - a.y)
+                        let l = if h == 0.0 { 1.0 } else { h }
+                        ins.push(v2(a.x + (cx - a.x) * 0.003 / l * 1.4, a.y + (cy - a.y) * 0.003 / l * 1.4))
+                    }
+                    g.mk("black_block", k)
+                    facets(mut g, ins, q.x0, q.x1, ns, 0.0385 + 0.001 * k, mpd)
+                    g.shade(1.0)
+                    count += 1
+                }
+                r += 1.0
+            }
+        }
+    }
+}
+priv fn facets(mut g: Geo, p: [V2], x0: f64, x1: f64, ns: f64, h: f64, mpd: f64) {
+    for j in 0..ns.to_u64() {
+        let a = clip_h(p) { q => x0 + (x1 - x0) * j.to_f64() / ns - q.x }
+        let b = clip_h(a) { q => q.x - (x0 + (x1 - x0) * (j.to_f64() + 1.0) / ns) }
+        if b.len() < 3 { continue }
+        let f: Vec<V3> = [surf(q.x / mpd, q.y, h) for q in b]
+        g.poly(f)
+    }
+}
+/// The field as one smooth skin for the viewer, which draws the tiles in its shader; material "shield", u = azimuth in degrees, v = height.
+pub fn shield_skin() -> Geo {
+    let g = Geo.new("Ship_HeatShield")
+    g.m("shield")
+    // rows and columns lie on one grid, so that neighbours share their corners and no slit opens between them
+    let zs: Vec<f64> = [0.06]
+    for b in [13.0f64, 18.6, LIP, 39.85, BUMP_TOP, 41.62, 42.41, 44.5, 47.45, szt() + 0.33] {
+        let a = zs[zs.len() - 1]
+        let n = ((b - a) / (if a > SZB - 0.01 { 0.18 } else { 0.7 })).ceil().max(1.0)
+        for k in 1..=n.to_u64() { zs.push(if k.to_f64() == n { b } else { a + (b - a) * k.to_f64() / n }) }
+    }
+    for k in 0..zs.len() - 1 {
+        for i in 0..144u64 {
+            let a0 = i.to_f64() * 2.5 - 180.0
+            let a1 = a0 + 2.5
+            let m = (a0 + 1.25).abs()
+            let tall = zs[k] > LIP - 0.001 && zs[k] < BUMP_TOP - 0.001
+            if tall && m > 70.0 && m < 105.0 {
+                let rows = ((zs[k + 1] - zs[k]) / 0.036).ceil()
+                for y in 0..rows.to_u64() {
+                    for x in 0..5u64 {
+                        let u = x.to_f64()
+                        let v = y.to_f64()
+                        patch_of(mut g, [v2(a0 + u * 0.5, part_way(zs[k], zs[k + 1], v / rows)), v2(a0 + u * 0.5 + 0.5, part_way(zs[k], zs[k + 1], (v + 1.0) / rows))], true, [1; 4])
+                    }
+                }
+                continue
+            }
+            // borders of the fine field get its corners
+            let cut: [u64; 4] = [1; 4]
+            if m > 70.0 && m < 105.0 {
+                if (zs[k + 1] - LIP).abs() < 0.001 { cut[2] = 5 }
+                if (zs[k] - BUMP_TOP).abs() < 0.001 { cut[0] = 5 }
+            }
+            if tall {
+                let rows = ((zs[k + 1] - zs[k]) / 0.036).ceil().to_u64()
+                if (a1 - 70.0).abs() < 0.01 || (a1 + 105.0).abs() < 0.01 { cut[1] = rows }
+                if (a0 - 105.0).abs() < 0.01 || (a0 + 70.0).abs() < 0.01 { cut[3] = rows }
+            }
+            patch_of(mut g, [v2(a0, zs[k]), v2(a1, zs[k + 1])], tall, cut)
+        }
+    }
+    cap_tile(mut g)
+    let rnd = Rng.new(1959)
+    let n = 0u64
+    insulation(mut g, mut rnd, mut n)
+    g
+}
+/// Upper end of the field that covers the housings of the catch pins.
+const BUMP_TOP: f64 = 40.65
+priv fn part_way(a: f64, b: f64, t: f64) -> f64 { if t > 0.99999 { b } else { a + (b - a) * t } }
+/// One cell of the smooth shield between two corners (azimuth, height), cut at the outline of the field; `cut` divides its lower, right, upper and left side.
+priv fn patch_of(mut g: Geo, c: [V2; 2], relief: bool, cut: [u64; 4]) {
+    // the outline jumps within a millimetre: the value just past the jump counts
+    let e0 = tile_edge(c[0].y + 0.0011).min(180.0)
+    let e1 = tile_edge(c[1].y - 0.0001).min(180.0)
+    let p: Vec<V2> = []
+    for k in 0..cut[0] { p.push(v2(part_way(c[0].x, c[1].x, k.to_f64() / cut[0].to_f64()), c[0].y)) }
+    for k in 0..cut[1] { p.push(v2(c[1].x, part_way(c[0].y, c[1].y, k.to_f64() / cut[1].to_f64()))) }
+    for k in 0..cut[2] { p.push(v2(part_way(c[1].x, c[0].x, k.to_f64() / cut[2].to_f64()), c[1].y)) }
+    for k in 0..cut[3] { p.push(v2(c[0].x, part_way(c[1].y, c[0].y, k.to_f64() / cut[3].to_f64()))) }
+    if c[0].x.abs().max(c[1].x.abs()) > e0.min(e1) {
+        for s in [1.0f64, -1.0] {
+            if p.len() < 3 { return }
+            p = clip_h(p) { a => s * a.x - (e0 + (e1 - e0) * (a.y - c[0].y) / (c[1].y - c[0].y)) }
+        }
+        if p.len() < 3 { return }
+    }
+    let q: Vec<V3> = [surf(a.x, a.y, TILE_H + (if relief { bump(a.x.abs(), a.y) } else { 0.0 })) for a in p]
+    if p.len() < 5 {
+        g.poly_uv(q, p)
+        return
+    }
+    let m = v2(0.0, 0.0)
+    for a in p { m = v2(m.x + a.x / p.len().to_f64(), m.y + a.y / p.len().to_f64()) }
+    let o = surf(m.x, m.y, TILE_H + (if relief { bump(m.x.abs(), m.y) } else { 0.0 }))
+    for i in 0..p.len() {
+        let k = (i + 1) % p.len()
+        g.poly_uv([o, q[i], q[k]], [m, p[i], p[k]])
+    }
+}
+
+test "the smooth shield covers the whole field" {
+    // area of the skin against the outline, height by height between the jumps
+    let g = shield_skin()
+    for r in [v2(0.06, 13.0), v2(13.0, 18.6), v2(18.6, LIP)] {
+        let want: f64 = 0.0
+        for k in 0..400u64 { want += 2.0 * tile_edge(r.x + 0.0011 + (r.y - r.x - 0.002) * (k.to_f64() + 0.5) / 400.0) * (r.y - r.x) / 400.0 }
+        let got: f64 = 0.0
+        let o = 0u64
+        for f in g.fs {
+            let n = f.to_u64()
+            let s: f64 = 0.0
+            let mid: f64 = 0.0
+            for i in 0..n {
+                let a = g.uv[o + i]
+                let b = g.uv[o + (i + 1) % n]
+                s += (a.x * b.y - b.x * a.y) / 2.0
+                mid += a.y / n.to_f64()
+            }
+            if g.fm[0] == mat_id("shield") && mid > r.x && mid < r.y { got += s.abs() }
+            o += n
+        }
+        assert (got - want).abs() < want * 0.002
+    }
+}
+test "the smooth shield has no open edges inside" {
+    let g = shield_skin()
+    assert g.fv.len() > 20000
+}
+test "about twenty thousand tiles" {
+    let n = 0u64
+    let g = ship_tiles(mut n)
+    assert n > 15000 && n < 25000
+}

@@ -1,0 +1,558 @@
+namespace geo
+
+/// Polygons with a material, a tint and texture coordinates per corner. Every solid goes through the current transform `t`.
+pub struct Geo {
+    pub name: str
+    pub p: Vec<V3> = []
+    pub fs: Vec<u32> = []
+    pub fv: Vec<u32> = []
+    pub fm: Vec<u8> = []
+    pub fc: Vec<V3> = []
+    pub uv: Vec<V2> = []
+    /// Colour per vertex, used by the terrain only.
+    pub vc: Vec<V3> = []
+    pub t: M4 = ID
+    pub cur: u8 = 0
+    pub tint: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+pub fn Geo.new(name: str) -> Geo { Geo { name: name.clone() } }
+pub fn Geo.m(mut g: Geo, name: str) { g.cur = mat_id(name) }
+pub fn Geo.shade(mut g: Geo, k: f64) { g.tint = v3(k, k, k) }
+/// Sets material and tint together.
+pub fn Geo.mk(mut g: Geo, name: str, k: f64) {
+    g.cur = mat_id(name)
+    g.tint = v3(k, k, k)
+}
+pub fn Geo.with(mut g: Geo, m: M4, f: (mut Geo) -> ()) {
+    let s = g.t
+    g.t = s.mul(m)
+    f(mut g)
+    g.t = s
+}
+pub fn Geo.v(mut g: Geo, x: f64, y: f64, z: f64) -> u32 {
+    g.p.push(g.t.pt(v3(x, y, z)))
+    g.p.len().to_u32() - 1
+}
+pub fn Geo.vp(mut g: Geo, p: V3) -> u32 {
+    g.p.push(g.t.pt(p))
+    g.p.len().to_u32() - 1
+}
+priv fn done(mut g: Geo, n: u64) {
+    g.fs.push(n.to_u32())
+    g.fm.push(g.cur)
+    g.fc.push(g.tint)
+}
+/// A face from vertex numbers, without texture coordinates.
+pub fn Geo.f(mut g: Geo, idx: [u32]) {
+    for i in idx {
+        g.fv.push(i)
+        g.uv.push(v2(0.0, 0.0))
+    }
+    done(mut g, idx.len())
+}
+pub fn Geo.frev(mut g: Geo, idx: [u32]) {
+    let n = idx.len()
+    for i in 0..n {
+        g.fv.push(idx[n - 1 - i])
+        g.uv.push(v2(0.0, 0.0))
+    }
+    done(mut g, n)
+}
+pub fn Geo.fuv(mut g: Geo, idx: [u32], uv: [V2]) {
+    for i in 0..idx.len() {
+        g.fv.push(idx[i])
+        g.uv.push(uv[i])
+    }
+    done(mut g, idx.len())
+}
+/// A quad with texture coordinates, in reverse order when `flip` is set.
+pub fn Geo.quad(mut g: Geo, a: u32, b: u32, c: u32, d: u32, ua: V2, ub: V2, uc: V2, ud: V2, flip: bool = false) {
+    if flip { g.fuv([d, c, b, a], [ud, uc, ub, ua]) } else { g.fuv([a, b, c, d], [ua, ub, uc, ud]) }
+}
+pub fn Geo.poly(mut g: Geo, pts: [V3]) {
+    for p in pts {
+        let i = g.vp(p)
+        g.fv.push(i)
+        g.uv.push(v2(0.0, 0.0))
+    }
+    done(mut g, pts.len())
+}
+pub fn Geo.poly_rev(mut g: Geo, pts: [V3]) {
+    let n = pts.len()
+    for i in 0..n {
+        let k = g.vp(pts[n - 1 - i])
+        g.fv.push(k)
+        g.uv.push(v2(0.0, 0.0))
+    }
+    done(mut g, n)
+}
+/// The face, reversed when `rev` is set.
+pub fn Geo.poly_if(mut g: Geo, pts: [V3], rev: bool) { if rev { g.poly_rev(pts) } else { g.poly(pts) } }
+pub fn Geo.poly_uv(mut g: Geo, pts: [V3], uv: [V2]) {
+    for i in 0..pts.len() {
+        let k = g.vp(pts[i])
+        g.fv.push(k)
+        g.uv.push(uv[i])
+    }
+    done(mut g, pts.len())
+}
+
+pub fn Geo.box(mut g: Geo, cx: f64, cy: f64, cz: f64, sx: f64, sy: f64, sz: f64) {
+    let x = sx / 2.0
+    let y = sy / 2.0
+    let z = sz / 2.0
+    let a = g.v(cx - x, cy - y, cz - z)
+    let b = g.v(cx + x, cy - y, cz - z)
+    let c = g.v(cx + x, cy + y, cz - z)
+    let d = g.v(cx - x, cy + y, cz - z)
+    let e = g.v(cx - x, cy - y, cz + z)
+    let f = g.v(cx + x, cy - y, cz + z)
+    let h = g.v(cx + x, cy + y, cz + z)
+    let i = g.v(cx - x, cy + y, cz + z)
+    side(mut g, d, c, b, a, sx, sy)
+    side(mut g, e, f, h, i, sx, sy)
+    side(mut g, a, b, f, e, sx, sz)
+    side(mut g, b, c, h, f, sy, sz)
+    side(mut g, c, d, i, h, sx, sz)
+    side(mut g, d, a, e, i, sy, sz)
+}
+priv fn side(mut g: Geo, a: u32, b: u32, c: u32, d: u32, w: f64, h: f64) {
+    g.fuv([a, b, c, d], [v2(0.0, 0.0), v2(w, 0.0), v2(w, h), v2(0.0, h)])
+}
+
+/// Corner of a chamfered box: signs of the corner and the axis whose face it lies on.
+@derive(Copy)
+priv struct Ck { i: i32, j: i32, k: i32, ax: i32 }
+priv fn ck(i: i32, j: i32, k: i32, ax: i32) -> Ck { Ck { i, j, k, ax } }
+/// Box with chamfered edges so that it catches highlights.
+pub fn Geo.cbox(mut g: Geo, cx: f64, cy: f64, cz: f64, sx: f64, sy: f64, sz: f64, b: f64 = 0.01) {
+    let b = b.min(sx * 0.45).min(sy * 0.45).min(sz * 0.45)
+    let id: [u32; 24] = [0xFFFFFFFF; 24]
+    let c = v3(cx, cy, cz)
+    let h = v3(sx / 2.0, sy / 2.0, sz / 2.0)
+    for s in [1i32, -1i32] {
+        cf(mut g, mut id, c, h, b, [ck(s, -1, -1, 0), ck(s, 1, -1, 0), ck(s, 1, 1, 0), ck(s, -1, 1, 0)], v3(s.to_f64(), 0.0, 0.0), sy, sz)
+        cf(mut g, mut id, c, h, b, [ck(-1, s, -1, 1), ck(1, s, -1, 1), ck(1, s, 1, 1), ck(-1, s, 1, 1)], v3(0.0, s.to_f64(), 0.0), sx, sz)
+        cf(mut g, mut id, c, h, b, [ck(-1, -1, s, 2), ck(1, -1, s, 2), ck(1, 1, s, 2), ck(-1, 1, s, 2)], v3(0.0, 0.0, s.to_f64()), sx, sy)
+    }
+    for s in [1i32, -1i32] {
+        for t in [1i32, -1i32] {
+            let a = s.to_f64()
+            let e = t.to_f64()
+            cf(mut g, mut id, c, h, b, [ck(s, t, -1, 0), ck(s, t, -1, 1), ck(s, t, 1, 1), ck(s, t, 1, 0)], v3(a, e, 0.0), 0.0, 0.0)
+            cf(mut g, mut id, c, h, b, [ck(-1, s, t, 1), ck(-1, s, t, 2), ck(1, s, t, 2), ck(1, s, t, 1)], v3(0.0, a, e), 0.0, 0.0)
+            cf(mut g, mut id, c, h, b, [ck(s, -1, t, 0), ck(s, 1, t, 0), ck(s, 1, t, 2), ck(s, -1, t, 2)], v3(a, 0.0, e), 0.0, 0.0)
+        }
+    }
+    for i in [1i32, -1i32] {
+        for j in [1i32, -1i32] {
+            for k in [1i32, -1i32] { cf(mut g, mut id, c, h, b, [ck(i, j, k, 0), ck(i, j, k, 1), ck(i, j, k, 2)], v3(i.to_f64(), j.to_f64(), k.to_f64()), 0.0, 0.0) }
+        }
+    }
+}
+priv fn cpos(k: Ck, h: V3, b: f64) -> V3 {
+    let e = b
+    v3(k.i.to_f64() * (h.x - if k.ax == 0 { 0.0 } else { e }), k.j.to_f64() * (h.y - if k.ax == 1 { 0.0 } else { e }), k.k.to_f64() * (h.z - if k.ax == 2 { 0.0 } else { e }))
+}
+/// One face of the chamfered box, turned away from the centre.
+priv fn cf(mut g: Geo, mut id: [u32; 24], c: V3, h: V3, b: f64, ks: [Ck], n: V3, w: f64, hh: f64) {
+    let p0 = cpos(ks[0], h, b)
+    let nn = cpos(ks[1], h, b).sub(p0).cross(cpos(ks[2], h, b).sub(p0))
+    let q: [u32; 4] = [0; 4]
+    let m = ks.len()
+    for i in 0..m {
+        let k = ks[i]
+        let slot = (if k.i > 0 { 12u64 } else { 0u64 }) + (if k.j > 0 { 6u64 } else { 0u64 }) + (if k.k > 0 { 3u64 } else { 0u64 }) + k.ax.to_u64()
+        if id[slot] == 0xFFFFFFFF { id[slot] = g.vp(c.add(cpos(k, h, b))) }
+        q[i] = id[slot]
+    }
+    let rev = nn.dot(n) < 0.0
+    for i in 0..m {
+        g.fv.push(if rev { q[m - 1 - i] } else { q[i] })
+        g.uv.push(if w == 0.0 { v2(0.0, 0.0) } else if i == 0 { v2(0.0, 0.0) } else if i == 1 { v2(w, 0.0) } else if i == 2 { v2(w, hh) } else { v2(0.0, hh) })
+    }
+    done(mut g, m)
+}
+/// Rectangular beam between two points: w along `side`, h along the third axis.
+pub fn Geo.beam(mut g: Geo, p0: V3, p1: V3, w: f64, h: f64, side: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }, ext: f64 = 0.0) {
+    let l = p0.dist(p1)
+    if l < 0.000001 { return }
+    g.with(along(p0, p1, side)) { b => b.box(0.0, 0.0, l / 2.0, w, h, l + 2.0 * ext) }
+}
+/// I-beam: web along `side` (depth d), flange width w.
+pub fn Geo.ibeam(mut g: Geo, p0: V3, p1: V3, d: f64, w: f64, side: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }, tf: f64 = 0.025, tw: f64 = 0.018) {
+    let l = p0.dist(p1)
+    if l < 0.000001 { return }
+    g.with(along(p0, p1, side)) { b =>
+        b.box(d / 2.0 - tf / 2.0, 0.0, l / 2.0, tf, w, l)
+        b.box(-d / 2.0 + tf / 2.0, 0.0, l / 2.0, tf, w, l)
+        b.box(0.0, 0.0, l / 2.0, d - 2.0 * tf, tw, l)
+    }
+}
+pub struct Cyl { side: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }, phase: f64 = 0.0, cap0: bool = true, cap1: bool = true }
+/// Cylinder or cone from p0 to p1.
+pub fn Geo.cyl(mut g: Geo, p0: V3, p1: V3, r0: f64, r1: f64, seg: u64, o: Cyl = Cyl {}) {
+    let l = p0.dist(p1)
+    if l < 0.0000001 { return }
+    let keep = g.t
+    g.t = keep.mul(along(p0, p1, o.side))
+    let a: Vec<u32> = []
+    let b: Vec<u32> = []
+    let n = seg.to_f64()
+    for i in 0..seg {
+        let t = TAU * (i.to_f64() + o.phase) / n
+        let c = t.cos()
+        let s = t.sin()
+        a.push(g.v(c * r0, s * r0, 0.0))
+        if r1 > 0.000001 { b.push(g.v(c * r1, s * r1, l)) }
+    }
+    let tip = r1 <= 0.000001
+    let apex: u32 = if tip { g.v(0.0, 0.0, l) } else { 0 }
+    for i in 0..seg {
+        let j = (i + 1) % seg
+        let u0 = i.to_f64() / n
+        let u1 = (i.to_f64() + 1.0) / n
+        if tip { g.fuv([a[i], a[j], apex], [v2(u0, 0.0), v2(u1, 0.0), v2(u0, l)]) } else { g.fuv([a[i], a[j], b[j], b[i]], [v2(u0, 0.0), v2(u1, 0.0), v2(u1, l), v2(u0, l)]) }
+    }
+    if o.cap0 { g.frev(a) }
+    if o.cap1 && !tip { g.f(b) }
+    g.t = keep
+}
+pub struct Tube { closed: bool = false, up: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, caps: bool = true }
+/// Tube along a polyline with parallel transported frames.
+pub fn Geo.tube(mut g: Geo, pts: [V3], r: f64, seg: u64, o: Tube = Tube {}) { g.tube_r(pts, seg, o) { _, _ => r } }
+/// Tube whose radius is a function of the position 0..1 and the point number.
+pub fn Geo.tube_r(mut g: Geo, pts: [V3], seg: u64, o: Tube, r: (f64, u64) -> f64) {
+    let n = pts.len()
+    if n < 2 { return }
+    let t0 = tangent(pts, 0, o.closed)
+    let x = o.up.mad(t0, -o.up.dot(t0))
+    if o.up.len() == 0.0 || x.len() < 0.00001 {
+        let s = if t0.z.abs() < 0.9 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }
+        x = s.mad(t0, -s.dot(t0))
+    }
+    x = x.norm()
+    let len = 0.0
+    let lens: Vec<f64> = []
+    let base = g.p.len().to_u32()
+    for i in 0..n {
+        let t = tangent(pts, i, o.closed)
+        x = x.mad(t, -x.dot(t)).norm()
+        let y = t.cross(x)
+        let rr = r(i.to_f64() / (if o.closed { n } else { n - 1 }).to_f64(), i)
+        if i > 0 { len += pts[i].dist(pts[i - 1]) }
+        lens.push(len)
+        for j in 0..seg {
+            let th = TAU * j.to_f64() / seg.to_f64()
+            let c = th.cos() * rr
+            let s = th.sin() * rr
+            g.vp(v3(pts[i].x + x.x * c + y.x * s, pts[i].y + x.y * c + y.y * s, pts[i].z + x.z * c + y.z * s))
+        }
+    }
+    let sg = seg.to_u32()
+    for i in 0..(if o.closed { n } else { n - 1 }) {
+        let a = base + i.to_u32() * sg
+        let b = base + ((i + 1) % n).to_u32() * sg
+        let l0 = lens[i]
+        let l1 = if i + 1 < n { lens[i + 1] } else { len + pts[n - 1].dist(pts[0]) }
+        for j in 0..sg {
+            let k = (j + 1) % sg
+            let u0 = j.to_f64() / sg.to_f64()
+            let u1 = (j.to_f64() + 1.0) / sg.to_f64()
+            g.fuv([a + j, a + k, b + k, b + j], [v2(u0, l0), v2(u1, l0), v2(u1, l1), v2(u0, l1)])
+        }
+    }
+    if !o.closed && o.caps {
+        let a: Vec<u32> = [base + sg - 1 - j for j in 0..sg]
+        g.f(a)
+        let b: Vec<u32> = [base + (n.to_u32() - 1) * sg + j for j in 0..sg]
+        g.f(b)
+    }
+}
+priv fn tangent(pts: [V3], i: u64, closed: bool) -> V3 {
+    let n = pts.len()
+    let a = if closed { (i + n - 1) % n } else if i == 0 { 0 } else { i - 1 }
+    let b = if closed { (i + 1) % n } else { std.num.min(n - 1, i + 1) }
+    pts[b].sub(pts[a]).norm()
+}
+/// Pipe through way points with filleted bends.
+pub fn Geo.pipe(mut g: Geo, way: [V3], r: f64, bend: f64, seg: u64 = 12, bs: u64 = 6, caps: bool = true) {
+    let p = fillet(way, bend, bs)
+    g.tube_r(p, seg, Tube { caps }) { _, _ => r }
+}
+pub fn Geo.torus(mut g: Geo, big: f64, r: f64, z: f64 = 0.0, segr: u64 = 64, seg: u64 = 12, a0: f64 = 0.0, a1: f64 = 360.0, caps: bool = true) {
+    let full = (a1 - a0).abs() >= 359.999
+    let pts: Vec<V3> = []
+    for i in 0..(if full { segr } else { segr + 1 }) { pts.push(cylp(big, a0 + (a1 - a0) * i.to_f64() / segr.to_f64(), z)) }
+    g.tube_r(pts, seg, Tube { closed: full, up: v3(0.0, 0.0, 1.0), caps }) { _, _ => r }
+}
+pub struct Rev { a0: f64 = 0.0, a1: f64 = 360.0, flip: bool = false }
+/// Point of a profile, with the material of the band that ends in it ("" keeps the current one).
+pub struct Pm { r: f64, z: f64, m: str = "" }
+pub fn pm(r: f64, z: f64, m: str) -> Pm { Pm { r, z, m: m.clone() } }
+/// Surface of revolution about z. The profile runs so that outward is on the left when going up.
+pub fn Geo.revolve(mut g: Geo, prof: [V2], seg: u64, o: Rev = Rev {}) {
+    g.revolve_x(prof, [], seg, o, { a => a / 360.0 }, { _, s => s }, { _, _, _ => 0.0 })
+}
+pub fn Geo.revolve_m(mut g: Geo, prof: [Pm], seg: u64, o: Rev = Rev {}) {
+    let q: Vec<V2> = [v2(p.r, p.z) for p in prof]
+    let m: Vec<u8> = [if p.m == "" { 255u8 } else { mat_id(p.m) } for p in prof]
+    g.revolve_x(q, m, seg, o, { a => a / 360.0 }, { _, s => s }, { _, _, _ => 0.0 })
+}
+/// The general form. uf: azimuth to u; vf: (point number, arc length) to v; mod: (azimuth, point number, segment) to a change of radius.
+pub fn Geo.revolve_x(mut g: Geo, prof: [V2], mats: [u8], seg: u64, o: Rev, uf: f64 -> f64, vf: (u64, f64) -> f64, bulge: (f64, u64, u64) -> f64) {
+    let full = (o.a1 - o.a0).abs() >= 359.999
+    let n = if full { seg } else { seg + 1 }
+    let sf = seg.to_f64()
+    let at: Vec<u32> = []
+    let arc: Vec<f64> = []
+    let s = 0.0
+    for i in 0..prof.len() {
+        let p = prof[i]
+        if i > 0 { s += hyp(p.x - prof[i - 1].x, p.y - prof[i - 1].y) }
+        arc.push(s)
+        at.push(g.p.len().to_u32())
+        if p.x < 0.000001 { g.v(0.0, 0.0, p.y) } else {
+            for k in 0..n {
+                let az = o.a0 + (o.a1 - o.a0) * k.to_f64() / sf
+                let rr = p.x + bulge(az, i, k)
+                g.v(rr * (az * D2R).cos(), rr * (az * D2R).sin(), p.y)
+            }
+        }
+    }
+    for k in 0..prof.len() - 1 {
+        if mats.len() > 0 && mats[k + 1] != 255 { g.cur = mats[k + 1] }
+        let pa = prof[k].x < 0.000001
+        let pb = prof[k + 1].x < 0.000001
+        if pa && pb { continue }
+        let a = at[k]
+        let b = at[k + 1]
+        let va = vf(k, arc[k])
+        let vb = vf(k + 1, arc[k + 1])
+        for i in 0..seg {
+            let i0 = i.to_u32()
+            let j = (if full { (i + 1) % seg } else { i + 1 }).to_u32()
+            let ua = uf(o.a0 + (o.a1 - o.a0) * i.to_f64() / sf)
+            let ub = uf(o.a0 + (o.a1 - o.a0) * (i.to_f64() + 1.0) / sf)
+            if pa {
+                if o.flip { g.fuv([b + i0, b + j, a], [v2(ua, vb), v2(ub, vb), v2(ua, va)]) } else { g.fuv([a, b + j, b + i0], [v2(ua, va), v2(ub, vb), v2(ua, vb)]) }
+            } else if pb {
+                if o.flip { g.fuv([b, a + j, a + i0], [v2(ua, vb), v2(ub, va), v2(ua, va)]) } else { g.fuv([a + i0, a + j, b], [v2(ua, va), v2(ub, va), v2(ua, vb)]) }
+            } else { g.quad(a + i0, a + j, b + j, b + i0, v2(ua, va), v2(ub, va), v2(ub, vb), v2(ua, vb), o.flip) }
+        }
+    }
+}
+/// Extrudes an XY polygon from z0 to z1.
+pub fn Geo.prism(mut g: Geo, poly: [V2], z0: f64, z1: f64, cap0: bool = true, cap1: bool = true) {
+    let n = poly.len()
+    let area = 0.0
+    for i in 0..n {
+        let b = poly[(i + 1) % n]
+        area += poly[i].x * b.y - b.x * poly[i].y
+    }
+    let q: Vec<V2> = [if area < 0.0 { poly[n - 1 - i] } else { poly[i] } for i in 0..n]
+    let base = g.p.len().to_u32()
+    let m = n.to_u32()
+    for p in q { g.v(p.x, p.y, z0) }
+    for p in q { g.v(p.x, p.y, z1) }
+    if cap0 {
+        for i in 0..m {
+            g.fv.push(base + m - 1 - i)
+            g.uv.push(q[(m - 1 - i).to_u64()])
+        }
+        done(mut g, n)
+    }
+    if cap1 {
+        for i in 0..m {
+            g.fv.push(base + m + i)
+            g.uv.push(q[i.to_u64()])
+        }
+        done(mut g, n)
+    }
+    let l = 0.0
+    for i in 0..m {
+        let j = (i + 1) % m
+        let d = q[j.to_u64()].dist(q[i.to_u64()])
+        g.fuv([base + i, base + j, base + m + j, base + m + i], [v2(l, z0), v2(l + d, z0), v2(l + d, z1), v2(l, z1)])
+        l += d
+    }
+}
+/// Plate in XY with a hole: both loops have the same number of points.
+pub fn Geo.plate_hole(mut g: Geo, outer: [V2], inner: [V2], z0: f64, z1: f64) {
+    let n = outer.len()
+    let m = n.to_u32()
+    let base = g.p.len().to_u32()
+    for p in outer { g.v(p.x, p.y, z0) }
+    for p in outer { g.v(p.x, p.y, z1) }
+    for p in inner { g.v(p.x, p.y, z0) }
+    for p in inner { g.v(p.x, p.y, z1) }
+    for k in 0..m {
+        let j = (k + 1) % m
+        let a = k.to_u64()
+        let b = j.to_u64()
+        g.fuv([base + m + k, base + m + j, base + 3 * m + j, base + 3 * m + k], [outer[a], outer[b], inner[b], inner[a]])
+        g.fuv([base + 2 * m + k, base + 2 * m + j, base + j, base + k], [inner[a], inner[b], outer[b], outer[a]])
+        g.f([base + k, base + j, base + m + j, base + m + k])
+        g.f([base + 3 * m + k, base + 3 * m + j, base + 2 * m + j, base + 2 * m + k])
+    }
+}
+pub fn Geo.sphere(mut g: Geo, cx: f64, cy: f64, cz: f64, r: f64, seg: u64 = 16, rings: u64 = 8, sz: f64 = 1.0) {
+    let p: Vec<V2> = []
+    for i in 0..=rings {
+        let t = -PI / 2.0 + PI * i.to_f64() / rings.to_f64()
+        p.push(v2(if i == 0 || i == rings { 0.0 } else { (r * t.cos()).max(0.0) }, r * sz * t.sin()))
+    }
+    g.with(mt(cx, cy, cz)) { h => h.revolve(p, seg) }
+}
+/// Parametric patch over 0..1 x 0..1.
+pub fn Geo.patch(mut g: Geo, nu: u64, nv: u64, flip: bool, f: (f64, f64) -> V3) { g.patch_uv(nu, nv, flip, f) { u, v => v2(u, v) } }
+pub fn Geo.patch_uv(mut g: Geo, nu: u64, nv: u64, flip: bool, f: (f64, f64) -> V3, uf: (f64, f64) -> V2) {
+    let base = g.p.len().to_u32()
+    for j in 0..=nv {
+        for i in 0..=nu { g.vp(f(i.to_f64() / nu.to_f64(), j.to_f64() / nv.to_f64())) }
+    }
+    let w = nu.to_u32() + 1
+    for j in 0..nv {
+        for i in 0..nu {
+            let a = base + j.to_u32() * w + i.to_u32()
+            let u0 = i.to_f64() / nu.to_f64()
+            let u1 = (i.to_f64() + 1.0) / nu.to_f64()
+            let v0 = j.to_f64() / nv.to_f64()
+            let v1 = (j.to_f64() + 1.0) / nv.to_f64()
+            g.quad(a, a + 1, a + w + 1, a + w, uf(u0, v0), uf(u1, v0), uf(u1, v1), uf(u0, v1), flip)
+        }
+    }
+}
+pub fn Geo.bolt(mut g: Geo, p: V3, n: V3, r: f64 = 0.012, h: f64 = 0.01, seg: u64 = 6) { g.cyl(p, p.mad(n, h), r, r * 0.92, seg, Cyl { cap0: false }) }
+pub fn Geo.bolt_circle(mut g: Geo, big: f64, n: u64, r: f64, h: f64, z: f64 = 0.0, seg: u64 = 6) {
+    for i in 0..n { g.bolt(cylp(big, 360.0 * i.to_f64() / n.to_f64(), z), v3(0.0, 0.0, 1.0), r, h, seg) }
+}
+pub struct Rail { r: f64 = 0.024, up: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }, sp: f64 = 1.6, seg: u64 = 5, closed: bool = false, toe: bool = true }
+pub fn Geo.railing(mut g: Geo, pts: [V3], h: f64 = 1.07, o: Rail = Rail {}) {
+    let n = pts.len()
+    let up = o.up
+    for i in 0..(if o.closed { n } else { n - 1 }) {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let k = jround(a.dist(b) / o.sp).max(1.0)
+        for t in [1.0f64, 0.52] { g.cyl(a.mad(up, h * t), b.mad(up, h * t), o.r, o.r, o.seg) }
+        if o.toe { g.beam(a.mad(up, 0.06), b.mad(up, 0.06), 0.1, 0.008, up) }
+        for j in 0..k.to_u64() + (if o.closed || i + 2 < n { 0u64 } else { 1u64 }) {
+            let p = a.lerp(b, j.to_f64() / k)
+            g.cyl(p, p.mad(up, h), o.r, o.r, o.seg)
+        }
+    }
+}
+pub fn Geo.ladder(mut g: Geo, p0: V3, p1: V3, w: f64 = 0.45, out: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, cage: bool = false) {
+    let d = p1.sub(p0).norm()
+    let s = d.cross(out).norm()
+    let l = p0.dist(p1)
+    let n = (l / 0.3).floor().to_u64()
+    for k in [-1.0f64, 1.0] { g.beam(p0.mad(s, k * w / 2.0), p1.mad(s, k * w / 2.0), 0.06, 0.02, out) }
+    for i in 1..=n {
+        let c = p0.mad(d, i.to_f64() * 0.3 - 0.15)
+        g.cyl(c.mad(s, -w / 2.0), c.mad(s, w / 2.0), 0.012, 0.012, 5)
+    }
+    if !cage { return }
+    let z: f64 = 2.4
+    while z < l {
+        let c = p0.mad(d, z)
+        let pts: Vec<V3> = []
+        for i in 0..=8u64 {
+            let a = PI * i.to_f64() / 8.0
+            pts.push(c.mad(s, a.cos() * 0.36).mad(out, a.sin() * 0.7))
+        }
+        g.tube(pts, 0.014, 4)
+        z += 1.2
+    }
+    let i: f64 = 1.0
+    while i < 8.0 {
+        let a = PI * i / 8.0
+        let off = s.mul(a.cos() * 0.36).add(out.mul(a.sin() * 0.7))
+        g.beam(p0.mad(d, 2.4).add(off), p1.add(off), 0.04, 0.008, out)
+        i += 1.5
+    }
+}
+pub fn Geo.stairs(mut g: Geo, p0: V3, p1: V3, w: f64 = 0.9, rail: bool = true) {
+    let dz = p1.z - p0.z
+    let h = v3(p1.x - p0.x, p1.y - p0.y, 0.0)
+    let l = h.len()
+    let d = h.norm()
+    let s = v3(-d.y, d.x, 0.0)
+    let n = jround(dz.abs() / 0.2).max(2.0)
+    let zz = v3(0.0, 0.0, 1.0)
+    for k in [-1.0f64, 1.0] {
+        let a = p0.mad(s, k * w / 2.0)
+        let b = p1.mad(s, k * w / 2.0)
+        g.beam(a, b, 0.24, 0.02, zz)
+        if rail {
+            for t in [1.0f64, 0.55] { g.cyl(a.mad(zz, t), b.mad(zz, t), 0.021, 0.021, 5) }
+            for j in 0..=3u64 {
+                let p = a.lerp(b, j.to_f64() / 3.0)
+                g.cyl(p, p.mad(zz, 1.0), 0.021, 0.021, 5)
+            }
+        }
+    }
+    for i in 0..n.to_u64() {
+        let c = p0.lerp(p1, (i.to_f64() + 0.5) / n)
+        g.with(basis(d, s, zz, c)) { b => b.box(0.0, 0.0, 0.0, l / n * 0.95 + 0.03, w, 0.03) }
+    }
+}
+/// Appends another mesh, moved by `m`.
+pub fn Geo.merge(mut g: Geo, o: Geo, m: M4 = ID) {
+    let base = g.p.len().to_u32()
+    let t = g.t.mul(m)
+    for p in o.p { g.p.push(t.pt(p)) }
+    for i in o.fv { g.fv.push(i + base) }
+    g.uv.append_copy(o.uv)
+    g.fs.append_copy(o.fs)
+    g.fm.append_copy(o.fm)
+    g.fc.append_copy(o.fc)
+}
+
+/// Scene graph. Meshes live in one list so that several nodes can share one.
+pub struct Node { pub name: str, pub geo: i32 = -1, pub parent: i32, pub m: M4 = ID }
+pub struct Scene { pub geos: Vec<Geo> = [], pub nodes: Vec<Node> = [] }
+pub fn Scene.geo(mut s: Scene, move g: Geo) -> i32 {
+    s.geos.push(move g)
+    s.geos.len().to_i32() - 1
+}
+pub fn Scene.node(mut s: Scene, name: str, parent: i32, geo: i32 = -1, m: M4 = ID) -> i32 {
+    s.nodes.push(Node { name: name.clone(), geo, parent, m })
+    s.nodes.len().to_i32() - 1
+}
+/// Adds a mesh that is used once.
+pub fn Scene.one(mut s: Scene, parent: i32, move g: Geo, m: M4 = ID) -> i32 {
+    let name = g.name.clone()
+    let i = s.geo(move g)
+    s.node(name, parent, i, m)
+}
+/// Transform from the node to the root of its tree.
+pub fn Scene.world(s: Scene, i: i32) -> M4 {
+    let m = s.nodes[i.to_u64()].m
+    let p = s.nodes[i.to_u64()].parent
+    while p >= 0 {
+        m = s.nodes[p.to_u64()].m.mul(m)
+        p = s.nodes[p.to_u64()].parent
+    }
+    m
+}
+
+test "a box has six outward faces" {
+    let g = Geo.new("b")
+    g.box(1.0, 2.0, 3.0, 2.0, 2.0, 2.0)
+    assert g.fs.len() == 6 && g.p.len() == 8
+    let o = 0u64
+    for f in g.fs {
+        let a = g.p[g.fv[o].to_u64()]
+        let n = g.p[g.fv[o + 1].to_u64()].sub(a).cross(g.p[g.fv[o + 2].to_u64()].sub(a))
+        assert n.dot(a.sub(v3(1.0, 2.0, 3.0))) > 0.0
+        o += f.to_u64()
+    }
+}
+test "a chamfered box is closed" {
+    let g = Geo.new("c")
+    g.cbox(0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 0.1)
+    assert g.p.len() == 24 && g.fs.len() == 26
+}

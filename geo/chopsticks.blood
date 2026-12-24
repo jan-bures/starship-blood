@@ -1,0 +1,640 @@
+namespace geo
+
+// Chopstick carriage, the two arms, hoist ropes and guide cables.
+// z is measured from the landing rail top; x, y are world. The whole assembly slides on the tower.
+
+pub const ARM_RAILZ: f64 = 123.17
+const ARM_HALF: f64 = 5.5
+const ARM_COL: f64 = 0.9
+pub const ARM_X0: f64 = ARM_HALF + ARM_COL
+const ARM_TX: f64 = -32.65
+const ARM_TY: f64 = -1.29
+const ARM_ROT: f64 = 144.0
+const CS_HINGE_X: f64 = -20.4
+const CS_HINGE_Y: f64 = 1.15
+const CS_CABLE_TOP: f64 = 142.0
+const CS_CABLE_LOW: f64 = 2.35
+
+/// Tower frame: origin at the pad, yawed so the rocket face looks at the vehicle.
+pub fn arm_frame() -> M4 { mt(ARM_TX, ARM_TY, 0.0).mul(rz(ARM_ROT)) }
+/// Tower-local XY into world XY.
+pub fn arm_to_w(x: f64, y: f64) -> V2 {
+    let p = arm_frame().pt(v3(x, y, 0.0))
+    v2(p.x, p.y)
+}
+priv fn arm_cr(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let t2 = t * t
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * (t2 * t))
+}
+/// Catmull-Rom resampling of a 3D polyline, eight samples per span.
+pub fn arm_smooth3(p: [V3]) -> Vec<V3> {
+    let o: Vec<V3> = []
+    let last = p.len() - 1
+    for i in 0..p.len() - 1 {
+        let a = p[if i == 0 { 0 } else { i - 1 }]
+        let b = p[i]
+        let c = p[i + 1]
+        let d = p[std.num.min(last, i + 2)]
+        for k in 0..8u64 {
+            let t = k.to_f64() / 8.0
+            o.push(v3(arm_cr(a.x, b.x, c.x, d.x, t), arm_cr(a.y, b.y, c.y, d.y, t), arm_cr(a.z, b.z, c.z, d.z, t)))
+        }
+    }
+    o.push(p[last])
+    o
+}
+priv fn cs_zr(z: f64) -> f64 { z - ARM_RAILZ }
+priv fn cs_xy(p: V2, z: f64) -> V3 { v3(p.x, p.y, z) }
+priv fn cs_tube(mut g: Geo, a: V3, b: V3, r: f64, m: str, s: u64) {
+    g.m(m)
+    g.cyl(a, b, r, r, s)
+}
+
+/// Outline of one collar of the carriage, offset d outside the tower columns.
+priv fn cs_collar(d: f64) -> Vec<V2> {
+    let e = ARM_X0 + d
+    [
+        arm_to_w(-1.4, e),
+        arm_to_w(-e + 1.3, e),
+        arm_to_w(-e, e - 1.3),
+        arm_to_w(-e, -e + 2.3),
+        v2(-23.05 + d * 0.55, -1.7 - d * 0.25),
+        v2(-23.05 + d * 0.55, 1.7 + d * 0.25),
+        arm_to_w(-e + 2.3, -e),
+        arm_to_w(e - 1.3, -e),
+        arm_to_w(e, -e + 1.3),
+        arm_to_w(e, 1.4),
+    ]
+}
+
+priv fn cs_collar_ring(mut g: Geo, pts: [V2], zc: f64, hh: f64) {
+    let n = pts.len()
+    for dz in [-hh, hh] {
+        for i in 0..n - 1 {
+            g.m("arm_black")
+            g.beam(cs_xy(pts[i], zc + dz), cs_xy(pts[i + 1], zc + dz), 0.26, 0.26, v3(0.0, 0.0, 1.0), 0.12)
+        }
+    }
+}
+
+priv fn cs_collar_web(mut g: Geo, apts: [V2], bpts: [V2], zc: f64, hh: f64) {
+    let n = apts.len()
+    for i in 0..n - 1 {
+        let span = hyp(bpts[i + 1].x - bpts[i].x, bpts[i + 1].y - bpts[i].y)
+        let k = jround(span / 1.7).max(1.0)
+        let ku = k.to_u64()
+        for j in 0..=ku {
+            let t = j.to_f64() / k
+            let a = cs_xy(apts[i], zc).lerp(cs_xy(apts[i + 1], zc), t)
+            let b = cs_xy(bpts[i], zc).lerp(cs_xy(bpts[i + 1], zc), t)
+            g.m("arm_black")
+            g.box(a.x, a.y, zc, 0.15, 0.15, 2.0 * hh)
+            g.box(b.x, b.y, zc, 0.15, 0.15, 2.0 * hh)
+            for dz in [-hh, hh] { g.beam(v3(a.x, a.y, zc + dz), v3(b.x, b.y, zc + dz), 0.14, 0.14) }
+            if j < ku {
+                let a2 = cs_xy(apts[i], zc).lerp(cs_xy(apts[i + 1], zc), (j.to_f64() + 1.0) / k)
+                let b2 = cs_xy(bpts[i], zc).lerp(cs_xy(bpts[i + 1], zc), (j.to_f64() + 1.0) / k)
+                let s = if j % 2 == 1 { 1.0 } else { -1.0 }
+                g.beam(v3(b.x, b.y, zc - s * hh), v3(b2.x, b2.y, zc + s * hh), 0.13, 0.13)
+                g.beam(v3(a.x, a.y, zc + hh), v3(b2.x, b2.y, zc + hh), 0.1, 0.1)
+                g.beam(v3(a.x, a.y, zc - hh), v3(b2.x, b2.y, zc - hh), 0.1, 0.1)
+            }
+        }
+    }
+}
+
+priv fn cs_collar_deck(mut g: Geo, apts: [V2], bpts: [V2], zc: f64, hh: f64) {
+    g.m("grating")
+    for i in [2u64, 6] {
+        let q = [cs_xy(apts[i], zc + hh + 0.16), cs_xy(apts[i + 1], zc + hh + 0.16), cs_xy(bpts[i + 1], zc + hh + 0.16), cs_xy(bpts[i], zc + hh + 0.16)]
+        g.poly_rev(q)
+        g.m("arm_black")
+        g.railing([cs_xy(bpts[i], zc + hh + 0.14), cs_xy(bpts[i + 1], zc + hh + 0.14)], 1.05, Rail { sp: 1.5 })
+        g.m("grating")
+    }
+}
+
+priv fn cs_truck(mut g: Geo, face: u64, u: f64, zc: f64) {
+    let local = if face == 0 {
+        basis(v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(-1.0, 0.0, 0.0), v3(-ARM_X0 - 0.85, u, zc))
+    } else {
+        basis(v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, -1.0, 0.0), v3(u, -ARM_X0 - 0.85, zc))
+    }
+    g.with(arm_frame().mul(local)) { h =>
+        for x in [-0.52f64, 0.52] {
+            h.m("arm_black")
+            h.cbox(x, 0.0, 0.1, 0.1, 1.5, 1.2, 0.02)
+        }
+        h.cbox(0.0, 0.0, 0.68, 1.0, 1.35, 0.08, 0.02)
+        h.m("dark_hole")
+        h.cyl(v3(0.0, 0.1, 0.72), v3(0.0, 0.1, 0.726), 0.3, 0.3, 28)
+        h.m("steel_cast")
+        h.cyl(v3(-0.42, 0.35, -0.32), v3(0.42, 0.35, -0.32), 0.28, 0.28, 24)
+        h.cyl(v3(-0.42, -0.35, -0.32), v3(0.42, -0.35, -0.32), 0.28, 0.28, 24)
+        h.m("eng_dark")
+        for x in [-0.4f64, 0.4] {
+            for y in [-0.58f64, 0.58] { h.cyl(v3(x, y, 0.72), v3(x, y, 0.76), 0.05, 0.045, 6) }
+        }
+    }
+}
+
+priv fn cs_guard(mut g: Geo, zu: f64) {
+    let b = cs_collar(1.95)
+    let a = cs_xy(b[0], zu)
+    let e = cs_xy(b[1], zu)
+    for i in 0..=11u64 {
+        let p = a.lerp(e, i.to_f64() / 11.0)
+        g.m("gusset_white")
+        g.beam(v3(p.x, p.y, p.z - 0.75), v3(p.x + 0.1, p.y, p.z + 1.35), 0.09, 0.05)
+    }
+    g.beam(v3(a.x, a.y, zu + 1.3), v3(e.x, e.y, zu + 1.3), 0.12, 0.1)
+    g.beam(v3(a.x, a.y, zu + 0.2), v3(e.x, e.y, zu + 0.2), 0.1, 0.08)
+}
+
+priv fn cs_hinge_blocks(mut g: Geo) {
+    for s in [-1.0f64, 1.0] {
+        cs_hinge_one(mut g, s, cs_zr(105.5), 0.74)
+        cs_hinge_one(mut g, s, cs_zr(107.0), 0.66)
+        cs_hinge_one(mut g, s, cs_zr(121.6), 0.60)
+        cs_hinge_one(mut g, s, cs_zr(124.0), 0.62)
+    }
+    for s in [-1.0f64, 1.0] {
+        g.m("rail_rust")
+        g.cyl(v3(CS_HINGE_X, s * CS_HINGE_Y, cs_zr(105.0)), v3(CS_HINGE_X, s * CS_HINGE_Y, cs_zr(105.32)), 0.8, 0.74, 32)
+        g.m("eng_dark")
+        for k in 0..10u64 {
+            let o = cylp(0.58, 36.0 * k.to_f64(), 0.0)
+            g.cyl(v3(CS_HINGE_X, s * CS_HINGE_Y, cs_zr(104.94)).add(o), v3(CS_HINGE_X, s * CS_HINGE_Y, cs_zr(105.02)).add(o), 0.05, 0.05, 6)
+        }
+    }
+}
+priv fn cs_hinge_one(mut g: Geo, s: f64, z: f64, r: f64) {
+    g.m("arm_black")
+    g.cyl(v3(CS_HINGE_X, s * CS_HINGE_Y, z - 0.2), v3(CS_HINGE_X, s * CS_HINGE_Y, z + 0.2), r, r, 32)
+    g.beam(v3(-23.0, s * 0.9, z), v3(CS_HINGE_X - 0.2, s * CS_HINGE_Y, z), 1.0, 0.34, v3(0.0, 1.0, 0.0))
+}
+
+priv fn cs_mast(mut g: Geo, zl: f64) {
+    g.m("column_steel")
+    g.cbox(-22.7, 0.0, cs_zr(121.9), 0.95, 1.7, 2.0, 0.12)
+    g.cbox(-22.4, 0.0, cs_zr(120.7), 0.7, 1.0, 0.9, 0.1)
+    let cx = -22.55
+    let w = 0.5
+    let za = zl + 0.6
+    let zb = cs_zr(119.8)
+    g.m("arm_black")
+    g.box(cx - w, -w, (za + zb) / 2.0, 0.11, 0.11, zb - za)
+    g.box(cx + w, -w, (za + zb) / 2.0, 0.11, 0.11, zb - za)
+    g.box(cx + w, w, (za + zb) / 2.0, 0.11, 0.11, zb - za)
+    g.box(cx - w, w, (za + zb) / 2.0, 0.11, 0.11, zb - za)
+    let n = 9.0
+    for i in 0..9u64 {
+        let a = za + (zb - za) * i.to_f64() / n
+        let b = za + (zb - za) * (i.to_f64() + 1.0) / n
+        cs_mast_face(mut g, cx, -w, -w, w, -w, a, b)
+        cs_mast_face(mut g, cx, w, -w, w, w, a, b)
+        cs_mast_face(mut g, cx, w, w, -w, w, a, b)
+        cs_mast_face(mut g, cx, -w, w, -w, -w, a, b)
+    }
+    g.m("hose_black")
+    for k in 0..5u64 {
+        let x = cx - 0.25 + k.to_f64() * 0.12
+        g.cyl(v3(x, 0.1, za), v3(x, 0.1, zb), 0.045, 0.045, 7)
+    }
+}
+priv fn cs_mast_face(mut g: Geo, cx: f64, px: f64, py: f64, qx: f64, qy: f64, a: f64, b: f64) {
+    g.beam(v3(cx + px, py, a), v3(cx + qx, qy, b), 0.06, 0.06)
+    g.beam(v3(cx + qx, qy, a), v3(cx + px, py, b), 0.06, 0.06)
+    g.beam(v3(cx + px, py, a), v3(cx + qx, qy, a), 0.07, 0.07)
+}
+
+priv fn cs_nose_struts(mut g: Geo, zu: f64, zl: f64) {
+    for s in [-1.0f64, 1.0] {
+        cs_tube(mut g, v3(-23.6, s * 2.3, zl), v3(-23.6, s * 2.3, zu), 0.26, "arm_black", 20)
+        cs_tube(mut g, v3(-23.6, s * 2.3, zl + 0.4), v3(-22.4, s * 0.6, zl + 6.0), 0.14, "arm_black", 14)
+        cs_tube(mut g, v3(-23.6, s * 2.3, zu - 0.4), v3(-22.4, s * 0.6, zu - 5.6), 0.14, "arm_black", 14)
+        let c = cs_collar(1.1)
+        let p = c[if s < 0.0 { 2 } else { 7 }]
+        cs_tube(mut g, v3(p.x, p.y, zl + 0.5), v3(-23.7, s * 2.4, zu - 5.6), 0.15, "arm_black", 14)
+    }
+}
+
+priv fn cs_traveller(mut g: Geo) {
+    g.m("arm_black")
+    g.cbox(-20.6, 0.0, cs_zr(125.2), 1.4, 3.5, 0.7, 0.06)
+    for s in [-1.0f64, 1.0] {
+        g.cbox(-20.6, s * 1.25, cs_zr(124.6), 0.9, 0.7, 1.2, 0.06)
+        g.m("steel_cast")
+        for x in [-20.95f64, -20.25] { g.cyl(v3(x, s * 1.25 - 0.22, cs_zr(125.6)), v3(x, s * 1.25 + 0.22, cs_zr(125.6)), 0.42, 0.42, 28) }
+        g.m("arm_black")
+    }
+}
+
+priv fn cs_lower_bracket(mut g: Geo) {
+    let p = [v2(-23.4, cs_zr(104.9)), v2(-20.7, cs_zr(104.7)), v2(-20.6, cs_zr(103.6)), v2(-23.6, cs_zr(100.9))]
+    for s in [-0.8f64, 0.8] {
+        g.m("arm_black")
+        for i in 0..4u64 {
+            let j = (i + 1) % 4
+            g.beam(v3(p[i].x, s, p[i].y), v3(p[j].x, s, p[j].y), 0.16, 0.16)
+        }
+        for i in 1..5u64 {
+            let t = i.to_f64() / 5.0
+            let a = v3(p[0].x, s, p[0].y).lerp(v3(p[1].x, s, p[1].y), t)
+            let b = v3(p[3].x, s, p[3].y).lerp(v3(p[2].x, s, p[2].y), t)
+            let b0 = v3(p[3].x, s, p[3].y).lerp(v3(p[2].x, s, p[2].y), t - 0.2)
+            g.beam(a, b, 0.09, 0.09)
+            g.beam(a, b0, 0.08, 0.08)
+        }
+        g.box(-22.75, s, cs_zr(105.25), 0.18, 0.18, 0.95)
+        g.box(-20.7, s, cs_zr(105.05), 0.18, 0.18, 0.75)
+        if s < 0.0 {
+            for i in 0..4u64 {
+                let t = i.to_f64() / 3.0
+                g.beam(v3(p[3].x, -0.8, p[3].y).lerp(v3(p[2].x, -0.8, p[2].y), t), v3(p[3].x, 0.8, p[3].y).lerp(v3(p[2].x, 0.8, p[2].y), t), 0.1, 0.1)
+            }
+        }
+    }
+}
+
+priv fn cs_slew(mut g: Geo) {
+    for s in [-1.0f64, 1.0] {
+        let a = v3(-21.2, s * 0.55, cs_zr(121.3))
+        let b = v3(-18.3, s * 3.0, cs_zr(118.7))
+        g.m("arm_grey")
+        g.cyl(a, a.lerp(b, 0.55), 0.24, 0.24, 22)
+        g.m("steel_bright")
+        g.cyl(a.lerp(b, 0.5), b, 0.13, 0.13, 18)
+        g.m("steel_cast")
+        g.cyl(a.lerp(b, 0.53), a.lerp(b, 0.57), 0.29, 0.29, 22)
+        g.sphere(b.x, b.y, b.z, 0.26, 16, 10)
+        g.m("hose_black")
+        for k in 0..4u64 {
+            let kf = k.to_f64()
+            let hose = arm_smooth3([
+                v3(-22.6, s * 0.75, cs_zr(121.35) - kf * 0.11),
+                v3(-22.4, s * (1.0 + kf * 0.12), cs_zr(120.6) - kf * 0.3),
+                v3(-21.4, s * (1.9 + kf * 0.1), cs_zr(118.8) - kf * 0.3),
+                v3(-20.0, s * (2.3 + kf * 0.1), cs_zr(119.6) - kf * 0.2),
+                v3(-19.6, s * (2.25 + kf * 0.08), cs_zr(121.0)),
+                v3(-20.0, s * 1.55, cs_zr(121.62) - kf * 0.06),
+            ])
+            g.tube(hose, 0.05, 8)
+        }
+    }
+}
+
+priv fn cs_stair(mut g: Geo) {
+    g.with(arm_frame()) { h =>
+        let x = -ARM_X0 - 2.5
+        h.m("white_paint")
+        h.stairs(v3(x, -1.6, cs_zr(122.3)), v3(x, -5.4, cs_zr(118.2)), 0.8)
+        h.m("grating")
+        h.box(x, -6.3, cs_zr(118.16), 1.5, 1.7, 0.05)
+        h.m("white_paint")
+        h.box(x - 0.72, -6.3, cs_zr(118.1), 0.05, 1.7, 0.2)
+        h.railing([v3(x - 0.7, -5.5, cs_zr(118.2)), v3(x - 0.7, -7.1, cs_zr(118.2)), v3(x + 0.7, -7.1, cs_zr(118.2))], 1.15, Rail { sp: 0.8 })
+    }
+}
+
+/// Carriage that rides the tower rails and carries both chopstick hinges.
+pub fn carriage() -> Geo {
+    let g = Geo.new("Chopstick_Carriage")
+    let zu = cs_zr(123.1)
+    let zl = cs_zr(106.3)
+    for zc in [zu, zl] {
+        let hh = 0.62
+        let a = cs_collar(0.55)
+        let b = cs_collar(1.75)
+        cs_collar_ring(mut g, a, zc, hh)
+        cs_collar_ring(mut g, b, zc, hh)
+        cs_collar_web(mut g, a, b, zc, hh)
+        cs_collar_deck(mut g, a, b, zc, hh)
+        cs_truck(mut g, 0, 5.04, zc)
+        cs_truck(mut g, 0, -4.95, zc)
+        cs_truck(mut g, 1, 5.04, zc)
+        cs_truck(mut g, 1, -4.95, zc)
+    }
+    cs_guard(mut g, zu)
+    cs_hinge_blocks(mut g)
+    cs_mast(mut g, zl)
+    cs_nose_struts(mut g, zu, zl)
+    cs_traveller(mut g)
+    cs_lower_bracket(mut g)
+    cs_slew(mut g)
+    cs_stair(mut g)
+    g
+}
+
+priv fn cs_o(sd: f64, x: f64, y: f64, z: f64) -> V3 { v3(x - CS_HINGE_X, sd * (y - CS_HINGE_Y), z - ARM_RAILZ) }
+priv fn cs_oc(sd: f64, x: f64) -> V3 { cs_o(sd, x, 8.2, 122.85 + (x + 14.9) * 0.0104) }
+priv fn cs_ic(sd: f64, x: f64) -> V3 { cs_o(sd, x, 4.95, 122.25) }
+priv fn cs_bc(sd: f64, x: f64) -> V3 { cs_o(sd, -10.2, 6.45, 116.25).lerp(cs_o(sd, 1.35, 6.45, 116.3), (x + 10.2) / 11.55) }
+priv fn cs_box(mut g: Geo, sd: f64, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64, m: str, bv: f64) {
+    let p = cs_o(sd, x, y, z)
+    g.m(m)
+    g.cbox(p.x, p.y, p.z, a, b, c, bv)
+}
+priv fn cs_ball(mut g: Geo, p: V3, r: f64) {
+    g.m("arm_black")
+    g.sphere(p.x, p.y, p.z, r, 22, 12)
+}
+
+priv fn cs_chords(mut g: Geo, sd: f64) -> Vec<V3> {
+    let mt = cs_o(sd, -20.4, 1.15, 124.75)
+    let mb = cs_o(sd, -20.4, 1.15, 105.4)
+    let oe = cs_o(sd, -14.9, 8.2, 122.85)
+    let o_e = cs_o(sd, -0.45, 8.2, 123.0)
+    let ia = cs_o(sd, -17.3, 4.9, 122.35)
+    let ib = cs_o(sd, -13.7, 4.9, 122.35)
+    cs_tube(mut g, mb, mt, 0.43, "arm_black", 30)
+    g.cyl(cs_o(sd, -20.4, 1.15, 124.6), cs_o(sd, -20.4, 1.15, 124.9), 0.52, 0.52, 30)
+    let bend = arm_smooth3([cs_o(sd, -20.35, 1.9, 123.9), cs_o(sd, -19.0, 4.6, 123.35), cs_o(sd, -17.0, 7.15, 122.95), oe, cs_oc(sd, -12.5)])
+    g.m("arm_black")
+    g.tube(bend, 0.33, 22)
+    g.cyl(cs_oc(sd, -12.6), o_e, 0.33, 0.33, 26)
+    g.cyl(o_e, o_e.add(v3(0.42, 0.0, 0.0)), 0.37, 0.37, 26)
+    g.tube(arm_smooth3([cs_o(sd, -20.3, 1.6, 122.0), cs_o(sd, -19.0, 3.6, 122.25), ia, cs_o(sd, -15.5, 4.9, 122.35)]), 0.42, 24)
+    g.cyl(cs_o(sd, -15.6, 4.9, 122.35), ib, 0.42, 0.42, 26)
+    g.m("arm_black")
+    g.cyl(cs_o(sd, -14.0, 4.9, 122.35), cs_o(sd, -13.55, 4.9, 122.35), 0.56, 0.56, 30)
+    g.m("eng_dark")
+    for k in 0..14u64 {
+        let a = k.to_f64() * TAU / 14.0
+        let off = v3(0.0, a.cos() * 0.5, a.sin() * 0.5)
+        g.cyl(cs_o(sd, -14.04, 4.9, 122.35).add(off), cs_o(sd, -13.5, 4.9, 122.35).add(off), 0.035, 0.035, 6)
+    }
+    bend
+}
+
+priv fn cs_bottom(mut g: Geo, sd: f64) {
+    let k1 = cs_o(sd, -10.2, 6.45, 116.25)
+    let k2 = cs_o(sd, -12.9, 6.45, 114.85)
+    let bt = cs_o(sd, 1.35, 6.45, 116.3)
+    cs_tube(mut g, k1, bt, 0.45, "arm_black", 30)
+    cs_tube(mut g, k2, k1, 0.43, "arm_black", 28)
+    cs_ball(mut g, k1, 0.455)
+    cs_ball(mut g, k2, 0.45)
+    cs_tube(mut g, k2, cs_o(sd, -20.0, 1.55, 105.75), 0.41, "arm_black", 28)
+    g.m("arm_black")
+    g.cyl(bt, bt.add(v3(0.05, 0.0, 0.0)), 0.48, 0.48, 32)
+    g.m("arm_grey")
+    g.cyl(bt.add(v3(0.05, 0.0, 0.0)), bt.add(v3(0.06, 0.0, 0.0)), 0.43, 0.43, 32)
+    cs_tube(mut g, cs_o(sd, -20.05, 1.45, 106.0), cs_o(sd, -16.2, 4.75, 122.0), 0.37, "arm_black", 26)
+    cs_tube(mut g, cs_o(sd, -20.15, 1.5, 106.2), cs_o(sd, -18.3, 5.6, 122.9), 0.33, "arm_black", 24)
+    cs_tube(mut g, k2, cs_o(sd, -20.2, 1.5, 121.6), 0.30, "arm_black", 22)
+}
+
+priv fn cs_webs(mut g: Geo, sd: f64) {
+    let k2 = cs_o(sd, -12.9, 6.45, 114.85)
+    let o_e = cs_o(sd, -0.45, 8.2, 123.0)
+    let rt = cs_o(sd, 3.35, 4.95, 122.55)
+    cs_tube(mut g, cs_oc(sd, -13.3), k2, 0.31, "arm_black", 22)
+    cs_tube(mut g, cs_ic(sd, -13.0), k2, 0.39, "arm_black", 26)
+    cs_tube(mut g, cs_oc(sd, -10.4), cs_o(sd, -10.3, 6.5, 116.5), 0.33, "arm_black", 22)
+    cs_tube(mut g, cs_ic(sd, -10.4), cs_o(sd, -10.0, 6.4, 116.4), 0.37, "arm_black", 26)
+    cs_tube(mut g, cs_ic(sd, -9.8), cs_bc(sd, -5.35), 0.46, "arm_black", 28)
+    cs_tube(mut g, cs_oc(sd, -5.8), cs_bc(sd, -5.5), 0.25, "arm_black", 22)
+    cs_tube(mut g, cs_ic(sd, -5.6), cs_bc(sd, -5.0), 0.39, "arm_black", 26)
+    cs_tube(mut g, cs_ic(sd, -5.2), cs_bc(sd, -0.45), 0.44, "arm_black", 28)
+    cs_tube(mut g, cs_oc(sd, -0.85), cs_bc(sd, -0.45), 0.29, "arm_black", 22)
+    cs_tube(mut g, cs_ic(sd, -0.1), cs_bc(sd, 0.6), 0.37, "arm_black", 26)
+    cs_tube(mut g, cs_o(sd, 3.0, 4.95, 122.1), cs_bc(sd, 1.0), 0.29, "arm_black", 22)
+    cs_tube(mut g, cs_oc(sd, -13.6), cs_ic(sd, -13.2), 0.22, "arm_black", 22)
+    cs_tube(mut g, cs_oc(sd, -11.5), cs_ic(sd, -8.9), 0.22, "arm_black", 22)
+    cs_tube(mut g, cs_oc(sd, -7.4), cs_ic(sd, -8.7), 0.22, "arm_black", 22)
+    cs_tube(mut g, cs_oc(sd, -5.2), cs_ic(sd, -4.4), 0.22, "arm_black", 22)
+    cs_tube(mut g, cs_oc(sd, -1.2), cs_ic(sd, -3.6), 0.22, "arm_black", 22)
+    cs_tube(mut g, o_e, rt, 0.17, "arm_black", 22)
+    cs_tube(mut g, cs_oc(sd, -14.6), cs_o(sd, -16.4, 4.9, 122.35), 0.24, "arm_black", 22)
+    g.m("arm_black")
+    g.cyl(rt.add(v3(-0.2, sd * 0.1, 0.1)), rt.add(v3(0.32, -sd * 0.02, 0.1)), 0.46, 0.46, 30)
+    let k1 = cs_o(sd, -10.2, 6.45, 116.25)
+    g.with(mt(k2.x, k2.y, k2.z)) { h =>
+        h.m("arm_black")
+        h.cbox(0.25, 0.0, 0.32, 1.5, 0.07, 0.55, 0.02)
+    }
+    g.with(mt(k1.x, k1.y, k1.z)) { h =>
+        h.m("arm_black")
+        h.cbox(0.2, 0.0, 0.32, 1.5, 0.07, 0.55, 0.02)
+    }
+}
+
+priv fn cs_cleats(mut g: Geo, sd: f64, bend: [V3]) {
+    g.m("gse_steel")
+    let x: f64 = -12.4
+    while x < -0.6 {
+        let p = cs_oc(sd, x)
+        g.beam(p.add(v3(0.0, sd * 0.2, 0.30)), p.add(v3(0.12, -sd * 0.16, 0.52)), 0.07, 0.05)
+        x += 0.62
+    }
+    g.m("hose_black")
+    g.cyl(cs_oc(sd, -12.8).add(v3(0.0, 0.0, 0.37)), cs_o(sd, -0.45, 8.2, 123.0).add(v3(0.0, 0.0, 0.37)), 0.05, 0.05, 8)
+    for k in 2..14u64 {
+        let p = bend[k * 2]
+        g.m("pipe_stained")
+        g.cbox(p.x, p.y, p.z + 0.34, 0.16, 0.5, 0.06, 0.01)
+    }
+    cs_ladder_run(mut g, sd, cs_oc(sd, -5.8), cs_bc(sd, -5.5))
+    cs_ladder_run(mut g, sd, cs_oc(sd, -0.85), cs_bc(sd, -0.45))
+    let xx: f64 = -8.6
+    while xx < 0.2 {
+        for dx in [0.0f64, 0.28] {
+            let p = cs_bc(sd, xx + dx)
+            let ring: Vec<V3> = [v3(p.x, p.y + c.x, p.z + c.y) for c in circle(0.475, 20, 0.0, 0.0, 0.0)]
+            g.m("conduit_tan")
+            g.tube(ring, 0.02, 5, Tube { closed: true })
+        }
+        xx += 2.2
+    }
+}
+priv fn cs_ladder_run(mut g: Geo, sd: f64, a: V3, b: V3) {
+    let o = v3(0.0, sd * 0.36, 0.0)
+    g.m("conduit_tan")
+    g.cyl(a.add(o.add(v3(0.12, 0.0, 0.4))), b.add(o.add(v3(0.12, 0.0, -0.2))), 0.03, 0.03, 8)
+    g.m("gse_steel")
+    for i in 1..11u64 {
+        let p = a.lerp(b, i.to_f64() / 11.0)
+        g.cyl(p.add(v3(-0.36, sd * 0.22, 0.0)), p.add(v3(0.36, sd * 0.3, 0.0)), 0.022, 0.022, 6)
+    }
+}
+
+priv fn cs_rail(mut g: Geo, sd: f64) {
+    let r0 = -10.05
+    let r1 = 4.04
+    let rm = (r0 + r1) / 2.0
+    let len = r1 - r0
+    cs_box(mut g, sd, rm, 4.87, 122.5, len, 0.6, 1.02, "rail_pale", 0.03)
+    cs_box(mut g, sd, rm, 4.87, 123.06, len - 0.06, 0.5, 0.1, "steel_cast", 0.015)
+    cs_box(mut g, sd, rm, 4.87, 123.135, len - 0.3, 0.36, 0.07, "rubber", 0.015)
+    cs_box(mut g, sd, r1 + 0.03, 4.87, 122.5, 0.06, 0.66, 1.1, "white_paint", 0.01)
+    cs_box(mut g, sd, rm, 4.87, 121.9, len - 0.2, 0.7, 0.14, "arm_black", 0.02)
+    cs_box(mut g, sd, (-13.6 + 3.5) / 2.0, 5.52, 122.35, 17.1, 0.5, 0.95, "arm_black", 0.03)
+    let x: f64 = -9.4
+    while x < 3.6 {
+        cs_box(mut g, sd, x, 5.22, 122.4, 0.3, 0.16, 0.7, "eng_dark", 0.02)
+        for z in [122.15f64, 122.7] {
+            let p = cs_o(sd, x + 0.62, 4.565, z)
+            g.m("eng_dark")
+            g.cyl(p, v3(p.x, p.y - sd * 0.02, p.z), 0.035, 0.03, 6)
+        }
+        x += 1.45
+    }
+    cs_box(mut g, sd, r1 - 0.9, 5.35, 123.25, 1.7, 0.5, 0.4, "arm_black", 0.05)
+    g.m("eng_dark")
+    g.cyl(cs_o(sd, 1.6, 5.35, 123.3), cs_o(sd, 3.9, 5.35, 123.3), 0.13, 0.13, 16)
+    cs_box(mut g, sd, 3.6, 4.95, 121.72, 0.7, 0.8, 0.1, "conduit_tan", 0.02)
+    let a = cs_o(sd, -10.1, 4.87, 122.5)
+    let b = cs_o(sd, -13.4, 4.9, 122.4)
+    g.m("steel_bright")
+    g.cyl(a, a.lerp(b, 0.55), 0.11, 0.11, 18)
+    g.m("arm_grey")
+    g.cyl(a.lerp(b, 0.45), b, 0.2, 0.2, 22)
+}
+
+priv fn cs_deck(mut g: Geo, sd: f64) {
+    let x: f64 = -13.0
+    while x < -0.8 {
+        cs_box(mut g, sd, x + 0.62, 6.75, 122.48, 1.14, 1.15, 0.05, "deck_pale", 0.005)
+        cs_box(mut g, sd, x, 6.6, 122.36, 0.12, 3.0, 0.16, "arm_black", 0.02)
+        x += 1.32
+    }
+    for y in [6.12f64, 7.38] { cs_box(mut g, sd, -6.9, y, 122.42, 12.6, 0.1, 0.2, "arm_black", 0.02) }
+    cs_tube(mut g, cs_o(sd, -13.2, 5.95, 122.62), cs_o(sd, -0.8, 5.95, 122.62), 0.07, "hose_black", 8)
+    cs_tube(mut g, cs_o(sd, -13.2, 7.62, 122.62), cs_o(sd, -0.8, 7.62, 122.62), 0.06, "gse_steel", 8)
+    cs_tube(mut g, cs_o(sd, -13.2, 7.78, 122.62), cs_o(sd, -0.8, 7.78, 122.62), 0.05, "hose_black", 8)
+    cs_box(mut g, sd, -11.2, 6.2, 121.9, 2.4, 0.08, 0.08, "white_paint", 0.02)
+    for xx in [-12.3f64, -11.2, -10.1] { cs_box(mut g, sd, xx, 6.14, 122.12, 0.07, 0.1, 0.5, "white_paint", 0.02) }
+    for xx in [-11.4f64, -2.45] {
+        let p = cs_oc(sd, xx).add(v3(0.0, 0.0, 0.3))
+        g.m("arm_black")
+        g.cyl(p, p.add(v3(0.0, 0.0, 0.5)), 0.11, 0.11, 12)
+        g.m("white_paint")
+        g.cyl(p.add(v3(0.0, 0.0, 0.4)), p.add(v3(0.0, 0.0, 1.75)), 0.085, 0.085, 14)
+        g.m("gse_steel")
+        g.pipe([p.add(v3(0.12, 0.0, 0.5)), p.add(v3(0.24, 0.0, 0.9)), p.add(v3(0.18, 0.0, 1.3)), p.add(v3(0.09, 0.0, 1.6))], 0.02, 0.1, 6)
+    }
+}
+
+priv fn cs_platform(mut g: Geo, sd: f64) {
+    let x = -4.6
+    let y = 7.25
+    let z = 121.62
+    cs_box(mut g, sd, x, y, z, 2.7, 1.25, 0.1, "deck_pale", 0.01)
+    for s in [-1.0f64, 1.0] { cs_box(mut g, sd, x, y + s * 0.62, z + 0.06, 2.75, 0.07, 0.26, "white_paint", 0.01) }
+    g.m("white_paint")
+    g.railing([cs_o(sd, x - 1.3, y - 0.55, z + 0.05), cs_o(sd, x + 1.3, y - 0.55, z + 0.05), cs_o(sd, x + 1.3, y + 0.55, z + 0.05), cs_o(sd, x - 1.3, y + 0.55, z + 0.05)], 0.95, Rail { closed: true, sp: 0.9 })
+    cs_box(mut g, sd, x - 0.8, y + 0.3, z + 0.75, 0.8, 0.4, 0.6, "white_panel", 0.02)
+    g.m("light_warm")
+    g.cyl(cs_o(sd, x + 0.9, y, z - 0.04), cs_o(sd, x + 0.9, y, z - 0.14), 0.11, 0.13, 12)
+    for a in [-1.2f64, 1.2] {
+        for b in [-0.55f64, 0.55] {
+            g.m("gse_steel")
+            g.cyl(cs_o(sd, x + a, y + b, z), cs_o(sd, x + a * 0.9, 7.6 + b * 0.4, 122.7), 0.035, 0.035, 6)
+        }
+    }
+}
+
+priv fn cs_stabiliser(mut g: Geo, sd: f64) {
+    let p = cs_bc(sd, 0.35)
+    let q = cs_o(sd, 0.35, 6.45, 111.2)
+    g.m("arm_black")
+    g.cbox(p.x, p.y, p.z - 0.75, 0.5, 0.5, 1.0, 0.04)
+    g.m("gse_steel")
+    g.cbox(p.x, p.y, (p.z + q.z) / 2.0 - 0.5, 0.3, 0.32, 3.8, 0.03)
+    g.m("white_panel")
+    g.cbox(p.x - 0.12, p.y + sd * 0.1, cs_o(sd, 0.0, 0.0, 113.1).z, 0.62, 0.5, 0.95, 0.03)
+    g.m("conduit_tan")
+    g.pipe([p.add(v3(0.2, sd * 0.3, 0.3)), p.add(v3(0.26, sd * 0.3, -0.9)), q.add(v3(0.22, sd * 0.24, 1.4)), q.add(v3(0.2, sd * 0.1, 0.3))], 0.035, 0.2, 8)
+    g.m("gusset_white")
+    g.cbox(q.x + 0.1, q.y, q.z, 0.95, 0.5, 0.22, 0.04)
+    g.m("steel_bright")
+    g.cyl(q.add(v3(0.0, 0.0, 0.1)), q.add(v3(0.0, 0.0, 0.9)), 0.1, 0.1, 16)
+    cs_tube(mut g, cs_bc(sd, -6.9).add(v3(0.0, 0.0, -0.3)), q.add(v3(-0.2, 0.0, 1.55)), 0.115, "arm_grey", 16)
+}
+
+priv fn cs_arm_hoses(mut g: Geo, sd: f64) {
+    g.m("hose_black")
+    for k in 0..4u64 {
+        let kf = k.to_f64()
+        g.tube(arm_smooth3([
+            cs_o(sd, -13.4, 5.8 + kf * 0.1, 121.9),
+            cs_o(sd, -10.5, 6.0 + kf * 0.1, 121.6 - 0.1 * kf),
+            cs_o(sd, -6.5, 5.9 + kf * 0.1, 121.75),
+            cs_o(sd, -2.5, 6.0 + kf * 0.1, 121.55),
+            cs_o(sd, 1.8, 5.8 + kf * 0.08, 121.8),
+        ]), 0.04, 7)
+    }
+    for x in [-7.8f64, -2.9, 1.4] {
+        let p = cs_o(sd, x, 5.93, 121.74)
+        g.m("hose_black")
+        g.tube(arm_smooth3([p, p.add(v3(0.2, 0.0, -0.7)), p.add(v3(0.65, 0.0, -0.65)), p.add(v3(0.8, 0.0, 0.0))]), 0.045, 7)
+        g.m("clamp_dark")
+        for d in [0.0f64, 0.8] { g.cbox(p.x + d, p.y, p.z, 0.1, 0.42, 0.16, 0.01) }
+    }
+}
+
+/// One chopstick. sd = +1 / -1; origin at the hinge so the arm can swing; z = 0 at the rail top.
+pub fn chopstick(sd: f64) -> Geo {
+    let g = Geo.new(if sd > 0.0 { "Chopstick_A" } else { "Chopstick_B" })
+    let bend = cs_chords(mut g, sd)
+    cs_bottom(mut g, sd)
+    cs_webs(mut g, sd)
+    cs_cleats(mut g, sd, bend)
+    cs_rail(mut g, sd)
+    cs_deck(mut g, sd)
+    cs_platform(mut g, sd)
+    cs_stabiliser(mut g, sd)
+    cs_arm_hoses(mut g, sd)
+    g
+}
+
+/// Hoist ropes hanging from the crown sheaves; origin at the top so they can be shortened in z.
+pub fn hoist_cables(z_rail: f64) -> Geo {
+    let g = Geo.new("Hoist_Cables")
+    let len = CS_CABLE_TOP - z_rail - CS_CABLE_LOW
+    g.m("cable")
+    for s in [-1.0f64, 1.0] {
+        for i in 0..2u64 {
+            for x in [-20.72f64, -20.28] {
+                let y = s * 1.25 - 0.14 + i.to_f64() * 0.28
+                g.cyl(v3(x, y, -len), v3(x, y, 0.0), 0.062, 0.062, 10)
+            }
+        }
+    }
+    g
+}
+
+/// Vertical guide cables beside the tower, with welded anchors at both ends.
+pub fn guide_cables() -> Geo {
+    let g = Geo.new("Guide_Cables")
+    g.m("cable")
+    g.cyl(v3(-34.6, -8.7, 14.0), v3(-34.6, -8.7, 141.0), 0.025, 0.025, 6)
+    g.cyl(v3(-31.0, 8.6, 14.0), v3(-31.0, 8.6, 141.0), 0.025, 0.025, 6)
+    cs_guide_anchor(mut g, v2(-31.0, 8.6), v2(-30.95, 8.2), 141.0)
+    cs_guide_anchor(mut g, v2(-34.6, -8.7), v2(-34.1, -9.05), 141.0)
+    cs_guide_anchor(mut g, v2(-31.0, 8.6), v2(-32.4, 6.8), 14.0)
+    cs_guide_anchor(mut g, v2(-34.6, -8.7), v2(-33.5, -7.7), 14.0)
+    g
+}
+priv fn cs_guide_anchor(mut g: Geo, a: V2, b: V2, z: f64) {
+    g.m("tower_steel")
+    g.beam(v3(a.x, a.y, z), v3(b.x, b.y, z), 0.12, 0.16, v3(0.0, 0.0, 1.0), 0.08)
+    g.m("steel_cast")
+    g.cyl(v3(a.x, a.y, z - 0.16), v3(a.x, a.y, z + 0.16), 0.06, 0.06, 10)
+}
+
+/// Chopstick assembly at rail height RAILZ with the arms closed, plus hoist and guide cables.
+pub fn build_chopsticks(mut s: Scene) -> i32 {
+    let root = s.node("arms", -1)
+    let assembly = s.node("Chopstick_Assembly", root, -1, mt(0.0, 0.0, ARM_RAILZ))
+    s.one(assembly, carriage())
+    let ia = s.geo(chopstick(1.0))
+    s.node("Chopstick_A", assembly, ia, mt(CS_HINGE_X, CS_HINGE_Y, 0.0))
+    let ib = s.geo(chopstick(-1.0))
+    s.node("Chopstick_B", assembly, ib, mt(CS_HINGE_X, -CS_HINGE_Y, 0.0))
+    let ih = s.geo(hoist_cables(ARM_RAILZ))
+    s.node("Hoist_Cables", root, ih, mt(0.0, 0.0, CS_CABLE_TOP))
+    s.one(root, guide_cables())
+    root
+}

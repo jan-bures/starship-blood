@@ -1,0 +1,1 @@
+Package { name: "tools", entry: "tools.main", deps: [Dep { name: "geo" }, Dep { name: "codec" }] }

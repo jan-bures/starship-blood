@@ -1,0 +1,571 @@
+namespace geo
+
+// Fittings on the leeward side of the ship. Azimuths are offsets from 180 degrees, heights in metres above the skirt.
+
+const SHIPDET_RW: f64 = 17.3
+
+struct ShipdetRcs { d: f64 = 0.0, oval: f64 = 0.0, plug: bool = true, bronze: bool = false, bolts: u64 = 0 }
+
+/// Flush reaction-control thrusters and vents: weld ring, recessed throat and a petalled plug or open throat.
+priv fn shipdet_rcs(mut g: Geo, az: f64, z: f64, r: f64, o: ShipdetRcs) {
+    let oval = if o.oval != 0.0 { o.oval } else { 1.0 }
+    g.with(on_hull(az, z, o.d).mul(ry(90.0))) { h =>
+        // local z = outward, local x = down
+        h.with(ms(oval, 1.0, 1.0)) { k =>
+            k.m("steel_panel")
+            k.revolve([v2(r * 1.30, -0.02), v2(r * 1.30, 0.003), v2(r * 1.24, 0.008), v2(r * 1.10, 0.009), v2(r * 1.05, 0.016), v2(r * 0.99, 0.018), v2(r * 0.95, 0.012), v2(r * 0.93, 0.0045)], 44)
+            k.m("dark_hole")
+            k.revolve([v2(r * 0.95, 0.0045), v2(0.0, 0.0045)], 44)
+            if o.plug {
+                k.m(if o.bronze { "steel_warm" } else { "steel_bright" })
+                let plug: [V2; 5] = [v2(r * 0.74, 0.0055), v2(r * 0.66, 0.013), v2(r * 0.50, 0.020), v2(r * 0.30, 0.024), v2(r * 0.20, 0.022)]
+                k.revolve_x(plug, [], 64, Rev {}, { a => a / 360.0 }, { _, s => s }, { a, i, _ => if i < 3u64 { 0.10 * r * (8.0 * a * D2R).cos() } else { 0.0 } })
+                k.m("dark_hole")
+                k.revolve([v2(r * 0.20, 0.0225), v2(0.0, 0.0225)], 24)
+                k.m("steel_cast")
+                k.cyl(v3(0.0, 0.0, 0.022), v3(0.0, 0.0, 0.030), r * 0.09, r * 0.08, 12)
+            } else {
+                k.m("duct_dark")
+                k.revolve([v2(r * 0.80, 0.0055), v2(r * 0.70, 0.0065), v2(r * 0.55, 0.0055)], 40)
+            }
+        }
+        if o.bolts > 0 {
+            h.m("steel_bright")
+            for i in 0..o.bolts {
+                let a = TAU * i.to_f64() / o.bolts.to_f64()
+                let x = a.cos() * r * 1.17 * oval
+                let y = a.sin() * r * 1.17
+                h.cyl(v3(x, y, 0.008), v3(x, y, 0.015), 0.006, 0.0055, 6, Cyl { cap0: false })
+            }
+        }
+    }
+}
+
+/// Octagonal doubler plate outline with clipped corners.
+priv fn shipdet_octo(w: f64, h: f64, c: f64) -> Vec<V2> {
+    [v2(-w / 2.0 + c, -h / 2.0), v2(w / 2.0 - c, -h / 2.0), v2(w / 2.0, -h / 2.0 + c), v2(w / 2.0, h / 2.0 - c), v2(w / 2.0 - c, h / 2.0), v2(-w / 2.0 + c, h / 2.0), v2(-w / 2.0, h / 2.0 - c), v2(-w / 2.0, -h / 2.0 + c)]
+}
+
+/// Wedge-shaped camera housing: sloped face looking down (or up with s = -1).
+priv fn shipdet_wedge(mut g: Geo, az: f64, z: f64, w: f64, h: f64, d: f64, s: f64, mat: str) {
+    g.with(on_hull(az, z, 0.0)) { k =>
+        k.m("steel_cast")
+        k.cbox(0.004, 0.0, 0.0, 0.010, w * 1.25, h * 1.2, 0.003)
+        k.m(mat)
+        let y0 = -w / 2.0
+        let y1 = w / 2.0
+        let base: [V2; 5] = [v2(0.0, -h / 2.0), v2(d * 0.55, -h / 2.0), v2(d, -h * 0.12), v2(d, h * 0.16), v2(0.0, h / 2.0)]
+        let a: Vec<V2> = []
+        for p in base { a.push(v2(p.x, p.y * s)) }
+        for i in 0..5u64 {
+            let p = a[i]
+            let q = a[(i + 1) % 5]
+            let f: [V3; 4] = [v3(p.x, y0, p.y), v3(q.x, y0, q.y), v3(q.x, y1, q.y), v3(p.x, y1, p.y)]
+            k.poly_if(f, s > 0.0)
+        }
+        let l: Vec<V3> = []
+        let r: Vec<V3> = []
+        for p in a {
+            l.push(v3(p.x, y0, p.y))
+            r.push(v3(p.x, y1, p.y))
+        }
+        k.poly_if(l, s <= 0.0)
+        k.poly_if(r, s > 0.0)
+        let p1 = v3(a[1].x, 0.0, a[1].y)
+        let p2 = v3(a[2].x, 0.0, a[2].y)
+        let c = p1.add(p2).mul(0.5)
+        let n = v3(0.38 * h, 0.0, -s * d * 0.45).norm()
+        let mw = w.min(h)
+        k.m("eng_dark")
+        k.cyl(c.mad(n, -0.004), c.mad(n, 0.008), mw * 0.27, mw * 0.25, 24)
+        k.m("dark_hole")
+        k.cyl(c.mad(n, 0.008), c.mad(n, 0.009), mw * 0.19, mw * 0.19, 24)
+        k.m("steel_bright")
+        for y in [-1.0f64, 1.0] {
+            for e in [-1.0f64, 1.0] {
+                k.cyl(v3(0.009, y * w * 0.57, e * h * 0.5), v3(0.016, y * w * 0.57, e * h * 0.5), 0.009, 0.008, 6)
+            }
+        }
+    }
+}
+
+priv fn shipdet_near(a: f64, l: [V2]) -> bool {
+    for p in l { if (a - p.x).abs() < p.y { return true } }
+    false
+}
+
+/// Row of welded ribs at height zc, skipped near the raceways and other fittings.
+priv fn shipdet_ribs(mut g: Geo, zc: f64, h: f64, step: f64, a0: f64, a1: f64, w: f64, d: f64, skip: [V2]) {
+    let a = a0
+    while a <= a1 {
+        if !shipdet_near(a, skip) {
+            g.m("steel_panel")
+            g.with(radial(SR, a, zc)) { k =>
+                k.cbox(d / 2.0, 0.0, 0.0, d, w, h, 0.009)
+                k.m("dark_hole")
+                k.box(0.002, w * 1.3, 0.0, 0.005, 0.012, h * 0.8)
+            }
+        }
+        a += step
+    }
+}
+
+/// Louvre slot of an engine-section vent, built in a radial frame.
+priv fn shipdet_slot1(mut g: Geo, a: f64, z: f64, h: f64, w: f64) {
+    g.m("steel_cast")
+    g.with(radial(SR, a, z)) { k =>
+        for y in [-1.0f64, 1.0] {
+            k.cbox(0.006, y * (w / 2.0 + 0.008), 0.0, 0.014, 0.012, h + 0.03, 0.003)
+        }
+        k.cbox(0.006, 0.0, h / 2.0 + 0.01, 0.014, w + 0.02, 0.012, 0.003)
+        k.cbox(0.006, 0.0, -h / 2.0 - 0.01, 0.014, w + 0.02, 0.012, 0.003)
+        k.m("dark_hole")
+        k.box(0.003, 0.0, 0.0, 0.004, w, h)
+    }
+}
+
+/// Propellant transfer docking drogue: steel can, dark cone, guide tab with label.
+priv fn shipdet_drogue(mut g: Geo, a: f64, z: f64, dl: f64) {
+    g.with(basis(v3(0.0, 0.0, 1.0), v3(0.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0), cylp(SR - 0.15, a, z))) { h =>
+        h.m("steel_smooth")
+        h.revolve([v2(0.0, -0.52), v2(0.10, -0.52), v2(0.34, -0.505), v2(0.45, -0.47), v2(0.485, -0.42), v2(0.47, dl - 0.30), v2(0.462, dl - 0.24), v2(0.41, dl - 0.13), v2(0.392, dl - 0.115), v2(0.36, dl - 0.11)], 56)
+        h.m("steel_cast")
+        h.torus(0.47, 0.008, dl - 0.27, 56, 6)
+        h.torus(0.476, 0.008, 0.12, 56, 6)
+        h.torus(0.486, 0.012, -0.40, 48, 6)
+        if z < 10.0 {
+            h.m("steel_cast")
+            h.cyl(v3(0.0, 0.0, -0.56), v3(0.0, 0.0, -0.51), 0.075, 0.075, 20)
+            h.cbox(0.18, 0.02, -0.53, 0.10, 0.07, 0.05, 0.01)
+            h.m("steel_bright")
+            h.bolt_circle(0.40, 20, 0.011, 0.010, -0.492)
+        }
+        h.m("drogue")
+        h.revolve([v2(0.375, dl - 0.115), v2(0.392, dl - 0.112), v2(0.398, dl - 0.09), v2(0.398, dl - 0.02), v2(0.390, dl - 0.004), v2(0.372, dl), v2(0.352, dl - 0.002), v2(0.335, dl - 0.014), v2(0.20, dl - 0.15), v2(0.075, dl - 0.262), v2(0.066, dl - 0.266), v2(0.06, dl - 0.285)], 64)
+        h.m("steel_cast")
+        h.revolve([v2(0.066, dl - 0.266), v2(0.052, dl - 0.262), v2(0.05, dl - 0.30)], 24)
+        h.m("dark_hole")
+        h.revolve([v2(0.052, dl - 0.29), v2(0.0, dl - 0.29)], 24)
+        h.m("steel_cast")
+        h.cyl(v3(0.0, 0.0, dl - 0.29), v3(0.0, 0.0, dl - 0.268), 0.016, 0.014, 12)
+        h.m("steel_bright")
+        h.bolt_circle(0.372, 8, 0.012, 0.010, dl - 0.002)
+        h.m("drogue")
+        h.prism([v2(-0.30, -0.215), v2(-0.30, 0.215), v2(-0.60, 0.105), v2(-0.64, 0.09), v2(-0.64, -0.09), v2(-0.60, -0.105)], dl - 0.075, dl - 0.025)
+        h.m("white_paint")
+        h.box(-0.555, 0.0, dl - 0.022, 0.135, 0.078, 0.004)
+        h.m("black_paint")
+        for k in 0..3u64 { h.box(-0.52 - k.to_f64() * 0.03, 0.0, dl - 0.0195, 0.008, 0.055, 0.001) }
+    }
+    g.m("steel_cast")
+    wrap_plate(mut g, circle(if z > 10.0 { 0.52 } else { 0.60 }, 36, 0.0, 0.0, 0.0), SR, a, z, 0.0, 0.010)
+    plate_bolts(mut g, circle(if z > 10.0 { 0.50 } else { 0.565 }, 28, 0.0, 0.0, 0.0), SR, a, z, 0.010, 0.010, 0.008)
+}
+
+/// Rotated octagon of a round vent plate, symmetric in x and y so clipping cannot split a key vertex.
+priv fn shipdet_big_outline(rad: f64) -> Vec<V2> {
+    let c = (PI / 8.0).cos()
+    let s = (PI / 8.0).sin()
+    let x = rad * c
+    let y = rad * s
+    [v2(x, y), v2(y, x), v2(-y, x), v2(-x, y), v2(-x, -y), v2(-y, -x), v2(y, -x), v2(x, -y)]
+}
+
+/// Large round vent and access port: round plate with an open throat.
+priv fn shipdet_big(mut g: Geo, a: f64, z: f64, r: f64) {
+    g.m("steel_panel")
+    wrap_plate(mut g, shipdet_big_outline(r * 1.62), SR, a, z, 0.0, 0.005)
+    shipdet_rcs(mut g, a, z, r, ShipdetRcs { d: 0.005, plug: false, bolts: 28 })
+}
+
+/// Ship quick disconnect: umbilical plate between guide rods.
+priv fn shipdet_side_qd(mut g: Geo, side: f64) {
+    let x = 0.06
+    g.with(radial(SR, 180.0 + side * 3.9, 4.17).mul(ms(1.0, 1.0, 0.90))) { h =>
+        h.m("steel_cast")
+        h.cbox(0.012, 0.0, 0.0, 0.024, 0.50, 1.34, 0.008)
+        h.m("steel_panel")
+        h.with(ry(90.0).mul(mt(0.0, 0.0, 0.02))) { k =>
+            k.prism(round_rect(1.24, 0.42, 0.085, 6), 0.0, 0.04)
+        }
+        h.m("steel_bright")
+        for p in edge_pts(0.36, 1.16, 3, 8) {
+            h.cyl(v3(x, p.x, p.y), v3(x + 0.008, p.x, p.y), 0.010, 0.009, 6, Cyl { cap0: false })
+        }
+        h.m("gse_steel")
+        h.box(x + 0.003, -0.02, 0.44, 0.006, 0.22, 0.17)
+        h.m("steel_cast")
+        h.cbox(x + 0.015, side * -0.14, 0.43, 0.03, 0.07, 0.13, 0.008)
+        h.m("dark_hole")
+        h.cyl(v3(x, side * 0.13, 0.10), v3(x + 0.002, side * 0.13, 0.10), 0.042, 0.042, 24)
+        if side < 0.0 {
+            h.m("red_cap")
+            h.cyl(v3(x, -0.06, 0.25), v3(x + 0.006, -0.06, 0.25), 0.058, 0.058, 24)
+            h.box(x + 0.003, 0.06, 0.20, 0.006, 0.05, 0.24)
+        } else {
+            h.m("eng_dark")
+            for i in 0..2u64 {
+                for j in 0..3u64 {
+                    h.cyl(v3(x, -0.09 + j.to_f64() * 0.085, 0.22 + i.to_f64() * 0.085), v3(x + 0.018, -0.09 + j.to_f64() * 0.085, 0.22 + i.to_f64() * 0.085), 0.024, 0.020, 14)
+                }
+            }
+        }
+        h.m("gse_steel")
+        h.cbox(x + 0.02, 0.02, 0.10, 0.04, 0.12, 0.07, 0.01)
+        h.m("steel_cast")
+        h.cyl(v3(x, 0.0, -0.14), v3(x + 0.05, 0.0, -0.14), 0.155, 0.145, 36)
+        h.m("steel_bright")
+        h.cyl(v3(x + 0.05, 0.0, -0.14), v3(x + 0.10, 0.0, -0.14), 0.105, 0.10, 32)
+        h.m("dark_hole")
+        h.cyl(v3(x + 0.10, 0.0, -0.14), v3(x + 0.102, 0.0, -0.14), 0.078, 0.078, 28)
+        h.m("steel_bright")
+        for i in 0..12u64 {
+            let t = i.to_f64() * 30.0 * D2R
+            h.cyl(v3(x + 0.05, 0.127 * t.cos(), -0.14 + 0.127 * t.sin()), v3(x + 0.062, 0.127 * t.cos(), -0.14 + 0.127 * t.sin()), 0.009, 0.008, 6)
+        }
+        for y in [-1.0f64, 1.0] {
+            h.m("eng_dark")
+            h.pipe([v3(x, y * 0.17, -0.05), v3(x + 0.06, y * 0.17, -0.07), v3(x + 0.06, y * 0.17, -0.21), v3(x, y * 0.17, -0.23)], 0.009, 0.02, 6)
+        }
+        h.m("steel_cast")
+        h.cbox(x + 0.012, 0.0, -0.44, 0.024, 0.18, 0.14, 0.008)
+        for y in [-0.05f64, 0.05] {
+            h.m("dark_hole")
+            h.cyl(v3(x + 0.024, y, -0.44), v3(x + 0.026, y, -0.44), 0.022, 0.022, 16)
+        }
+        h.m("steel_bright")
+        for y in [-0.245f64, 0.245] {
+            for y2 in [-0.016f64, 0.016] {
+                h.cyl(v3(0.075, y + y2, -0.95), v3(0.075, y + y2, 0.80), 0.0085, 0.0085, 8)
+            }
+            for z in [-0.93f64, -0.6, -0.2, 0.2, 0.55, 0.78] {
+                h.m("steel_cast")
+                h.cbox(0.04, y, z, 0.08, 0.05, 0.035, 0.006)
+                h.m("steel_bright")
+            }
+        }
+    }
+}
+
+/// Flush antenna panel on each side of the nose.
+priv fn shipdet_antenna(mut g: Geo, side: f64) {
+    g.with(on_hull(180.0 + side * 30.8, 40.21, 0.0)) { h =>
+        h.m("steel_panel")
+        h.cbox(0.0, 0.0, 0.0, 0.035, 0.66, 0.99, 0.012)
+        h.m("dark_panel")
+        h.cbox(0.022, 0.0, 0.0, 0.03, 0.55, 0.87, 0.014)
+        h.m("steel_bright")
+        for p in edge_pts(0.60, 0.93, 4, 6) {
+            h.cyl(v3(0.017, p.x, p.y), v3(0.024, p.x, p.y), 0.008, 0.007, 6, Cyl { cap0: false })
+        }
+    }
+}
+
+struct ShipdetMark { a: Vec<V2>, b: Vec<V2>, cap: Vec<V2>, n: u64 }
+
+/// The X mark, traced from the reference outline (800 units wide, y down): two edges of every piece and the straight cap at its start.
+priv fn shipdet_marks() -> Vec<ShipdetMark> {
+    let o: Vec<ShipdetMark> = []
+    let a1: Vec<V2> = [v2(-0.4, 556.0), v2(3.0, 551.8), v2(35.0, 522.7), v2(68.0, 495.7), v2(116.0, 460.7), v2(151.0, 437.8), v2(196.0, 410.7), v2(231.0, 391.7), v2(255.0, 379.5), v2(282.0, 366.6), v2(341.0, 340.7), v2(385.0, 323.6), v2(449.0, 301.6), v2(503.0, 285.7), v2(578.0, 266.8), v2(631.0, 255.8), v2(688.0, 245.7), v2(729.0, 239.7), v2(769.0, 234.7), v2(797.0, 231.5), v2(798.0, 231.7)]
+    let b1: Vec<V2> = [v2(95.0, 567.4), v2(122.0, 540.8), v2(163.0, 504.7), v2(197.0, 477.7), v2(240.0, 446.7), v2(272.0, 425.7), v2(313.0, 400.8), v2(351.0, 379.8), v2(401.0, 354.7), v2(443.0, 335.7), v2(482.0, 319.8), v2(514.0, 307.7), v2(551.0, 294.8), v2(586.0, 283.6), v2(642.0, 267.7), v2(682.0, 257.8), v2(744.0, 244.6), v2(765.0, 240.7), v2(798.0, 235.5), v2(799.4, 234.0)]
+    let c1: Vec<V2> = [v2(-0.4, 556.0), v2(7.0, 567.4), v2(95.0, 567.4)]
+    o.push(ShipdetMark { a: a1, b: b1, cap: c1, n: 44 })
+    let a2: Vec<V2> = [v2(7.3, 360.0), v2(13.0, 364.4), v2(115.0, 438.6)]
+    let b2: Vec<V2> = [v2(109.0, 349.7), v2(175.0, 397.7), v2(181.6, 403.0)]
+    let c2: Vec<V2> = [v2(7.3, 360.0), v2(13.0, 349.7), v2(109.0, 349.7)]
+    o.push(ShipdetMark { a: a2, b: b2, cap: c2, n: 8 })
+    let a3: Vec<V2> = [v2(292.0, 567.5), v2(198.0, 499.3)]
+    let b3: Vec<V2> = [v2(394.4, 559.0), v2(391.0, 555.8), v2(253.0, 454.7)]
+    let c3: Vec<V2> = [v2(292.0, 567.5), v2(390.0, 567.5), v2(394.4, 559.0)]
+    o.push(ShipdetMark { a: a3, b: b3, cap: c3, n: 10 })
+    o
+}
+
+priv fn shipdet_dist(l: [V2]) -> Vec<f64> {
+    let d: Vec<f64> = [0.0]
+    for i in 1..l.len() {
+        d.push(d[i - 1] + hyp(l[i].x - l[i - 1].x, l[i].y - l[i - 1].y))
+    }
+    d
+}
+
+priv fn shipdet_along(l: [V2], d: [f64], t: f64) -> V2 {
+    let s = t * d[d.len() - 1]
+    let i = 1u64
+    while i < l.len() - 1 && d[i] < s { i += 1 }
+    let k = ((s - d[i - 1]) / (d[i] - d[i - 1])).min(1.0)
+    v2(l[i - 1].x + (l[i].x - l[i - 1].x) * k, l[i - 1].y + (l[i].y - l[i - 1].y) * k)
+}
+
+/// Turns a traced polygon so that it runs outward on the hull.
+priv fn shipdet_outward(p: [V2]) -> Vec<V2> {
+    let area = 0.0
+    let n = p.len()
+    for i in 0..n {
+        let q = p[(i + 1) % n]
+        area += p[i].x * q.y - q.x * p[i].y
+    }
+    let o: Vec<V2> = []
+    if area > 0.0 {
+        for i in 0..n { o.push(p[n - 1 - i]) }
+    } else {
+        for i in 0..n { o.push(p[i]) }
+    }
+    o
+}
+
+priv fn shipdet_logo_x(x: f64, y: f64, zc: f64, k: f64) -> V3 {
+    let u = 1.89 / 800.0
+    surf(180.0 + k * ((x * u) - 0.62) / ship_r(zc) / D2R, zc + k * (399.5 - y) * u, 0.006)
+}
+
+/// All fittings on the leeward side of the ship.
+pub fn ship_details() -> Geo {
+    let g = Geo.new("Ship_Details")
+    let rw: [V2; 2] = [v2(180.0 - SHIPDET_RW, 7.0), v2(180.0 + SHIPDET_RW, 7.0)]
+    let lowr: [V2; 2] = [v2(180.0 - SHIPDET_RW, 5.9), v2(180.0 + SHIPDET_RW, 5.9)]
+    shipdet_ribs(mut g, 31.64, 0.80, 2.4, 106.0, 254.0, 0.058, 0.024, rw)
+    shipdet_ribs(mut g, 22.40, 0.40, 2.2, 106.0, 254.0, 0.05, 0.02, lowr)
+    shipdet_ribs(mut g, 22.06, 0.15, 2.2, 107.0, 253.0, 0.05, 0.018, lowr)
+    shipdet_ribs(mut g, 5.485, 0.83, 1.75, 106.0, 254.0, 0.046, 0.024, lowr)
+    shipdet_ribs(mut g, 1.88, 0.14, 1.2, 100.0, 260.0, 0.055, 0.016, [v2(153.5, 1.2), v2(206.5, 1.2)])
+    for z in [4.99f64, 4.22, 3.91, 5.98, 32.10, 31.18] {
+        let lo = z < 6.5
+        let e = if lo { 102.0 } else { 105.0 }
+        let segs: [[f64; 2]; 3] = [
+            [e, 180.0 - SHIPDET_RW - 6.3],
+            [180.0 - SHIPDET_RW + 6.3, 180.0 + SHIPDET_RW - 6.3],
+            [180.0 + SHIPDET_RW + 6.3, 360.0 - e],
+        ]
+        for seg in segs {
+            let a0 = seg[0]
+            let a1 = seg[1]
+            if z < 4.6 && a0 > 160.0 && a1 < 200.0 { continue }
+            let p: Vec<V3> = []
+            let n = ((a1 - a0) / 2.0).ceil()
+            for i in 0..=n.to_u64() {
+                let t = i.to_f64() / n
+                p.push(cylp(SR + 0.012, a0 + (a1 - a0) * t, z))
+            }
+            g.m("steel_cast")
+            g.tube(p, if z > 4.1 && z < 4.3 { 0.02 } else { 0.012 }, 6)
+        }
+    }
+    let no_s: [V2; 3] = [v2(180.0 - SHIPDET_RW, 7.4), v2(180.0 + SHIPDET_RW, 7.4), v2(180.0, 9.8)]
+    let a: f64 = 109.0
+    while a <= 251.0f64 {
+        if !shipdet_near(a, no_s) && !shipdet_near(a, [v2(129.0, 2.6), v2(231.0, 2.6)]) {
+            shipdet_slot1(mut g, a, 4.57, 0.55, 0.048)
+        }
+        a += 3.75
+    }
+    a = 107.0
+    while a <= 253.0f64 {
+        if !shipdet_near(a, no_s) && !shipdet_near(a, [v2(140.2, 8.3), v2(219.8, 8.3)]) {
+            shipdet_slot1(mut g, a, 4.065, 0.2, 0.04)
+        }
+        a += 1.9
+    }
+    for side in [-1.0f64, 1.0] {
+        shipdet_wedge(mut g, 180.0 + side * 51.0, 4.42, 0.24, 0.30, 0.17, 1.0, "black_paint")
+    }
+    // payload door slot (dispenser for the satellites)
+    let pz = 34.92
+    let slot = round_rect(108.0 * D2R * SR, 0.88, 0.43, 8)
+    g.m("steel_panel")
+    wrap_plate(mut g, slot, SR, 180.0, pz, 0.002, 0.012)
+    let sm: Vec<V3> = []
+    for i in 0..slot.len() {
+        let pa = slot[i]
+        let pb = slot[(i + 1) % slot.len()]
+        let k = (hyp(pb.x - pa.x, pb.y - pa.y) / 0.2).ceil().max(1.0)
+        for j in 0..k.to_u64() {
+            let x = pa.x + (pb.x - pa.x) * j.to_f64() / k
+            let y = pa.y + (pb.y - pa.y) * j.to_f64() / k
+            sm.push(cylp(SR + 0.012, 180.0 + x / SR / D2R, pz + y))
+        }
+    }
+    g.m("dark_hole")
+    g.tube(sm, 0.013, 6, Tube { closed: true })
+    let sm2: Vec<V3> = []
+    for p in sm {
+        let r = hyp(p.x, p.y)
+        let sg = if p.z > pz { 1.0 } else if p.z < pz { -1.0 } else { 0.0 }
+        let z = p.z + sg * 0.06
+        sm2.push(v3(p.x * (SR + 0.012) / r, p.y * (SR + 0.012) / r, z))
+    }
+    g.m("steel_cast")
+    g.tube(sm2, 0.008, 5, Tube { closed: true })
+    a = 130.0
+    while a <= 230.0f64 {
+        for z in [pz - 0.62, pz + 0.62] {
+            if z < pz && shipdet_near(a, [v2(180.0 - SHIPDET_RW, 7.0), v2(180.0 + SHIPDET_RW, 7.0), v2(141.5, 9.0), v2(218.5, 9.0)]) { continue }
+            g.m("steel_cast")
+            g.with(radial(SR, a, z)) { h =>
+                h.cbox(0.008, 0.0, 0.0, 0.016, 0.14, 0.05, 0.004)
+            }
+        }
+        a += 4.0
+    }
+    let drogue_a: [f64; 4] = [141.5, 218.5, 140.2, 219.8]
+    let drogue_z: [f64; 4] = [33.52, 33.52, 3.51, 3.51]
+    let drogue_l: [f64; 4] = [1.03, 1.03, 1.04, 1.04]
+    for i in 0..4u64 {
+        shipdet_drogue(mut g, drogue_a[i], drogue_z[i], drogue_l[i])
+    }
+    // reaction-control and vent thrusters, forward group
+    for side in [-1.0f64, 1.0] {
+        g.m("steel_panel")
+        wrap_plate(mut g, shipdet_octo(1.86, 0.92, 0.22), SR, 180.0 + side * 35.6, 30.17, 0.0, 0.006)
+        g.m("steel_cast")
+        plate_bolts(mut g, shipdet_octo(1.78, 0.84, 0.20), SR, 180.0 + side * 35.6, 30.17, 0.006, 0.008, 0.005)
+        for o in [29.3f64, 42.0] {
+            shipdet_rcs(mut g, 180.0 + side * o, 30.17, 0.165, ShipdetRcs { d: 0.006, bolts: 16 })
+        }
+    }
+    // mid group
+    g.m("steel_panel")
+    wrap_plate(mut g, shipdet_octo(1.26, 0.74, 0.19), SR, 223.4, 21.2, 0.0, 0.006)
+    shipdet_rcs(mut g, 220.2, 21.2, 0.17, ShipdetRcs { d: 0.006, bolts: 16 })
+    shipdet_rcs(mut g, 227.9, 21.2, 0.062, ShipdetRcs { d: 0.006, oval: 1.55, bronze: true })
+    g.m("steel_panel")
+    wrap_plate(mut g, shipdet_octo(0.62, 0.62, 0.17), SR, 122.5, 21.26, 0.0, 0.006)
+    shipdet_rcs(mut g, 122.5, 21.26, 0.15, ShipdetRcs { d: 0.006, bolts: 16 })
+    // large round vents and access ports
+    shipdet_big(mut g, 136.3, 24.62, 0.33)
+    shipdet_big(mut g, 223.7, 8.32, 0.34)
+    port(mut g, SR, 184.8, 33.71, 0.25, Port { inner: "dark_panel", bolts: 26 })
+    for a in [169.0f64, 174.0] {
+        port(mut g, SR, a, 33.81, 0.07, Port { bolts: 8 })
+    }
+    for z in [22.79f64, 21.50] {
+        for a in [175.1f64, 182.3] {
+            shipdet_rcs(mut g, a, z, 0.052, ShipdetRcs { plug: false, bolts: 8 })
+        }
+    }
+    shipdet_rcs(mut g, 212.2, 2.49, 0.062, ShipdetRcs { plug: false, bolts: 8 })
+    shipdet_wedge(mut g, 140.2, 6.10, 0.16, 0.16, 0.07, 1.0, "black_paint")
+    // ports in the black insulation beside the hexagon field
+    for side in [-1.0f64, 1.0] {
+        let bd = 0.037
+        shipdet_rcs(mut g, side * 94.4, 37.09, 0.042, ShipdetRcs { d: bd, oval: 1.5, plug: false })
+        shipdet_rcs(mut g, side * 94.4, 36.87, 0.042, ShipdetRcs { d: bd, oval: 1.5, plug: false })
+        shipdet_rcs(mut g, side * 90.4, 33.74, 0.115, ShipdetRcs { d: bd, bolts: 12 })
+        shipdet_rcs(mut g, side * 93.0, 32.36, 0.062, ShipdetRcs { d: bd, oval: 2.0, plug: false })
+        shipdet_rcs(mut g, side * 111.0, 39.12, 0.055, ShipdetRcs { d: bd, oval: 1.75, bronze: true })
+        g.with(on_hull(side * 111.0, 39.12, bd)) { h =>
+            h.m("black_block")
+            h.cbox(-0.002, 0.0, 0.0, 0.010, 0.40, 0.46, 0.004)
+        }
+    }
+    // leeward raceways: one smooth formed duct from the aft hood with its arched opening up to the payload bay
+    let stations: [Station; 18] = [
+        st(3.36, 0.96, 0.40),
+        st(4.86, 0.96, 0.40),
+        st(5.05, 0.78, 0.335, "black_paint"),
+        st(5.12, 0.78, 0.335),
+        st(5.80, 0.76, 0.325, "black_paint"),
+        st(5.87, 0.76, 0.325),
+        st(6.14, 0.57, 0.26),
+        st(19.95, 0.57, 0.26),
+        st(20.12, 0.68, 0.31),
+        st(22.75, 0.68, 0.31),
+        st(22.9, 0.57, 0.26),
+        st(27.95, 0.57, 0.26),
+        st(28.15, 0.74, 0.33),
+        st(30.30, 0.74, 0.33),
+        st(30.42, 0.94, 0.385),
+        st(32.28, 0.94, 0.385),
+        st(32.42, 0.80, 0.335),
+        st(33.40, 0.78, 0.32),
+    ]
+    for side in [-1.0f64, 1.0] {
+        let a = 180.0 + side * SHIPDET_RW
+        duct(mut g, SR, a, stations, Duct { arch: 0.59, nose: 0.55, seal: 4.9, seg: 1.829 })
+        vpipe(mut g, SR, a + side * 5.2, 6.3, 30.2, 0.022, Vpipe { off: 0.05, sp: 1.829, seg: 10 })
+        vpipe(mut g, SR, a - side * 5.0, 23.0, 30.2, 0.03, Vpipe { off: 0.06, sp: 1.829, seg: 10 })
+        g.with(radial(SR, 180.0 + side * 25.0, 0.0)) { h =>
+            h.m("steel_smooth")
+            h.cbox(0.055, 0.0, 2.66, 0.11, 0.135, 2.92, 0.012)
+            h.m("steel_cast")
+            for z in [1.5f64, 2.4, 3.3] {
+                h.cbox(0.058, 0.0, z, 0.118, 0.143, 0.03, 0.005)
+            }
+            h.m("sealant")
+            h.cbox(0.05, 0.0, 4.14, 0.12, 0.17, 0.07, 0.03)
+            h.m("dark_hole")
+            h.box(0.055, 0.0, 1.198, 0.09, 0.11, 0.004)
+        }
+        let z = 6.9
+        while z < 30.0f64 {
+            g.m("steel_panel")
+            g.with(radial(SR, a + side * 6.4, z)) { h =>
+                h.cbox(0.03, 0.0, 0.0, 0.06, 0.12, 0.3, 0.012)
+            }
+            z += 2.45
+        }
+    }
+    // ship quick disconnect: two umbilical plates between guide rods
+    for side in [-1.0f64, 1.0] {
+        shipdet_side_qd(mut g, side)
+    }
+    // nose: two flush antenna panels, wedge cameras and small sensors
+    for side in [-1.0f64, 1.0] {
+        shipdet_antenna(mut g, side)
+    }
+    for side in [-1.0f64, 1.0] {
+        shipdet_wedge(mut g, 180.0 + side * 38.3, 46.2, 0.30, 0.42, 0.24, 1.0, "black_paint")
+    }
+    for z in [35.85f64, 34.06] {
+        shipdet_wedge(mut g, 154.9, z, 0.17, 0.20, 0.10, 1.0, "black_paint")
+    }
+    shipdet_wedge(mut g, 196.1, 41.49, 0.13, 0.11, 0.06, 1.0, "steel_panel")
+    shipdet_wedge(mut g, 162.2, 41.43, 0.13, 0.11, 0.06, 1.0, "steel_panel")
+    g.with(on_hull(228.9, 46.76, 0.0)) { h =>
+        h.with(ry(90.0)) { k =>
+            k.m("steel_panel")
+            k.prism(shipdet_octo(0.34, 0.17, 0.07), -0.01, 0.010)
+            k.m("dark_hole")
+            k.prism(round_rect(0.17, 0.04, 0.019, 5), 0.010, 0.0115)
+        }
+    }
+    g.m("dark_panel")
+    g.poly([surf(178.0 + (-0.26) / ship_r(48.9) / D2R, 48.9 - 0.13, 0.052), surf(178.0 + 0.26 / ship_r(48.9) / D2R, 48.9 - 0.13, 0.052), surf(178.0 + 0.16 / ship_r(48.9) / D2R, 48.9 + 0.14, 0.052), surf(178.0 + (-0.16) / ship_r(48.9) / D2R, 48.9 + 0.14, 0.052)])
+    g.m("eng_dark")
+    g.tube([surf(178.0 + (-0.27) / ship_r(48.9) / D2R, 48.9 - 0.14, 0.052), surf(178.0 + 0.27 / ship_r(48.9) / D2R, 48.9 - 0.14, 0.052), surf(178.0 + 0.17 / ship_r(48.9) / D2R, 48.9 + 0.15, 0.052), surf(178.0 + (-0.17) / ship_r(48.9) / D2R, 48.9 + 0.15, 0.052)], 0.014, 6, Tube { closed: true })
+    // skirt end ring
+    g.m("steel_cast")
+    g.revolve([v2(SR - 0.1, 0.0), v2(SR + 0.012, 0.0), v2(SR + 0.016, 0.02), v2(SR + 0.016, 0.1), v2(SR + 0.004, 0.12)], 256)
+    // ship number, reading up the side
+    g.m("black_paint")
+    for side in [1.0f64, -1.0] {
+        text(mut g, "S41", 0.62, Txt { w: 1.1 }, { x, y => surf(180.0 + side * (52.6 + (y - 0.3) / SR / D2R), 36.40 - side * x, 0.0025) })
+    }
+    // the logo
+    let marks = shipdet_marks()
+    for row in 0..2u64 {
+        let zc = if row == 0 { 40.0 } else { 0.98 }
+        let k = if row == 0 { 0.95 } else { 1.22 }
+        let mat = if row == 0 { "black_paint" } else { "white_paint" }
+        g.m(mat)
+        // viewed from outside, +x runs to the viewer's right
+        for m in marks {
+            let cap = shipdet_outward(m.cap)
+            let cp: Vec<V3> = []
+            for p in cap { cp.push(shipdet_logo_x(p.x, p.y, zc, k)) }
+            g.poly(cp)
+            let da = shipdet_dist(m.a)
+            let db = shipdet_dist(m.b)
+            for i in 0..m.n {
+                let t0 = i.to_f64() / m.n.to_f64()
+                let t1 = (i.to_f64() + 1.0) / m.n.to_f64()
+                let q: [V2; 4] = [shipdet_along(m.a, da, t0), shipdet_along(m.b, db, t0), shipdet_along(m.b, db, t1), shipdet_along(m.a, da, t1)]
+                let o = shipdet_outward(q)
+                let pts: Vec<V3> = []
+                for p in o { pts.push(shipdet_logo_x(p.x, p.y, zc, k)) }
+                g.poly(pts)
+            }
+        }
+    }
+    g
+}

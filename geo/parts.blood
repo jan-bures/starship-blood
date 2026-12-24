@@ -1,0 +1,315 @@
+namespace geo
+
+// Details that vehicles and ground hardware share.
+
+/// Keeps the side of a convex polygon where (x - a) * s >= 0.
+priv fn clip_x(p: [V2], a: f64, s: f64) -> Vec<V2> {
+    let o: Vec<V2> = []
+    for i in 0..p.len() {
+        let q = p[(i + 1) % p.len()]
+        let d0 = (p[i].x - a) * s
+        let d1 = (q.x - a) * s
+        if d0 >= 0.0 { o.push(p[i]) }
+        if (d0 > 0.0 && d1 < 0.0) || (d0 < 0.0 && d1 > 0.0) { o.push(p[i].lerp(q, d0 / (d0 - d1))) }
+    }
+    o
+}
+/// Plate with a convex outline (x = arc length, y = up) wrapped on a cylinder of radius r: skin from r + d0 to r + d1.
+pub fn wrap_plate(mut g: Geo, outline: [V2], r: f64, az: f64, z: f64, d0: f64, d1: f64, step: f64 = 0.22) {
+    let poly = ccw(outline)
+    let b = bounds(poly)
+    let n = ((b.x1 - b.x0) / step).ceil().max(1.0)
+    for i in 0..n.to_u64() {
+        let c = clip_x(clip_x(poly, b.x0 + (b.x1 - b.x0) * i.to_f64() / n, 1.0), b.x0 + (b.x1 - b.x0) * (i.to_f64() + 1.0) / n, -1.0)
+        if c.len() > 2 {
+            let f: Vec<V3> = [cylp(r + d1, az + p.x / r / D2R, z + p.y) for p in c]
+            g.poly_uv(f, c)
+        }
+    }
+    for i in 0..poly.len() {
+        let a = poly[i]
+        let e = poly[(i + 1) % poly.len()]
+        let k = ((e.x - a.x).abs() / step).ceil().max(1.0)
+        for j in 0..k.to_u64() {
+            let p = a.lerp(e, j.to_f64() / k)
+            let q = a.lerp(e, (j.to_f64() + 1.0) / k)
+            let pa = az + p.x / r / D2R
+            let qa = az + q.x / r / D2R
+            g.poly([cylp(r + d0, pa, z + p.y), cylp(r + d0, qa, z + q.y), cylp(r + d1, qa, z + q.y), cylp(r + d1, pa, z + p.y)])
+        }
+    }
+}
+pub fn rect(w: f64, h: f64, cx: f64 = 0.0, cy: f64 = 0.0) -> Vec<V2> { [v2(cx - w / 2.0, cy - h / 2.0), v2(cx + w / 2.0, cy - h / 2.0), v2(cx + w / 2.0, cy + h / 2.0), v2(cx - w / 2.0, cy + h / 2.0)] }
+/// Bolts at points of a plate that is wrapped on a cylinder.
+pub fn plate_bolts(mut g: Geo, pts: [V2], r: f64, az: f64, z: f64, d: f64, br: f64 = 0.012, bh: f64 = 0.012) {
+    for p in pts {
+        let a = az + p.x / r / D2R
+        g.cyl(cylp(r + d, a, z + p.y), cylp(r + d + bh, a, z + p.y), br, br * 0.9, 6, Cyl { cap0: false })
+    }
+}
+pub fn edge_pts(w: f64, h: f64, nx: u64, ny: u64, cx: f64 = 0.0, cy: f64 = 0.0) -> Vec<V2> {
+    let o: Vec<V2> = []
+    for i in 0..=nx {
+        let x = cx - w / 2.0 + w * i.to_f64() / nx.to_f64()
+        o.push(v2(x, cy - h / 2.0))
+        o.push(v2(x, cy + h / 2.0))
+    }
+    for i in 1..ny {
+        let y = cy - h / 2.0 + h * i.to_f64() / ny.to_f64()
+        o.push(v2(cx - w / 2.0, y))
+        o.push(v2(cx + w / 2.0, y))
+    }
+    o
+}
+pub struct Port { seg: u64 = 32, ring: str = "steel_panel", inner: str = "dark_hole", cone: bool = false, bolts: u64 = 16 }
+/// Round flanged port on the hull.
+pub fn port(mut g: Geo, r: f64, az: f64, z: f64, big: f64, o: Port = Port {}) {
+    let k = big
+    g.with(radial(r, az, z).mul(ry(90.0))) { h =>
+        h.m(o.ring)
+        h.revolve([v2(k * 0.72, -0.02), v2(k * 1.35, -0.02), v2(k * 1.35, 0.012), v2(k * 1.3, 0.018), v2(k * 1.04, 0.02), v2(k * 1.02, 0.045), v2(k * 0.84, 0.05), v2(k * 0.78, 0.03), v2(k * 0.72, 0.0)], o.seg)
+        h.m(o.inner)
+        h.revolve([v2(k * 0.76, 0.012), v2(0.0, 0.012)], o.seg)
+        if o.cone { h.revolve([v2(k * 0.7, 0.02), v2(k * 0.5, 0.035), v2(k * 0.45, 0.06), v2(k * 0.2, 0.065), v2(0.0, 0.065)], o.seg) }
+        h.m("steel_bright")
+        for i in 0..o.bolts {
+            let a = TAU * i.to_f64() / o.bolts.to_f64()
+            h.cyl(v3(a.cos() * k * 1.18, a.sin() * k * 1.18, 0.015), v3(a.cos() * k * 1.18, a.sin() * k * 1.18, 0.03), k * 0.045, k * 0.04, 6, Cyl { cap0: false })
+        }
+    }
+}
+/// `off` below 0 means the pipe radius plus 5 cm.
+pub struct Vpipe { off: f64 = -1.0, mat: str = "steel_tube", seg: u64 = 20, cap0: bool = true, cap1: bool = true, first: f64 = 1.0, sp: f64 = 1.83, clamps: bool = true, cm: str = "steel_cast" }
+/// Vertical pipe on the hull with saddle clamps.
+pub fn vpipe(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, rad: f64, o: Vpipe = Vpipe {}) {
+    let off = if o.off < 0.0 { rad + 0.05 } else { o.off }
+    let big = r + off
+    g.m(o.mat)
+    g.cyl(cylp(big, az, z0), cylp(big, az, z1), rad, rad, o.seg, Cyl { cap0: o.cap0, cap1: o.cap1 })
+    let z = z0 + o.first
+    while z < z1 - 0.3 {
+        g.m(o.mat)
+        g.cyl(cylp(big, az, z - 0.05), cylp(big, az, z + 0.05), rad * 1.09, rad * 1.09, o.seg)
+        if o.clamps {
+            g.with(radial(r, az, z + 0.25)) { h =>
+                h.m(o.cm)
+                h.cbox(off * 0.5, 0.0, 0.0, off + rad * 0.4, rad * 2.9, 0.09, 0.01)
+                for y in [-1.0f64, 1.0] {
+                    h.cbox(0.012, y * rad * 1.75, 0.0, 0.024, rad * 0.9, 0.2, 0.006)
+                    h.m("steel_bright")
+                    for q in [-0.06f64, 0.06] { h.cyl(v3(0.02, y * rad * 1.8, q), v3(0.035, y * rad * 1.8, q), 0.011, 0.01, 6) }
+                    h.m(o.cm)
+                }
+            }
+        }
+        z += o.sp
+    }
+}
+/// Rectangular cable cover that follows the hull between z0 and z1.
+pub fn raceway(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, w: f64, d: f64, seg: f64 = 1.83, mat: str = "steel_panel") {
+    let n = jround((z1 - z0) / seg).max(1.0)
+    let l = (z1 - z0) / n
+    let b = (d * 0.5).min(0.09)
+    let prof: [V2; 9] = [v2(0.0, -w / 2.0), v2(d - b, -w / 2.0), v2(d - b * 0.3, -w / 2.0 + b * 0.3), v2(d, -w / 2.0 + b), v2(d + 0.012, 0.0), v2(d, w / 2.0 - b), v2(d - b * 0.3, w / 2.0 - b * 0.3), v2(d - b, w / 2.0), v2(0.0, w / 2.0)]
+    g.with(radial(r - 0.02, az, 0.0)) { h =>
+        for i in 0..n.to_u64() {
+            let a = z0 + i.to_f64() * l + 0.006
+            let c = z0 + (i.to_f64() + 1.0) * l - 0.006
+            h.mk(mat, 0.92 + 0.16 * ((i * 7919 % 13).to_f64() / 13.0))
+            let p0 = h.p.len().to_u32()
+            for p in prof { h.v(p.x, p.y, a) }
+            for p in prof { h.v(p.x, p.y, c) }
+            for k in 0..8u32 {
+                let ku = k.to_u64()
+                h.fuv([p0 + k, p0 + k + 1, p0 + k + 10, p0 + k + 9], [v2(prof[ku].y, a), v2(prof[ku + 1].y, a), v2(prof[ku + 1].y, c), v2(prof[ku].y, c)])
+            }
+            let top: Vec<u32> = [p0 + 9 + k for k in 0..9u32]
+            let bot: Vec<u32> = [p0 + 8 - k for k in 0..9u32]
+            h.f(top)
+            h.f(bot)
+            h.shade(1.0)
+            for y in [-1.0f64, 1.0] {
+                h.m("steel_panel")
+                h.box(0.03, y * (w / 2.0 + 0.035), (a + c) / 2.0, 0.02, 0.07, c - a - 0.02)
+                h.m("steel_bright")
+                for k in 0..6u64 {
+                    let zz = a + (k.to_f64() + 0.5) * l / 6.0
+                    h.cyl(v3(0.038, y * (w / 2.0 + 0.038), zz), v3(0.05, y * (w / 2.0 + 0.038), zz), 0.011, 0.01, 6, Cyl { cap0: false })
+                }
+            }
+            h.m("steel_cast")
+            h.box(d * 0.5 + 0.008, 0.0, c + 0.006, d + 0.03, w + 0.03, 0.035)
+        }
+    }
+}
+/// D-shaped profile of a duct: x = height above the hull, y = across.
+pub fn dprof(w: f64, d: f64, n: u64 = 14, e: f64 = 2.7) -> Vec<V2> {
+    let o: Vec<V2> = []
+    for i in 0..=n {
+        let t = -PI / 2.0 + PI * i.to_f64() / n.to_f64()
+        let s = t.sin()
+        let sg = if s > 0.0 { 1.0 } else if s < 0.0 { -1.0 } else { 0.0 }
+        o.push(v2(d * t.cos().max(0.0).pow(2.0 / e), w / 2.0 * sg * s.abs().pow(2.0 / e)))
+    }
+    o
+}
+/// Station of a duct: height, width, depth, and a material when the band up to the next station is special.
+pub struct Station { pub z: f64, pub w: f64, pub d: f64, pub m: str = "" }
+pub fn st(z: f64, w: f64, d: f64, m: str = "") -> Station { Station { z, w, d, m: m.clone() } }
+/// arch = height of the arched opening at the lower end; nose = length of the rounded end; seal = height up to which white sealant runs round the hood.
+pub struct Duct { n: u64 = 14, arch: f64 = 0.0, seg: f64 = 1.83, pad: f64 = 0.3, nose: f64 = 0.0, seal: f64 = 0.0 }
+priv fn duct_ring(z: f64, w: f64, d: f64, n: u64, k: f64) -> Vec<V3> { [v3(p.x, p.y, z + (if k == 0.0 { 0.0 } else { k * (p.x / d).pow(0.85) })) for p in dprof(w, d, n)] }
+priv fn wobble(x: f64) -> f64 { 0.5 * (x * 2.3).sin() + 0.3 * (x * 5.1 + 1.0).sin() + 0.2 * (x * 9.7 + 2.0).sin() }
+/// Formed sheet with octagonal fastener pads along both edges, like the leeward raceways of the V3 ships.
+pub fn duct(mut g: Geo, r: f64, az: f64, s: [Station], o: Duct = Duct {}) {
+    let n = o.n
+    let m = n.to_u32()
+    g.with(radial(r - 0.015, az, 0.0)) { h =>
+        for i in 0..s.len() - 1 {
+            let l = s[i + 1].z - s[i].z
+            let same = (s[i + 1].w - s[i].w).abs() <= 0.01
+            let seg = if !same { 5.0 } else { jround(l / o.seg).max(1.0) }
+            let prev: Vec<V3> = []
+            let a = 0u32
+            for j in 0..=seg.to_u64() {
+                let t = j.to_f64() / seg
+                let e = t * t * (3.0 - 2.0 * t)
+                let z = s[i].z + l * t
+                let w = s[i].w + (s[i + 1].w - s[i].w) * e
+                let d = s[i].d + (s[i + 1].d - s[i].d) * e
+                let k = if i > 0 || o.arch == 0.0 { 0.0 } else if j == 0 { o.arch } else { o.arch * (1.0 - t * l / (o.arch * 1.6)).max(0.0) }
+                let cur = duct_ring(z, w, d, n, k)
+                if j > 0 {
+                    h.mk(if s[i].m == "" { "steel_smooth" } else { s[i].m }, 0.94 + 0.12 * ((i * 31 + j * 17) % 7).to_f64() / 7.0)
+                    if j == 1 {
+                        a = h.p.len().to_u32()
+                        for p in prev { h.vp(p) }
+                    }
+                    let b = h.p.len().to_u32()
+                    for p in cur { h.vp(p) }
+                    for q in 0..m {
+                        let u = q.to_u64()
+                        h.fuv([a + q, a + q + 1, b + q + 1, b + q], [v2(prev[u].y, prev[u].z), v2(prev[u + 1].y, prev[u + 1].z), v2(cur[u + 1].y, cur[u + 1].z), v2(cur[u].y, cur[u].z)])
+                    }
+                    a = b
+                    h.shade(1.0)
+                    if seg > 1.0 && s[i + 1].w == s[i].w && j < seg.to_u64() {
+                        h.m("steel_cast")
+                        h.tube(duct_ring(z, w + 0.004, d + 0.002, n, 0.0), 0.0045, 4)
+                    }
+                }
+                prev = move cur
+            }
+            if (s[i + 1].w - s[i].w).abs() < 0.01 && s[i].m == "" { duct_pads(mut h, s[i], l, o, i == 0) }
+        }
+        let z0 = s[0].z
+        let w0 = s[0].w
+        let d0 = s[0].d
+        if o.arch > 0.0 {
+            // dark closure behind the arched opening
+            h.m("duct_dark")
+            let r0: Vec<V3> = [v3(p.x, p.y, p.z + 0.012) for p in duct_ring(z0, w0 * 0.985, d0 * 0.97, n, o.arch)]
+            for k in 0..n { h.poly([v3(0.0, r0[k].y, z0 + 0.02), v3(0.0, r0[k + 1].y, z0 + 0.02), r0[k + 1], r0[k]]) }
+            h.m("steel_cast")
+            h.tube(duct_ring(z0, w0, d0, n, o.arch), 0.006, 5)
+        }
+        let ez = s[s.len() - 1].z
+        let ew = s[s.len() - 1].w
+        let ed = s[s.len() - 1].d
+        if o.nose > 0.0 {
+            // the rings share their points, so the shading is smooth
+            let prev = duct_ring(ez, ew, ed, n, 0.0)
+            let a = h.p.len().to_u32()
+            for p in prev { h.vp(p) }
+            for j in 1..=14u64 {
+                let t = (j.to_f64() / 14.0 * PI / 2.0).sin()
+                let k = (j.to_f64() / 14.0 * PI / 2.0).cos()
+                let cur = duct_ring(ez + o.nose * t, ew * (0.45 + 0.55 * k), (ed * k).max(0.012), n, 0.0)
+                h.m("steel_smooth")
+                let b = h.p.len().to_u32()
+                for p in cur { h.vp(p) }
+                for q in 0..m { h.f([a + q, a + q + 1, b + q + 1, b + q]) }
+                prev = move cur
+                a = b
+            }
+            h.poly(prev)
+        }
+        if o.seal > 0.0 { duct_seal(mut h, s, o.seal) }
+    }
+}
+priv fn duct_pads(mut h: Geo, s: Station, l: f64, o: Duct, first: bool) {
+    let n = o.n
+    let c = jround(l / o.pad).max(2.0)
+    let p = dprof(s.w, s.d, n)
+    for j in 0..c.to_u64() {
+        let z = s.z + (j.to_f64() + 0.5) * l / c
+        for y in [-1.0f64, 1.0] {
+            if first && o.arch > 0.0 && z < s.z + o.arch * 0.55 { continue }
+            let q = p[if y < 0.0 { 2 } else { n - 2 }]
+            let u = p[if y < 0.0 { 1 } else { n - 1 }]
+            let v = p[if y < 0.0 { 3 } else { n - 3 }]
+            let tn = v3(v.x - u.x, v.y - u.y, 0.0).norm()
+            let nn = v3(tn.y.abs(), y * tn.x.abs(), 0.0)
+            let zz = v3(0.0, 0.0, 1.0)
+            h.with(basis(zz.cross(nn), zz, nn, v3(q.x, q.y, z))) { b =>
+                b.m("steel_cast")
+                b.cyl(v3(0.0, 0.0, -0.004), v3(0.0, 0.0, 0.006), 0.046, 0.042, 8, Cyl { cap0: false, phase: 0.5 })
+                b.m("dark_hole")
+                b.cyl(v3(0.0, 0.0, 0.006), v3(0.0, 0.0, 0.0075), 0.024, 0.024, 16, Cyl { cap0: false })
+                b.m("steel_bright")
+                b.cyl(v3(0.0, 0.0, 0.006), v3(0.0, 0.0, 0.016), 0.013, 0.012, 6, Cyl { cap0: false })
+            }
+        }
+    }
+}
+priv fn duct_width(s: [Station], z: f64) -> f64 {
+    for i in 0..s.len() - 1 { if z <= s[i + 1].z { return s[i].w + (s[i + 1].w - s[i].w) * ((z - s[i].z) / (s[i + 1].z - s[i].z)).max(0.0) } }
+    s[s.len() - 1].w
+}
+/// Lumpy white sealant round a hood.
+priv fn duct_seal(mut h: Geo, s: [Station], zt: f64) {
+    let z0 = s[0].z
+    let w0 = s[0].w
+    let nn = 90u64
+    let pts: Vec<V3> = []
+    for i in 0..=nn {
+        let z = zt + (z0 - zt) * i.to_f64() / 90.0
+        pts.push(v3(0.02, -duct_width(s, z) / 2.0 - 0.022, z))
+    }
+    for i in 1..50u64 { pts.push(v3(0.02, -w0 / 2.0 - 0.02 + (w0 + 0.04) * i.to_f64() / 50.0, z0 - 0.02 - 0.010 * wobble(i.to_f64() * 0.55))) }
+    for q in 0..=nn {
+        let z = zt + (z0 - zt) * (nn - q).to_f64() / 90.0
+        pts.push(v3(0.02, duct_width(s, z) / 2.0 + 0.022, z))
+    }
+    let ls: Vec<f64> = []
+    let q = 0.0
+    for i in 0..pts.len() {
+        if i > 0 { q += pts[i].dist(pts[i - 1]) }
+        ls.push(q)
+    }
+    let last = pts.len() - 1
+    h.m("sealant")
+    h.patch(last, 12, true) { u, v =>
+        let i = jround(u * last.to_f64()).to_u64()
+        let a = pts[if i < 2 { 0 } else { i - 2 }]
+        let b = pts[std.num.min(last, i + 2)]
+        let dy = b.y - a.y
+        let dz = b.z - a.z
+        let hh = hyp(dy, dz)
+        let n = if hh == 0.0 { 1.0 } else { hh }
+        let t = (v * 2.0 - 0.5) * PI
+        let r = (0.25 + std.num.min(i, last - i).to_f64() * 0.3).min(1.0) * (0.027 + 0.009 * wobble(ls[i] * 17.0) + 0.003 * (t * 2.0 + ls[i] * 40.0).sin())
+        v3(pts[i].x + r * 0.8 * t.sin(), pts[i].y + r * t.cos() * -dz / n, pts[i].z + r * t.cos() * dy / n)
+    }
+}
+/// Loose coil of cable or hose.
+pub fn coil(mut g: Geo, c: V3, big: f64, r: f64, n: u64, seed: f64 = 1.0) {
+    let pts: Vec<V3> = []
+    for i in 0..=n * 20 {
+        let x = i.to_f64()
+        let a = TAU * x / 20.0
+        let k = (x * 0.37 + seed).sin() * 0.07 * big
+        pts.push(v3(c.x + (x * 0.21).sin() * r * 2.0, c.y + a.cos() * (big + k), c.z + a.sin() * (big * 1.25 + k)))
+    }
+    g.tube(pts, r, 5)
+}

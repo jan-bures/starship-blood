@@ -1,0 +1,612 @@
+namespace geo
+
+// Ship quick-disconnect arm. World frame; the tilt head mates with the ship plates at azimuth 180, ship z 4.17.
+// The vertical hinge axis sits in front of the tower column.
+
+const QD_S: f64 = 18.3
+const QD_WT: f64 = 3.3
+const QD_ZP: f64 = 88.57
+const QD_ZD: f64 = 85.9
+const QD_ZT: f64 = 85.55
+const QD_XH: f64 = -4.70
+
+/// Vertical hinge axis of the ship QD arm, in world XY.
+pub fn qd_axis() -> V2 { arm_to_w(-5.5, 8.6) }
+
+priv fn qd_u() -> V3 { v3(-13.2, -12.7, 0.0).norm() }
+priv fn qd_v() -> V3 {
+    let u = qd_u()
+    v3(u.y, -u.x, 0.0)
+}
+/// s from the elbow back to the hinge, t from the near edge toward the tower.
+priv fn qd_pt(s: f64, t: f64, z: f64) -> V3 {
+    let u = qd_u()
+    let v = qd_v()
+    v3(-16.1 + u.x * s + v.x * t, -3.6 + u.y * s + v.y * t, z)
+}
+priv fn qd_h(z: f64) -> V3 { v3(-33.1, -14.0, z) }
+priv fn qd_ax(z: f64) -> V3 {
+    let q = qd_axis()
+    v3(q.x, q.y, z)
+}
+priv fn qd_hp(x: f64, y: f64, z: f64) -> V3 { v3(QD_XH + x, y, QD_ZP + z) }
+priv fn qd_ob(x: f64, y: f64, z: f64) -> V3 { v3(x, y, QD_ZD + z) }
+priv fn qd_cyl(mut g: Geo, a: V3, b: V3, r: f64, s: u64) {
+    g.m("arm_black")
+    g.cyl(a, b, r, r, s)
+}
+priv fn qd_ball(mut g: Geo, p: V3, r: f64) {
+    g.m("arm_black")
+    g.sphere(p.x, p.y, p.z, r, 18, 10)
+}
+priv fn qd_flg(mut g: Geo, x: f64, y: f64, z: f64, q: f64) {
+    g.cyl(v3(x, y, z - 0.06), v3(x, y, z + 0.06), q * 1.75, q * 1.75, 24)
+    g.cyl(v3(x, y, z + 0.09), v3(x, y, z + 0.16), q * 1.4, q * 1.4, 24)
+}
+priv fn qd_swv(mut g: Geo, z: f64, q: f64) {
+    g.m("steel_cast")
+    g.cyl(qd_ax(z - 0.45), qd_ax(z + 0.5), q * 1.5, q * 1.5, 28)
+    for e in [-0.45f64, 0.0, 0.42] { g.cyl(qd_ax(z + e), qd_ax(z + e + 0.08), q * 1.9, q * 1.9, 28) }
+}
+
+priv fn qd_truss(mut g: Geo) {
+    let st = [18.2f64, 11.8, 5.6, 0.1]
+    let nb = [78.2f64, 79.75, 81.25, 82.45]
+    let fs = [15.9f64, 10.6, 5.5, 1.1]
+    let fb = [77.4f64, 78.55, 79.9, 81.9]
+    for i in 0..4u64 {
+        let n0 = qd_pt(st[i], 0.15, QD_ZT)
+        let n1 = qd_pt(st[i], 0.15, nb[i])
+        let f1 = qd_pt(fs[i], QD_WT, fb[i])
+        let f0 = qd_pt(fs[i], QD_WT, QD_ZT)
+        qd_cyl(mut g, n0, n1, if i != 0 { 0.24 } else { 0.3 }, 22)
+        qd_cyl(mut g, f0, f1, 0.22, 20)
+        qd_cyl(mut g, n0, qd_pt(st[i], QD_WT, QD_ZT), 0.15, 18)
+        qd_ball(mut g, n1, 0.29)
+        qd_ball(mut g, f1, 0.29)
+        qd_cyl(mut g, n1, f1, 0.19, 18)
+        if i < 3 {
+            let m1 = qd_pt(st[i + 1], 0.15, nb[i + 1])
+            let e1 = qd_pt(fs[i + 1], QD_WT, fb[i + 1])
+            qd_cyl(mut g, n1, m1, 0.26, 24)
+            qd_cyl(mut g, f1, e1, 0.26, 24)
+            qd_cyl(mut g, n0, m1, 0.22, 22)
+            qd_cyl(mut g, f0, e1, 0.2, 20)
+            qd_cyl(mut g, f1, m1, 0.2, 20)
+            qd_cyl(mut g, qd_pt(st[i], 0.15, QD_ZT), qd_pt(st[i + 1], QD_WT, QD_ZT), 0.1, 18)
+        }
+    }
+    g.m("arm_black")
+    g.beam(qd_pt(-0.4, 0.1, QD_ZT), qd_pt(QD_S + 0.3, 0.1, QD_ZT), 0.46, 0.34)
+    g.beam(qd_pt(-0.4, QD_WT, QD_ZT), qd_pt(QD_S + 0.3, QD_WT, QD_ZT), 0.46, 0.34)
+}
+
+priv fn qd_hinge_end(mut g: Geo) {
+    let n0 = qd_pt(18.2, 0.15, QD_ZT)
+    let n1 = qd_pt(18.2, 0.15, 78.2)
+    let f0 = qd_pt(QD_S, QD_WT, QD_ZT)
+    let f1 = qd_pt(15.9, QD_WT, 77.4)
+    let mid = qd_h(79.95)
+    qd_cyl(mut g, qd_h(76.5), n1, 0.27, 22)
+    qd_cyl(mut g, qd_h(76.5), f1, 0.28, 22)
+    qd_cyl(mut g, qd_h(85.45), n0, 0.27, 22)
+    qd_cyl(mut g, qd_h(85.45), f0, 0.22, 22)
+    qd_cyl(mut g, mid, qd_pt(18.2, 0.15, 79.2), 0.2, 22)
+    qd_cyl(mut g, mid, n0, 0.22, 22)
+    qd_cyl(mut g, mid, qd_ax(73.95), 0.24, 22)
+    qd_cyl(mut g, qd_h(76.5), qd_ax(73.6), 0.28, 22)
+    qd_cyl(mut g, n1, qd_ax(73.75), 0.28, 22)
+    qd_cyl(mut g, f1, qd_ax(73.65), 0.26, 22)
+    qd_cyl(mut g, qd_h(85.45), qd_ax(85.25), 0.22, 22)
+    qd_cyl(mut g, f0, qd_ax(85.25), 0.22, 22)
+    qd_cyl(mut g, n0, qd_ax(85.25), 0.2, 22)
+    qd_ball(mut g, qd_h(76.5), 0.33)
+    qd_ball(mut g, mid, 0.27)
+    qd_ball(mut g, qd_h(85.45), 0.3)
+    g.m("steel_cast")
+    g.cyl(qd_ax(73.25), qd_ax(74.1), 0.5, 0.46, 32)
+    g.cyl(qd_ax(84.85), qd_ax(85.65), 0.42, 0.42, 32)
+    g.m("arm_black")
+    g.cyl(qd_ax(73.25), qd_ax(73.4), 0.6, 0.6, 32)
+    g.cyl(qd_ax(73.95), qd_ax(74.1), 0.54, 0.54, 32)
+    g.cyl(qd_ax(84.85), qd_ax(84.97), 0.5, 0.5, 32)
+    g.cyl(qd_ax(85.53), qd_ax(85.65), 0.5, 0.5, 32)
+    g.m("white_paint")
+    g.cyl(qd_pt(18.2 + 0.42, 0.4, 78.4), qd_pt(18.2 + 0.42, 0.4, 85.2), 0.1, 0.1, 18)
+    g.m("conduit_tan")
+    for z in [78.5f64, 81.5, 85.1] { g.cyl(qd_pt(18.2 + 0.42, 0.4, z - 0.1), qd_pt(18.2 + 0.42, 0.4, z + 0.1), 0.145, 0.145, 18) }
+    g.m("arm_black")
+    for z in [79.0f64, 82.0, 84.7] { g.beam(qd_pt(18.2 + 0.42, 0.4, z), qd_pt(18.2, 0.15, z), 0.1, 0.1) }
+}
+
+priv fn qd_risers(mut g: Geo) {
+    let mid = qd_h(79.95)
+    let x = -33.05
+    let y = -14.6
+    let q = 0.24
+    g.m("hose_black")
+    g.cyl(v3(x, y, 79.45), v3(x, y, 84.95), q, q, 22)
+    g.cyl(v3(x, y, 78.2), v3(x, y, 79.05), q, q, 22)
+    g.m("conduit_tan")
+    g.pipe([v3(x, y, 84.9), v3(x, y, 86.12), v3(x + 0.9, y + 0.1, 86.45), qd_pt(QD_S - 0.6, 0.95, 86.45), qd_pt(QD_S - 2.0, 0.95, QD_ZD + 0.38)], q * 0.9, 0.6, 18)
+    let a = qd_pt(QD_S - 2.0, 0.95, QD_ZD + 0.38)
+    let b = qd_pt(QD_S - 2.12, 0.95, QD_ZD + 0.38)
+    let c = qd_pt(QD_S - 2.6, 0.95, QD_ZD + 0.38)
+    g.cyl(a, b, q * 1.7, q * 1.7, 24)
+    g.cyl(b, c, q * 0.95, 0.165, 24)
+    g.cyl(c, qd_pt(QD_S - 2.68, 0.95, QD_ZD + 0.38), 0.27, 0.27, 24)
+    g.pipe([v3(x, y, 78.3), v3(x, y, 77.1), v3(-33.78, -13.5, 77.1), v3(-33.78, -12.3, 77.1), qd_ax(77.1)], q * 0.9, 0.5, 18)
+    g.cyl(v3(x, y, 79.0), v3(x, y, 79.5), q * 0.95, q * 0.95, 22)
+    for z in [84.95f64, 81.7, 79.45, 78.95, 78.15] { qd_flg(mut g, x, y, z, q) }
+    g.m("arm_black")
+    g.cyl(v3(x, y, 79.72), v3(x, y, 79.98), q * 1.6, q * 1.6, 22)
+    g.beam(v3(x, y, 79.85), mid, 0.2, 0.3)
+    g.beam(v3(x, y, 84.6), qd_h(85.4), 0.14, 0.2)
+    qd_swv(mut g, 77.1, 0.22)
+    let x2 = -33.1
+    let y2 = -13.1
+    let q2 = 0.19
+    g.m("hose_black")
+    g.cyl(v3(x2, y2, 82.1), v3(x2, y2, 83.8), q2, q2, 20)
+    g.m("conduit_tan")
+    g.pipe([v3(x2, y2, 83.7), v3(x2, y2, 84.45), qd_pt(16.6, 2.2, 84.45)], q2 * 0.92, 0.5, 18)
+    g.pipe([v3(x2, y2, 82.2), v3(x2, y2, 81.4), qd_ax(81.4)], q2 * 0.92, 0.5, 18)
+    for z in [83.8f64, 82.05] { qd_flg(mut g, x2, y2, z, q2) }
+    qd_swv(mut g, 81.4, 0.19)
+}
+
+priv fn qd_lane(k: f64, z: f64) -> Vec<V3> {
+    arm_smooth3([
+        qd_pt(QD_S - 0.5, 0.95 + k, z),
+        qd_pt(9.0, 0.95 + k, z),
+        qd_pt(1.5, 0.95 + k, z),
+        v3(-15.0 - k * 0.55, -1.35 + k * 0.95, z),
+        v3(-12.6, -0.95 + k * 0.85, z),
+        v3(-9.9, -0.95 + k * 0.85, z),
+    ])
+}
+
+priv fn qd_upper_deck(mut g: Geo, mut r: Rng) {
+    let poly = [
+        qd_pt(QD_S, 0.0, 0.0),
+        v3(-15.75, -3.25, 0.0),
+        v3(-13.8, -1.5, 0.0),
+        v3(-7.1, -1.72, 0.0),
+        v3(-6.5, -1.25, 0.0),
+        v3(-6.7, 1.9, 0.0),
+        v3(-17.6, 1.8, 0.0),
+        qd_pt(1.2, QD_WT + 0.1, 0.0),
+        qd_pt(QD_S, QD_WT + 0.1, 0.0),
+    ]
+    let xy: Vec<V2> = [v2(p.x, p.y) for p in poly]
+    g.m("grating")
+    g.prism(xy, QD_ZD - 0.04, QD_ZD)
+    g.m("white_paint")
+    let n = poly.len()
+    for i in 0..n {
+        let a = poly[i]
+        let b = poly[(i + 1) % n]
+        g.beam(v3(a.x, a.y, QD_ZD - 0.16), v3(b.x, b.y, QD_ZD - 0.16), 0.42, 0.09, v3(0.0, 0.0, 1.0), 0.02)
+        g.beam(v3(a.x, a.y, QD_ZD + 0.02), v3(b.x, b.y, QD_ZD + 0.02), 0.05, 0.2, v3(0.0, 0.0, 1.0))
+    }
+    g.m("white_paint")
+    g.railing([qd_pt(QD_S - 0.4, 0.08, QD_ZD), qd_pt(0.6, 0.08, QD_ZD)], 1.15, Rail { sp: 1.28 })
+    g.railing([v3(-14.0, -1.45, QD_ZD), v3(-7.2, -1.66, QD_ZD), v3(-6.6, -1.2, QD_ZD)], 1.15, Rail { sp: 1.2 })
+    g.railing([v3(-6.8, 1.82, QD_ZD), v3(-17.4, 1.72, QD_ZD), qd_pt(1.6, QD_WT, QD_ZD), qd_pt(QD_S - 0.4, QD_WT, QD_ZD)], 1.15, Rail { sp: 1.3 })
+    qd_lane_tube(mut g, 0.0, 0.16, "conduit_tan")
+    qd_lane_tube(mut g, 0.36, 0.16, "pipe_white")
+    qd_lane_tube(mut g, 0.72, 0.14, "pipe_white")
+    qd_lane_tube(mut g, 1.02, 0.1, "conduit_tan")
+    qd_lane_tube(mut g, 1.26, 0.08, "gse_steel")
+    qd_lane_tube(mut g, 1.45, 0.07, "hose_black")
+    qd_lane_tube(mut g, 1.6, 0.06, "hose_red")
+    qd_lane_tube(mut g, 1.75, 0.05, "hose_black")
+    g.m("gse_steel")
+    for i in 0..13u64 {
+        let s = 0.8 + i.to_f64() * 1.32
+        g.beam(qd_pt(s, 0.7, QD_ZD + 0.11), qd_pt(s, 2.9, QD_ZD + 0.11), 0.22, 0.22)
+    }
+    let ks = [0.0f64, 0.36, 0.72, 1.02]
+    for i in 0..26u64 {
+        let s = 0.8 + r.next() * 16.6
+        let k = ks[i % 4]
+        if i % 3 != 0 { g.m("steel_cast") } else { g.m("conduit_tan") }
+        g.cyl(qd_pt(s, 0.95 + k, QD_ZD + 0.37), qd_pt(s + 0.09, 0.95 + k, QD_ZD + 0.37), 0.23, 0.23, 16)
+    }
+}
+priv fn qd_lane_tube(mut g: Geo, k: f64, rad: f64, m: str) {
+    g.m(m)
+    g.tube(qd_lane(k, QD_ZD + 0.22 + rad), rad, 14)
+}
+
+priv fn qd_service(mut g: Geo, mut r: Rng) {
+    let z = 83.3
+    let zc = z + 0.06
+    g.m("grating")
+    g.poly([qd_pt(0.8, 0.35, z), qd_pt(QD_S - 0.6, 0.35, z), qd_pt(QD_S - 0.6, QD_WT - 0.2, z), qd_pt(0.8, QD_WT - 0.2, z)])
+    g.m("white_paint")
+    for t in [0.35f64, QD_WT - 0.2] { g.beam(qd_pt(0.8, t, z - 0.1), qd_pt(QD_S - 0.6, t, z - 0.1), 0.32, 0.1) }
+    g.m("arm_black")
+    for i in 0..9u64 {
+        let s = 1.0 + i.to_f64() * 2.05
+        g.beam(qd_pt(s, 0.3, z - 0.3), qd_pt(s, QD_WT, z - 0.3), 0.24, 0.14)
+    }
+    for t in [0.6f64, 2.9] { g.beam(qd_pt(0.8, t, z - 0.5), qd_pt(QD_S - 0.6, t, z - 0.5), 0.2, 0.16) }
+    for t in [0.42f64, 1.6, 2.85] { qd_service_posts(mut g, mut r, t, z) }
+    let pipes = ["pipe_white", "gse_steel", "conduit_tan", "hose_black", "steel_braid", "riser_brown"]
+    for i in 0..12u64 {
+        let t = 0.7 + (i % 6).to_f64() * 0.4
+        let e = if i < 6 { 0.28 } else { 0.95 + r.next() * 0.5 }
+        let rad = 0.05 + 0.1 * r.next()
+        g.m(pipes[i % 6])
+        g.cyl(qd_pt(0.9, t, zc + e), qd_pt(QD_S - 0.7, t, zc + e), rad, rad, 12)
+        g.m("gse_steel")
+        for q in [2.6f64, 7.4, 12.2, 16.6] {
+            if q < QD_S - 0.8 {
+                if i >= 6 { g.cyl(qd_pt(q, t, zc), qd_pt(q, t, zc + e), 0.022, 0.022, 6) }
+                g.cyl(qd_pt(q - 0.04, t, zc + e), qd_pt(q + 0.04, t, zc + e), rad + 0.02, rad + 0.02, 12)
+            }
+        }
+    }
+    g.m("gse_steel")
+    for q in [2.6f64, 7.4, 12.2, 16.6] {
+        if q < QD_S - 0.8 { g.beam(qd_pt(q, 0.45, zc + 0.12), qd_pt(q, 2.95, zc + 0.12), 0.12, 0.1) }
+    }
+    for i in 0..40u64 {
+        let s = 1.0 + r.next() * 16.0
+        let t: f64 = 0.7 + 5.0f64.min((r.next() * 6.0).floor()) * 0.4
+        let e = r.next() * 1.1
+        if r.next() < 0.5 { g.m("gse_steel") } else { g.m("white_paint") }
+        let rad = 0.025 + 0.035 * r.next()
+        g.pipe([qd_pt(s, t, zc + 0.2), qd_pt(s, t, zc + e + 0.5), qd_pt(s + 0.3, t, zc + e + 0.5), qd_pt(s + 0.3, t + 0.4, zc + e + 0.5)], rad, 0.08, 7)
+    }
+    let stubs = ["hose_red", "conduit_tan", "eng_dark"]
+    for i in 0..18u64 {
+        let s = 1.0 + r.next() * 16.0
+        g.m(stubs[i % 3])
+        let z0 = zc + 0.35 + r.next() * 1.3
+        let z1 = zc + 0.35 + r.next() * 1.3
+        g.cyl(qd_pt(s, 0.5, z0), qd_pt(s + 0.22, 0.5, z1), 0.1, 0.1, 12)
+    }
+}
+priv fn qd_service_posts(mut g: Geo, mut r: Rng, t: f64, z: f64) {
+    let s: f64 = 1.0
+    while s < QD_S - 0.8 {
+        let d = 0.28 + r.next() * 0.62
+        if r.next() < 0.62 { g.m("white_paint") } else { g.m("gse_steel") }
+        let drop = if r.next() < 0.3 { 0.9 * r.next() } else { 0.0 }
+        let thick = 0.05 + 0.06 * r.next()
+        g.beam(qd_pt(s, t, z), qd_pt(s, t, QD_ZT - 0.15 - drop), thick, 0.06)
+        if r.next() < 0.3 {
+            let mats = ["white_panel", "dark_panel", "gse_steel", "white_panel"]
+            let idx = (r.next() * 4.0).floor().to_u64()
+            g.m(mats[idx])
+            let origin = qd_pt(s + d / 2.0, t + 0.12, z + 0.45 + 0.85 * r.next())
+            let hh = 0.45 + 0.8 * r.next()
+            g.with(basis(qd_u(), qd_v(), v3(0.0, 0.0, 1.0), origin)) { w => w.cbox(0.0, 0.0, 0.0, d * 0.85, 0.3, hh, 0.02) }
+        }
+        s += d
+    }
+    g.m("white_paint")
+    for e in [0.35f64, 0.75, 1.15, 1.6, 2.0] {
+        if r.next() < 0.85 { g.beam(qd_pt(1.0, t, z + e), qd_pt(QD_S - 0.8, t, z + e), 0.045, 0.045) }
+    }
+}
+
+priv fn qd_outer(mut g: Geo, mut r: Rng) {
+    let x0 = -17.0
+    let x1 = -6.8
+    let yn: f64 = -1.45
+    let yf: f64 = 1.6
+    let zu = 83.15
+    let no = 6.0
+    for i in 0..=6u64 {
+        let x = x0 + (x1 - x0) * i.to_f64() / no
+        g.m("arm_black")
+        for y in [yn, yf] { g.box(x, y, (QD_ZD - 0.3 + zu) / 2.0, 0.2, 0.2, QD_ZD - 0.3 - zu) }
+        g.box(x, 0.08, zu + 0.06, 0.2, yf - yn, 0.2)
+        g.box(x, 0.08, QD_ZD - 0.4, 0.2, yf - yn, 0.2)
+        if i == 6 { continue }
+        let x2 = x0 + (x1 - x0) * (i.to_f64() + 1.0) / no
+        for y in [yn, yf] {
+            g.beam(v3(x, y, QD_ZD - 0.42), v3(x2, y, QD_ZD - 0.42), 0.26, 0.2)
+            g.beam(v3(x, y, zu + 0.06), v3(x2, y, zu + 0.06), 0.3, 0.22)
+            if i % 2 == 1 { g.beam(v3(x, y, zu + 0.1), v3(x2, y, QD_ZD - 0.5), 0.13, 0.13) } else { g.beam(v3(x, y, QD_ZD - 0.5), v3(x2, y, zu + 0.1), 0.13, 0.13) }
+        }
+        g.m("lacing_tan")
+        g.beam(v3(x, yn, zu - 0.12), v3(x2, yf, zu - 0.12), 0.06, 0.14)
+        g.beam(v3(x, yn, zu - 0.12), v3(x, yf, zu - 0.12), 0.06, 0.12)
+    }
+    g.m("duct_dark")
+    g.poly([v3(x0, yf, zu - 0.06), v3(x1, yf, zu - 0.06), v3(x1, yn, zu - 0.06), v3(x0, yn, zu - 0.06)])
+    g.poly_rev([v3(-19.7, -0.6, zu - 0.12), v3(-17.4, 1.85, zu - 0.06), v3(x0, yf, zu - 0.06), v3(x0, yn, zu - 0.06), v3(-16.6, -2.9, zu - 0.3)])
+    g.m("arm_black")
+    g.beam(v3(-19.7, -0.6, zu), v3(-17.3, 1.75, zu), 0.3, 0.24)
+    g.beam(v3(-17.3, 1.75, zu), v3(x0, yf, zu), 0.3, 0.24)
+    g.beam(v3(-16.6, -2.9, zu - 0.1), v3(x0 + 0.3, yn, zu), 0.3, 0.24)
+    g.box(-17.3, 1.75, (zu + QD_ZD) / 2.0 - 0.2, 0.24, 0.24, QD_ZD - zu - 0.2)
+    g.box(-16.0, -1.6, (zu + QD_ZD) / 2.0 - 0.2, 0.24, 0.24, QD_ZD - zu - 0.2)
+    let hose_m = ["hose_black", "steel_braid", "eng_dark", "hose_red", "gse_steel", "hose_black", "pipe_white"]
+    for i in 0..34u64 {
+        let y = -1.15 + 2.4 * r.next()
+        let a = x0 + 0.4 + r.next() * 3.0
+        let b = (x1 - 0.2).min(a + 3.0 + r.next() * 5.0)
+        let z = zu + 0.35 + r.next() * 1.7
+        let m = hose_m[(r.next() * 7.0).floor().to_u64()]
+        let w = arm_smooth3([
+            v3(a, y, z),
+            v3(a * 0.7 + b * 0.3, y + 0.1, z - 0.25 * r.next()),
+            v3(a * 0.3 + b * 0.7, y - 0.1, z + 0.2 * r.next()),
+            v3(b, y, z - 0.1),
+        ])
+        let rh = 0.035 + 0.06 * r.next()
+        g.m(m)
+        g.tube(w, rh, 8)
+        g.m("gse_steel")
+        for t in [0.22f64, 0.74] {
+            let p = w[jround(t * (w.len() - 1).to_f64()).to_u64()]
+            g.cyl(p, v3(p.x, p.y, QD_ZD - 0.05), 0.012, 0.012, 6)
+            g.cyl(v3(p.x - 0.025, p.y, p.z), v3(p.x + 0.025, p.y, p.z), rh + 0.012, rh + 0.012, 10)
+        }
+    }
+    let boxes = ["dark_panel", "eng_dark", "gse_steel", "dark_panel"]
+    for i in 0..22u64 {
+        g.m(boxes[i % 4])
+        let side = if i % 2 == 1 { 1.0 } else { -1.0 }
+        g.cbox(x0 + 0.7 + r.next() * 9.0, side * (0.7 + r.next() * 0.5), zu + 0.7 + r.next() * 1.2, 0.5 + r.next() * 0.6, 0.4, 0.4 + r.next() * 0.9, 0.03)
+    }
+    g.m("hose_red")
+    g.cyl(v3(-11.2, -1.2, zu + 1.75), v3(-9.3, -1.2, zu + 1.95), 0.13, 0.13, 16)
+}
+
+priv fn qd_stair(mut g: Geo) {
+    g.m("grating")
+    g.box(-15.1, -3.35, QD_ZD - 0.02, 1.5, 1.5, 0.05)
+    g.m("arm_black")
+    g.box(-15.1, -3.35, QD_ZD - 0.14, 1.6, 1.6, 0.18)
+    g.m("stair_grey")
+    g.stairs(v3(-14.6, -3.45, QD_ZD - 0.02), v3(-12.2, -3.45, 82.95), 0.85)
+    g.m("stair_grey")
+    g.box(-11.4, -2.7, 82.9, 1.7, 2.3, 0.12)
+    g.railing([v3(-12.1, -3.8, 82.96), v3(-10.6, -3.8, 82.96), v3(-10.6, -1.7, 82.96)], 1.1, Rail { sp: 0.8 })
+    g.m("white_paint")
+    g.railing([v3(-15.7, -4.05, QD_ZD), v3(-14.65, -4.05, QD_ZD)], 1.15, Rail { sp: 0.6 })
+}
+
+priv fn qd_frame(mut g: Geo, cx: f64, cy: f64, z: f64, a: f64, b: f64, c: f64) {
+    g.m("white_paint")
+    for x in [-1.0f64, 1.0] {
+        for y in [-1.0f64, 1.0] { g.box(cx + x * a / 2.0, cy + y * b / 2.0, z + c / 2.0, 0.08, 0.08, c) }
+    }
+    for zz in [z + 0.1, z + c] {
+        for s in [-1.0f64, 1.0] {
+            g.box(cx, cy + s * b / 2.0, zz, a, 0.07, 0.08)
+            g.box(cx + s * a / 2.0, cy, zz, 0.07, b, 0.08)
+        }
+    }
+}
+
+priv fn qd_deck_gear(mut g: Geo) {
+    qd_frame(mut g, -12.35, -0.5, QD_ZD, 1.5, 1.7, 1.85)
+    qd_frame(mut g, -12.35, -0.5, QD_ZD, 1.5, 1.7, 1.0)
+    g.m("white_panel")
+    g.cbox(-12.6, -0.7, QD_ZD + 0.6, 0.6, 0.7, 0.9, 0.02)
+    g.m("steel_cast")
+    for i in 0..5u64 {
+        let x = -12.9 + i.to_f64() * 0.28
+        g.cyl(v3(x, -1.1, QD_ZD + 0.2), v3(x, -1.1, QD_ZD + 1.5), 0.07, 0.07, 12)
+        g.sphere(x, -1.1, QD_ZD + 1.05, 0.13, 14, 8)
+    }
+    for i in 0..6u64 {
+        let fi = i.to_f64()
+        if i % 3 == 1 { g.m("hose_red") } else if i % 3 != 0 { g.m("steel_braid") } else { g.m("hose_black") }
+        g.tube(arm_smooth3([
+            v3(-11.6, -1.1 + fi * 0.22, QD_ZD + 1.7),
+            v3(-11.0, -1.1 + fi * 0.22, QD_ZD + 1.65),
+            v3(-10.5, -1.05 + fi * 0.2, QD_ZD + 1.0),
+            v3(-10.15, -1.0 + fi * 0.2, QD_ZD + 0.35),
+            v3(-8.9, -0.9 + fi * 0.26, QD_ZD + 0.4),
+        ]), 0.055 + 0.012 * (i % 3).to_f64(), 10)
+    }
+    qd_frame(mut g, -9.45, -1.1, QD_ZD, 0.85, 0.8, 1.3)
+    g.m("white_panel")
+    g.cbox(-9.45, -1.0, QD_ZD + 0.55, 0.6, 0.5, 0.75, 0.02)
+    qd_frame(mut g, -8.1, -0.95, QD_ZD, 1.45, 1.2, 1.75)
+    g.m("grating")
+    g.box(-8.1, -0.95, QD_ZD + 1.76, 1.5, 1.25, 0.05)
+    g.m("white_paint")
+    g.railing([v3(-8.8, -0.4, QD_ZD + 1.78), v3(-8.8, -1.5, QD_ZD + 1.78), v3(-8.1, -1.5, QD_ZD + 1.78)], 0.95, Rail { sp: 0.6, toe: false })
+    g.beam(v3(-7.4, -1.5, QD_ZD + 1.75), v3(-6.9, -1.45, QD_ZD + 0.9), 0.07, 0.07)
+    g.beam(v3(-7.4, -1.5, QD_ZD + 1.75), v3(-7.9, -1.5, QD_ZD), 0.07, 0.07)
+    g.beam(v3(-6.9, -1.45, QD_ZD + 0.9), v3(-7.4, -1.5, QD_ZD), 0.07, 0.07)
+    g.ladder(v3(-8.85, -1.0, QD_ZD), v3(-8.85, -1.0, QD_ZD + 1.75), 0.4, v3(-1.0, 0.0, 0.0))
+}
+
+priv fn qd_head(mut g: Geo) {
+    for s in [-1.0f64, 1.0] {
+        let pk = qd_hp(-1.15, s * 0.74, -0.15)
+        g.m("arm_black")
+        g.beam(qd_ob(-7.9, s * 0.8, 0.0), pk, 0.26, 0.2, v3(0.0, 1.0, 0.0))
+        g.beam(qd_ob(-6.75, s * 0.8, 0.0), pk, 0.24, 0.2, v3(0.0, 1.0, 0.0))
+        g.beam(pk, qd_hp(-0.30, s * 0.66, 0.10), 0.24, 0.18, v3(0.0, 1.0, 0.0))
+        g.beam(qd_ob(-6.75, s * 0.8, 0.1), qd_hp(-0.30, s * 0.66, -0.55), 0.2, 0.16, v3(0.0, 1.0, 0.0))
+        let a = qd_ob(-8.2, s * 0.5, 0.5)
+        let b = qd_hp(-0.78, s * 0.5, 0.1)
+        g.m("eng_dark")
+        g.cyl(a, a.lerp(b, 0.62), 0.11, 0.11, 18)
+        g.m("steel_bright")
+        g.cyl(a.lerp(b, 0.58), b, 0.06, 0.06, 14)
+        g.m("steel_cast")
+        g.sphere(a.x, a.y, a.z, 0.13, 14, 8)
+        g.sphere(b.x, b.y, b.z, 0.10, 14, 8)
+        g.sphere(pk.x, pk.y, pk.z, 0.17, 16, 10)
+    }
+    g.m("arm_black")
+    g.beam(qd_hp(-1.15, -0.8, -0.15), qd_hp(-1.15, 0.8, -0.15), 0.24, 0.24)
+    g.beam(qd_hp(-0.32, -0.8, 0.55), qd_hp(-0.32, 0.8, 0.55), 0.2, 0.2)
+    g.beam(qd_hp(-0.32, -0.8, -0.55), qd_hp(-0.32, 0.8, -0.55), 0.2, 0.2)
+    let tan = qd_hp(-0.36, 0.0, 0.05)
+    g.m("conduit_tan")
+    g.cbox(tan.x, tan.y, tan.z, 0.62, 1.55, 1.05, 0.08)
+    let hood = qd_hp(-0.42, 0.0, 0.72)
+    g.m("white_panel")
+    g.cbox(hood.x, hood.y, hood.z, 0.7, 1.4, 0.32, 0.1)
+    for s in [-1.0f64, 1.0] {
+        let plate = qd_hp(-0.06, s * 0.31, 0.0)
+        g.m("steel_cast")
+        g.cbox(plate.x, plate.y, plate.z, 0.18, 0.42, 1.12, 0.03)
+        g.m("steel_bright")
+        g.cyl(qd_hp(-0.02, s * 0.31, -0.13), qd_hp(0.13, s * 0.31, -0.13), 0.098, 0.092, 24)
+        g.cyl(qd_hp(-0.02, s * 0.31, 0.24), qd_hp(0.10, s * 0.31, 0.24), 0.05, 0.045, 16)
+        let claw_u = qd_hp(-0.05, s * 0.62, 0.3)
+        g.m("gse_steel")
+        g.cbox(claw_u.x, claw_u.y, claw_u.z, 0.28, 0.08, 0.3, 0.02)
+        let claw_d = qd_hp(-0.05, s * 0.62, -0.36)
+        g.cbox(claw_d.x, claw_d.y, claw_d.z, 0.28, 0.08, 0.3, 0.02)
+    }
+    let hm = ["hose_black", "steel_braid", "hose_black", "hose_orange", "hose_black", "conduit_tan", "hose_black"]
+    let hr = [0.07f64, 0.10, 0.06, 0.055, 0.085, 0.06, 0.075]
+    for k in 0..14u64 {
+        let y = -0.66 + k.to_f64() * 0.1
+        g.m(hm[k % 7])
+        g.tube(arm_smooth3([
+            qd_ob(-9.0, y * 1.1, 0.35),
+            qd_ob(-8.0, y * 1.1, 0.9 + 0.1 * (k % 3).to_f64()),
+            qd_ob(-7.4, y * 1.1, 1.55 + 0.12 * (k % 4).to_f64()),
+            qd_hp(-1.5, y * 1.02, -0.15 + 0.13 * (k % 4).to_f64()),
+            qd_hp(-0.62, y * 0.95, -0.1 + 0.12 * (k % 3).to_f64()),
+        ]), hr[k % 7], 12)
+    }
+    for k in 0..3u64 {
+        let kf = k.to_f64()
+        if k != 0 { g.m("hose_black") } else { g.m("hose_orange") }
+        g.tube(arm_smooth3([
+            qd_hp(-1.8, -0.72 - kf * 0.05, -0.5),
+            qd_hp(-1.2, -0.76 - kf * 0.05, -1.0 - 0.1 * kf),
+            qd_hp(-0.6, -0.74, -0.95 - 0.1 * kf),
+            qd_hp(-0.35, -0.7, -0.5),
+        ]), 0.06, 10)
+    }
+    for s in [3.2f64, 9.2, 15.4] {
+        let p = qd_pt(s, QD_WT, QD_ZD)
+        g.m("gse_steel")
+        g.cyl(p, p.add(v3(0.0, 0.0, 2.6)), 0.035, 0.03, 8)
+        g.cbox(p.x, p.y, p.z + 2.7, 0.4, 0.3, 0.22, 0.03)
+        g.m("light_glass")
+        g.box(p.x, p.y - 0.155, p.z + 2.7, 0.3, 0.01, 0.15)
+    }
+}
+
+/// Ship QD arm in the world frame, before the hinge shift.
+pub fn ship_qd() -> Geo {
+    let g = Geo.new("Ship_QD_Arm")
+    let r = Rng.new(12)
+    qd_truss(mut g)
+    qd_hinge_end(mut g)
+    qd_risers(mut g)
+    qd_upper_deck(mut g, mut r)
+    qd_service(mut g, mut r)
+    qd_outer(mut g, mut r)
+    qd_stair(mut g)
+    qd_deck_gear(mut g)
+    qd_head(mut g)
+    g
+}
+
+priv fn qd_pad(mut g: Geo, x: f64, y: f64, z: f64, w: f64, h: f64) {
+    g.m("arm_black")
+    g.cbox(x, y + 0.05, z, w, 0.1, h, 0.015)
+    g.m("steel_cast")
+    for i in [-1.0f64, 1.0] {
+        for k in [-1.0f64, 0.0, 1.0] {
+            g.cyl(v3(x + i * (w / 2.0 - 0.12), y + 0.08, z + k * (h / 2.0 - 0.14)), v3(x + i * (w / 2.0 - 0.12), y + 0.15, z + k * (h / 2.0 - 0.14)), 0.045, 0.045, 6)
+        }
+    }
+}
+priv fn qd_shelf(mut g: Geo, z0: f64, z1: f64) {
+    g.m("arm_black")
+    g.prism([v2(-6.25, ARM_X0), v2(-4.75, ARM_X0), v2(-5.02, 9.15), v2(-5.98, 9.15)], z0, z1)
+    for x in [-5.95f64, -5.05] { g.beam(v3(x, ARM_X0 + 0.02, z0 - 0.22), v3(x + (-5.5 - x) * 0.3, 8.9, z0 - 0.1), 0.4, 0.05, v3(0.0, 0.0, 1.0)) }
+}
+priv fn qd_hinge_pipe(mut g: Geo, q: f64, z: f64, x: f64, zd: f64, xi: f64) {
+    let a0 = -5.5
+    let b0 = 8.6
+    let top = z - if q > 0.18 { 0.9 } else { 0.95 }
+    let fl = if q > 0.18 { 75.5 } else { 81.05 }
+    let way: Vec<V3> = []
+    way.push(v3(a0, b0, top))
+    way.push(v3(a0, b0, z))
+    way.push(v3(x, 6.85, z))
+    if zd < z { way.push(v3(x, 6.85, zd)) }
+    way.push(v3(xi, 6.85, zd))
+    way.push(v3(xi, 4.7, zd))
+    way.push(v3(xi, 4.7, fl - 0.3))
+    g.m("conduit_tan")
+    g.pipe(way, q, 0.42, 18)
+    qd_hinge_flg(mut g, v3(x * 0.45 + a0 * 0.55, 7.6, z), v3(0.0, 1.0, 0.0), q)
+    qd_hinge_flg(mut g, v3((x + xi) / 2.0, 6.85, zd), v3(1.0, 0.0, 0.0), q)
+    qd_hinge_flg(mut g, v3(xi, 6.1, zd), v3(0.0, 1.0, 0.0), q)
+    qd_hinge_flg(mut g, v3(xi, 4.7, fl + 0.25), v3(0.0, 0.0, 1.0), q)
+    g.m("gse_steel")
+    g.beam(v3(x, ARM_X0, zd + 0.02), v3(x, 6.85, zd + 0.02), 0.1, 0.3)
+    g.beam(v3(-4.75, ARM_X0, zd - 0.02), v3(-4.75, 6.85, zd - 0.02), 0.1, 0.3)
+}
+priv fn qd_hinge_flg(mut g: Geo, p: V3, dir: V3, q: f64) {
+    if dir.y != 0.0 && p.y > 7.0 { return }
+    let e = dir.mul(0.05)
+    g.cyl(p.sub(e), p.add(e), q * 1.7, q * 1.7, 24)
+}
+
+/// Fixed half of the hinge: brackets, bearings and supply pipes that stay on the tower.
+pub fn ship_qd_hinge() -> Geo {
+    let g = Geo.new("Ship_QD_Hinge")
+    let a0 = -5.5
+    let b0 = 8.6
+    g.with(arm_frame()) { h =>
+        qd_shelf(mut h, 72.55, 73.0)
+        qd_pad(mut h, a0, ARM_X0, 72.6, 1.7, 1.7)
+        h.m("steel_cast")
+        h.cyl(v3(a0, b0, 73.0), v3(a0, b0, 73.25), 0.55, 0.55, 32)
+        h.cyl(v3(a0, b0, 73.0), v3(a0, b0, 74.35), 0.24, 0.24, 24)
+        h.m("arm_black")
+        h.cyl(v3(a0, b0, 74.3), v3(a0, b0, 74.4), 0.34, 0.34, 6)
+        h.m("arm_black")
+        h.cyl(v3(a0, 8.9, 72.6), v3(a0, ARM_X0 + 0.05, 68.9), 0.26, 0.26, 22)
+        qd_pad(mut h, a0, ARM_X0, 68.9, 1.3, 1.1)
+        h.m("arm_black")
+        h.cyl(v3(-5.15, 8.8, 72.8), v3(-1.25, 5.8, 75.32), 0.2, 0.2, 22)
+        qd_pad(mut h, -1.25, 5.755, 75.32, 0.8, 0.5)
+        h.m("arm_black")
+        h.cyl(v3(-5.3, 9.1, 72.75), v3(-5.05, 10.9, 72.42), 0.045, 0.045, 10)
+        qd_shelf(mut h, 89.95, 90.25)
+        h.m("tower_steel")
+        h.prism([v2(-6.3, ARM_X0), v2(-4.7, ARM_X0), v2(-4.97, 9.2), v2(-6.03, 9.2)], 90.25, 90.31)
+        qd_pad(mut h, a0, ARM_X0, 90.0, 1.7, 1.2)
+        h.m("arm_black")
+        h.cyl(v3(a0, b0, 85.75), v3(a0, b0, 90.0), 0.24, 0.24, 26)
+        h.m("steel_cast")
+        h.cyl(v3(a0, b0, 84.6), v3(a0, b0, 85.8), 0.2, 0.2, 24)
+        h.cyl(v3(a0, b0, 85.68), v3(a0, b0, 85.92), 0.4, 0.4, 28)
+        h.m("arm_black")
+        h.cyl(v3(a0, b0, 86.2), v3(a0, ARM_X0 + 0.05, 87.9), 0.17, 0.17, 22)
+        qd_pad(mut h, a0, ARM_X0, 87.9, 1.1, 0.9)
+        h.m("arm_black")
+        h.cyl(v3(-5.15, 8.8, 90.1), v3(-1.25, 5.8, 91.97), 0.16, 0.16, 22)
+        qd_pad(mut h, -1.25, 5.755, 91.97, 0.8, 0.5)
+        qd_hinge_pipe(mut h, 0.2, 78.5, -5.85, 76.4, -3.4)
+        qd_hinge_pipe(mut h, 0.17, 82.85, -5.35, 82.85, -3.2)
+    }
+    g
+}
+
+/// Ship QD arm swung to 0 degrees, hinge at the origin of the moving node.
+pub fn build_qd(mut s: Scene) -> i32 {
+    let root = s.node("qd", -1)
+    let g = ship_qd()
+    let q = qd_axis()
+    let n = g.p.len()
+    for i in 0..n { g.p[i] = v3(g.p[i].x - q.x, g.p[i].y - q.y, g.p[i].z) }
+    let gi = s.geo(move g)
+    s.node("Ship_QD_Arm", root, gi, mt(q.x, q.y, 0.0))
+    root
+}

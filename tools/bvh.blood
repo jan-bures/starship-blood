@@ -1,0 +1,260 @@
+namespace tools
+
+@derive(Copy)
+pub struct F3 { pub x: f32, pub y: f32, pub z: f32 }
+pub fn f3(x: f32, y: f32, z: f32) -> F3 { F3 { x, y, z } }
+pub fn vf(v: geo.V3) -> F3 { f3(v.x.to_f32(), v.y.to_f32(), v.z.to_f32()) }
+fn F3.sub(a: F3, b: F3) -> F3 { f3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn F3.add(a: F3, b: F3) -> F3 { f3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn F3.mul(a: F3, s: f32) -> F3 { f3(a.x * s, a.y * s, a.z * s) }
+fn F3.mad(a: F3, b: F3, s: f32) -> F3 { f3(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s) }
+fn F3.dot(a: F3, b: F3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn F3.cross(a: F3, b: F3) -> F3 { f3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+fn F3.norm(a: F3) -> F3 {
+    let l = a.dot(a).sqrt()
+    if l > 0.0 { a.mul(1.0 / l) } else { a }
+}
+fn F3.min(a: F3, b: F3) -> F3 { f3(if a.x < b.x { a.x } else { b.x }, if a.y < b.y { a.y } else { b.y }, if a.z < b.z { a.z } else { b.z }) }
+fn F3.max(a: F3, b: F3) -> F3 { f3(if a.x > b.x { a.x } else { b.x }, if a.y > b.y { a.y } else { b.y }, if a.z > b.z { a.z } else { b.z }) }
+fn F3.at(a: F3, i: u64) -> f32 { if i == 0 { a.x } else if i == 1 { a.y } else { a.z } }
+
+/// Inner node: `n` is 0 and the children are `i` and `i + 1`; leaf: triangles i .. i + n.
+@derive(Copy)
+priv struct Bn { lo: F3, i: u32, hi: F3, n: u32 }
+/// Triangle prepared for the intersection test, with a tag of the caller.
+@derive(Copy)
+pub struct Tr { pub a: F3, pub e1: F3, pub e2: F3, pub tag: u32 }
+pub struct Bvh { pub node: Vec<Bn> = [], pub tri: Vec<Tr> = [] }
+@derive(Copy)
+pub struct Hit { pub t: f32, pub tri: u32, pub back: bool }
+const FAR: f32 = 1.0e30
+/// Two sides of one sheet are closer together than this.
+const SHEET: f32 = 0.0003
+
+@derive(Copy)
+priv struct Item { lo: F3, hi: F3, c: F3, i: u32 }
+@derive(Copy)
+priv struct Bin { lo: F3, hi: F3, n: u32 }
+const BE: Bin = Bin { lo: F3 { x: 1.0e30, y: 1.0e30, z: 1.0e30 }, hi: F3 { x: -1.0e30, y: -1.0e30, z: -1.0e30 }, n: 0 }
+priv fn area(lo: F3, hi: F3) -> f32 {
+    let d = hi.sub(lo)
+    if d.x < 0.0 { 0.0 } else { d.x * d.y + d.y * d.z + d.z * d.x }
+}
+@derive(Copy)
+priv struct Todo { node: u32, from: u32, to: u32 }
+
+pub fn Bvh.build(tris: [Tr]) -> Bvh {
+    let n = tris.len()
+    let b = Bvh {}
+    let it: Vec<Item> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = tris[i]
+        let p = t.a.add(t.e1)
+        let q = t.a.add(t.e2)
+        let lo = t.a.min(p).min(q)
+        let hi = t.a.max(p).max(q)
+        it.push(Item { lo, hi, c: lo.add(hi).mul(0.5), i: i.to_u32() })
+    }
+    b.node.push(Bn { lo: f3(0.0, 0.0, 0.0), i: 0, hi: f3(0.0, 0.0, 0.0), n: 0 })
+    let st: Vec<Todo> = [Todo { node: 0, from: 0, to: n.to_u32() }]
+    while (try st.pop()).ok() is .Some(w) {
+        let from = w.from.to_u64()
+        let to = w.to.to_u64()
+        let box = BE
+        let cb = BE
+        for i in from..to {
+            box.lo = box.lo.min(it[i].lo)
+            box.hi = box.hi.max(it[i].hi)
+            cb.lo = cb.lo.min(it[i].c)
+            cb.hi = cb.hi.max(it[i].c)
+        }
+        let k = w.node.to_u64()
+        let cnt = to - from
+        let best = FAR
+        let ax = 0u64
+        let cut = 0u64
+        if cnt > 2 {
+            for d in 0..3u64 {
+                let l = cb.lo.at(d)
+                let e = cb.hi.at(d) - l
+                if e <= 0.0 { continue }
+                let bins: [Bin; 16] = [BE; 16]
+                let s: f32 = 15.999 / e
+                for i in from..to {
+                    let q = ((it[i].c.at(d) - l) * s).to_u32().to_u64()
+                    bins[q].lo = bins[q].lo.min(it[i].lo)
+                    bins[q].hi = bins[q].hi.max(it[i].hi)
+                    bins[q].n += 1
+                }
+                let right: [f32; 16] = [0.0; 16]
+                let acc = BE
+                for r in 0..15u64 {
+                    let q = 15 - r
+                    acc.lo = acc.lo.min(bins[q].lo)
+                    acc.hi = acc.hi.max(bins[q].hi)
+                    acc.n += bins[q].n
+                    right[q] = area(acc.lo, acc.hi) * acc.n.to_f32()
+                }
+                acc = BE
+                for q in 0..15u64 {
+                    acc.lo = acc.lo.min(bins[q].lo)
+                    acc.hi = acc.hi.max(bins[q].hi)
+                    acc.n += bins[q].n
+                    let c = area(acc.lo, acc.hi) * acc.n.to_f32() + right[q + 1]
+                    if acc.n > 0 && acc.n.to_u64() < cnt && c < best {
+                        best = c
+                        ax = d
+                        cut = q
+                    }
+                }
+            }
+        }
+        let leaf = cnt <= 2 || best == FAR || (cnt <= 6 && best + 1.0 * area(box.lo, box.hi) >= area(box.lo, box.hi) * cnt.to_f32())
+        if leaf && cnt <= 255 {
+            b.node[k] = Bn { lo: box.lo, i: w.from, hi: box.hi, n: cnt.to_u32() }
+            continue
+        }
+        let mid = from
+        if best < FAR {
+            let l = cb.lo.at(ax)
+            let s: f32 = 15.999 / (cb.hi.at(ax) - l)
+            for i in from..to {
+                if ((it[i].c.at(ax) - l) * s).to_u32().to_u64() <= cut {
+                    let x = it[i]
+                    it[i] = it[mid]
+                    it[mid] = x
+                    mid += 1
+                }
+            }
+        } else { mid = (from + to) / 2 }
+        let c = b.node.len().to_u32()
+        b.node[k] = Bn { lo: box.lo, i: c, hi: box.hi, n: 0 }
+        b.node.push(b.node[k])
+        b.node.push(b.node[k])
+        st.push(Todo { node: c, from: w.from, to: mid.to_u32() })
+        st.push(Todo { node: c + 1, from: mid.to_u32(), to: w.to })
+    }
+    for x in it { b.tri.push(tris[x.i.to_u64()]) }
+    b
+}
+priv fn slab(n: Bn, o: F3, r: F3, tmax: f32) -> f32 {
+    let ax = (n.lo.x - o.x) * r.x
+    let bx = (n.hi.x - o.x) * r.x
+    let ay = (n.lo.y - o.y) * r.y
+    let by = (n.hi.y - o.y) * r.y
+    let az = (n.lo.z - o.z) * r.z
+    let bz = (n.hi.z - o.z) * r.z
+    let t0 = fmax(fmax(fmin(ax, bx), fmin(ay, by)), fmax(fmin(az, bz), 0.0))
+    let t1 = fmin(fmin(fmax(ax, bx), fmax(ay, by)), fmin(fmax(az, bz), tmax))
+    if t0 <= t1 { t0 } else { FAR }
+}
+@inline
+fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline
+fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn rcp(x: f32) -> f32 { if x.abs() < 1.0e-12 { 1.0e12 } else { 1.0 / x } }
+
+/// Collects the triangles that contain `p` in their plane, no further away than `pad`, and look the same way as `u`.
+fn Bvh.twins(b: Bvh, p: F3, u: F3, pad: f32, mut out: Vec<u32>) {
+    out.clear()
+    let todo: Vec<u32> = [0u32]
+    if b.node.len() == 0 { return }
+    while (try todo.pop()).ok() is .Some(k) {
+        let n = b.node[k.to_u64()]
+        if p.x < n.lo.x - pad || p.y < n.lo.y - pad || p.z < n.lo.z - pad || p.x > n.hi.x + pad || p.y > n.hi.y + pad || p.z > n.hi.z + pad { continue }
+        if n.n == 0 {
+            todo.push(n.i)
+            todo.push(n.i + 1)
+            continue
+        }
+        for i in n.i..n.i + n.n {
+            let t = b.tri[i.to_u64()]
+            let c = t.e1.cross(t.e2)
+            let w = c.dot(c)
+            if w < 1.0e-16 { continue }
+            let q = p.sub(t.a)
+            let l = w.sqrt()
+            if c.dot(u) < 0.99 * l || (c.dot(q) / l).abs() > pad { continue }
+            let y = q.cross(t.e2).dot(c) / w
+            let z = t.e1.cross(q).dot(c) / w
+            if y >= 0.0 && z >= 0.0 && y + z <= 1.0 { out.push(t.tag) }
+        }
+    }
+}
+/// Nearest hit between tmin and tmax; with `any` the first one found. `t` is FAR when nothing is hit.
+pub fn Bvh.trace(b: Bvh, o: F3, d: F3, tmin: f32, tmax: f32, any: bool) -> Hit {
+    let r = f3(rcp(d.x), rcp(d.y), rcp(d.z))
+    let h = Hit { t: tmax, tri: 0xFFFFFFFF, back: false }
+    let st: [u32; 64] = [0; 64]
+    let sp = 0u64
+    let k = 0u32
+    if b.node.len() == 0 || slab(b.node[0], o, r, tmax) == FAR { return Hit { t: FAR, tri: 0xFFFFFFFF, back: false } }
+    loop {
+        let n = b.node[k.to_u64()]
+        if n.n > 0 {
+            for i in n.i..n.i + n.n {
+                let t = b.tri[i.to_u64()]
+                let p = d.cross(t.e2)
+                let det = t.e1.dot(p)
+                if det == 0.0 { continue }
+                let inv: f32 = 1.0 / det
+                let s = o.sub(t.a)
+                let u = s.dot(p) * inv
+                if u < 0.0 || u > 1.0 { continue }
+                let q = s.cross(t.e1)
+                let v = d.dot(q) * inv
+                if v < 0.0 || u + v > 1.0 { continue }
+                let x = t.e2.dot(q) * inv
+                // where a sheet is there twice, once for each side, the front counts
+                let w: f32 = if h.tri == 0xFFFFFFFF || h.back == (det < 0.0) { 0.0 } else if h.back { SHEET } else { -SHEET }
+                if x > tmin && x < h.t + w {
+                    h = Hit { t: x, tri: i, back: det < 0.0 }
+                    if any { return h }
+                }
+            }
+        } else {
+            let ta = slab(b.node[n.i.to_u64()], o, r, h.t + SHEET)
+            let tb = slab(b.node[n.i.to_u64() + 1], o, r, h.t + SHEET)
+            if ta < FAR && tb < FAR {
+                let near = ta <= tb
+                st[sp] = if near { n.i + 1 } else { n.i }
+                sp += 1
+                k = if near { n.i } else { n.i + 1 }
+                continue
+            }
+            if ta < FAR {
+                k = n.i
+                continue
+            }
+            if tb < FAR {
+                k = n.i + 1
+                continue
+            }
+        }
+        if sp == 0 { break }
+        sp -= 1
+        k = st[sp]
+    }
+    if h.tri == 0xFFFFFFFF { h.t = FAR }
+    h
+}
+
+test "rays find the nearest of two walls" {
+    let t: Vec<Tr> = []
+    for i in 0..40u64 {
+        let y = i.to_f32()
+        for x in [2.0f32, 5.0] {
+            t.push(Tr { a: f3(x, y, 0.0), e1: f3(0.0, 1.0, 0.0), e2: f3(0.0, 0.0, 1.0), tag: i.to_u32() })
+            t.push(Tr { a: f3(x, y + 1.0, 1.0), e1: f3(0.0, -1.0, 0.0), e2: f3(0.0, 0.0, -1.0), tag: i.to_u32() })
+        }
+    }
+    let b = Bvh.build(t)
+    let h = b.trace(f3(0.0, 17.3, 0.4), f3(1.0, 0.0, 0.0), 0.0, 100.0, false)
+    assert h.t == 2.0 && b.tri[h.tri.to_u64()].tag == 17
+    assert b.trace(f3(3.0, 17.3, 0.4), f3(1.0, 0.0, 0.0), 0.0, 100.0, false).t == 2.0
+    let two: Vec<Tr> = [Tr { a: f3(2.0, 0.0, 0.0), e1: f3(0.0, 1.0, 0.0), e2: f3(0.0, 0.0, 1.0), tag: 0 }, Tr { a: f3(2.0, 0.0, 0.0), e1: f3(0.0, 0.0, 1.0), e2: f3(0.0, 1.0, 0.0), tag: 1 }]
+    let both = Bvh.build(two)
+    assert !both.trace(f3(0.0, 0.2, 0.2), f3(1.0, 0.0, 0.0), 0.0, 100.0, false).back
+    assert !both.trace(f3(4.0, 0.2, 0.2), f3(-1.0, 0.0, 0.0), 0.0, 100.0, false).back
+    assert b.trace(f3(0.0, 50.5, 0.4), f3(1.0, 0.0, 0.0), 0.0, 100.0, false).t > 1.0e20
+}

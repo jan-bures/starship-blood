@@ -1,0 +1,111 @@
+namespace geo
+
+priv fn trench_find(sm: [V2], z: f64) -> V2 {
+    for q in sm {
+        if q.y <= z { return q }
+    }
+    sm[sm.len() - 1]
+}
+
+/// Trench walls, ramps and the double-sided water-cooled bucket.
+pub fn flame_trench() -> Geo {
+    let g = Geo.new("Flame_Trench")
+    g.t = mt(0.0, 0.0, PAD_GROUND).mul(rz(PAD_ROT))
+    let d = -PAD_TRENCH_DEPTH
+    let l = PAD_TRENCH_LEN
+    let w = PAD_TRENCH_HALF
+    let prof: [V2; 9] = [v2(0.0, 1.4), v2(0.5, 1.0), v2(1.4, -0.6), v2(3.0, -3.2), v2(5.2, -6.0), v2(7.8, -8.6), v2(10.5, -10.4), v2(13.0, -11.25), v2(15.0, d)]
+    let ramp: [V2; 3] = [v2(15.0, d), v2(31.0, d), v2(l, -0.02)]
+    let sm = smooth(prof, 4)
+    for s in [-1.0f64, 1.0] {
+        let n = 84u64
+        for i in 0..n {
+            let u = -w + (i.to_f64() + 0.5) * 2.0 * w / n.to_f64()
+            g.m("bucket_steel")
+            let pts: Vec<V3> = [v3(u, s * p.x, p.y) for p in sm]
+            g.tube(pts, w / n.to_f64() * 0.98, 6, Tube { caps: false })
+        }
+        g.m("bucket_steel")
+        for z in [-0.6f64, -6.0, -10.4] {
+            let p = trench_find(sm, z)
+            g.box(0.0, s * p.x, p.y + 0.08, 2.0 * w, 0.3, 0.12)
+        }
+        for i in 0..ramp.len() - 1 {
+            let a = ramp[i]
+            let b = ramp[i + 1]
+            let l2 = hyp(b.x - a.x, b.y - a.y)
+            let q: [V3; 4] = [v3(-w, s * a.x, a.y), v3(w, s * a.x, a.y), v3(w, s * b.x, b.y), v3(-w, s * b.x, b.y)]
+            g.m("concrete_floor")
+            if s > 0.0 { g.poly_uv(q, [v2(0.0, 0.0), v2(2.0 * w, 0.0), v2(2.0 * w, l2), v2(0.0, l2)]) } else { g.poly_uv(mount_rev3(q), [v2(0.0, 0.0), v2(2.0 * w, 0.0), v2(2.0 * w, l2), v2(0.0, l2)]) }
+        }
+        for u in [-1.0f64, 1.0] {
+            let pl: [V3; 5] = [v3(u * w, s * 0.0, 0.35), v3(u * w, s * l, 0.35), v3(u * w, s * l, -0.02), v3(u * w, s * 31.0, d), v3(u * w, s * 0.0, d)]
+            let uv: Vec<V2> = [v2(p.y, p.z) for p in pl]
+            let f = u * s > 0.0
+            g.m("concrete_wall")
+            if f { g.poly_uv(pl, uv) } else { g.poly_uv(mount_rev3(pl), mount_rev2(uv)) }
+            g.m("concrete_floor")
+            g.box(u * (w + 0.45), s * l / 2.0, 0.17, 0.9, l, 0.36)
+            for k in 1..9u64 {
+                g.m("seam_dark")
+                g.box(u * (w - 0.005), s * k.to_f64() * 6.0, d / 2.0, 0.03, 0.05, -d)
+            }
+        }
+        g.m("gse_steel")
+        g.railing([v3(-w - 0.5, s * l, 0.35), v3(-w - 0.5, s * 27.0, 0.35)], 1.1, Rail { sp: 2.0 })
+        g.railing([v3(w + 0.5, s * l, 0.35), v3(w + 0.5, s * 27.0, 0.35)], 1.1, Rail { sp: 2.0 })
+        for u in [-1.0f64, 1.0] {
+            g.m("pipe_stained")
+            g.cyl(v3(u * (w - 0.45), s * 1.0, -1.6), v3(u * (w - 0.45), s * 26.0, -1.6), 0.32, 0.32, 20)
+            for k in 0..9u64 {
+                g.m("gse_steel")
+                g.box(u * (w - 0.3), s * (3.0 + k.to_f64() * 2.8), -1.9, 0.6, 0.12, 0.25)
+            }
+        }
+    }
+    g.m("bucket_steel")
+    g.cyl(v3(-w, 0.0, 1.35), v3(w, 0.0, 1.35), 0.3, 0.3, 24)
+    for i in 0..40u64 {
+        for s in [-1.0f64, 1.0] {
+            g.m("steel_cast")
+            g.cyl(v3(-w + 0.2 + i.to_f64() * 0.4, 0.0, 1.5), v3(-w + 0.2 + i.to_f64() * 0.4, s * 0.3, 1.75), 0.035, 0.025, 8)
+        }
+    }
+    g
+}
+
+/// Stair tower on the tower-side leg and small deck services.
+pub fn mount_railings() -> Geo {
+    let g = Geo.new("Mount_Walkways")
+    g.t = rz(PAD_ROT)
+    g.m("gse_steel")
+    g.railing([v3(MOUNT_HW - 0.15, -MOUNT_HV + 0.2, PAD_DECK), v3(MOUNT_HW - 0.15, 2.0, PAD_DECK)], 1.1, Rail { sp: 1.6 })
+    g.cbox(9.3, -8.9, PAD_DECK + 0.55, 0.9, 0.6, 1.1, 0.05)
+    g.m("light_glass")
+    g.box(9.3, -8.9 - 0.31, PAD_DECK + 0.9, 0.5, 0.02, 0.16)
+    g.m("gse_steel")
+    g.m("deck_plate")
+    for row in [v3(-9.9, 3.7, 0.4), v3(-9.9, 6.6, 0.4), v3(-9.7, -5.4, 0.4), v3(-2.0, -9.4, 2.6)] {
+        let b = if row.x == -2.0 { 0.5 } else if row.y == 3.7 { 1.5 } else if row.y == 6.6 { 1.4 } else { 2.6 }
+        g.cbox(row.x, row.y, PAD_DECK + 0.06, row.z, b, 0.12, 0.02)
+    }
+    g.m("pipe_stained")
+    for v in [4.6f64, 5.0, 8.4] { g.pipe([v3(-9.2, v, PAD_DECK + 0.02), v3(-9.2, v, PAD_DECK + 0.2), v3(-8.4, v, PAD_DECK + 0.2), v3(-8.4, v, PAD_DECK + 0.02)], 0.07, 0.12, 10) }
+    g.m("gse_steel")
+    let z = PAD_GROUND
+    let n = 6.0
+    let st = (PAD_DECK - PAD_GROUND) / n
+    for i in 0..6u64 {
+        let z1 = z + st
+        let odd = i % 2 == 1
+        let v0 = if odd { -15.8 } else { -12.4 }
+        let v1 = if odd { -12.4 } else { -15.8 }
+        g.stairs(v3(13.0 + (if odd { 1.1 } else { 0.0 }), v0, z), v3(13.0 + (if odd { 1.1 } else { 0.0 }), v1, z1), 0.95)
+        g.box(13.5, v1 + (if odd { 0.6 } else { -0.6 }), z1 - 0.03, 2.4, 1.2, 0.06)
+        g.railing([v3(14.7, v1, z1), v3(14.7, v1 + (if odd { 1.2 } else { -1.2 }), z1), v3(12.4, v1 + (if odd { 1.2 } else { -1.2 }), z1)], 1.05)
+        z = z1
+    }
+    for uv in [v2(12.4, -11.2), v2(14.7, -11.2), v2(12.4, -17.0), v2(14.7, -17.0)] { g.box(uv.x, uv.y, (PAD_DECK + PAD_GROUND) / 2.0, 0.16, 0.16, PAD_DECK - PAD_GROUND) }
+    g.box(11.6, -11.0, PAD_DECK - 0.05, 2.2, 2.4, 0.08)
+    g
+}

@@ -1,0 +1,237 @@
+namespace geo
+
+/// One table of physically based materials: linear base colour, metal, roughness, their variation (cv, rv) with the noise frequency ns (1/m), bump height b (m) with its frequency bs, and a special kind k with up to three numbers.
+pub struct Mat {
+    pub name: str
+    pub c: V3
+    pub m: f64
+    pub r: f64
+    pub k: str = ""
+    pub cv: f64 = 0.0
+    pub rv: f64 = 0.0
+    pub ns: f64 = 4.0
+    pub b: f64 = 0.0
+    pub bs: f64 = 1.0
+    pub c2: V3 = V3 { x: -1.0, y: 0.0, z: 0.0 }
+    pub spec: f64 = 0.5
+    pub emit: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub q: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
+}
+
+pub const MATS: [Mat; 191] = [
+    Mat { name: "default", c: V3 { x: 0.5, y: 0.5, z: 0.5 }, m: 0.0, r: 0.6 },
+    Mat { name: "eng_black", c: V3 { x: 0.02, y: 0.02, z: 0.021 }, m: 0.0, r: 0.46, cv: 0.4, rv: 0.14, ns: 9.0, b: 0.0006, bs: 45.0 },
+    Mat { name: "eng_shroud", c: V3 { x: 0.022, y: 0.0225, z: 0.024 }, m: 0.0, r: 0.48, cv: 0.4, rv: 0.14, ns: 7.0, b: 0.0022, bs: 16.0 },
+    Mat { name: "eng_cast", c: V3 { x: 0.021, y: 0.021, z: 0.0215 }, m: 0.0, r: 0.55, cv: 0.4, rv: 0.12, ns: 12.0, b: 0.0006, bs: 130.0 },
+    Mat { name: "eng_dark", c: V3 { x: 0.02, y: 0.02, z: 0.021 }, m: 0.2, r: 0.45, cv: 0.3, rv: 0.15, ns: 14.0 },
+    Mat { name: "bell_black", c: V3 { x: 0.021, y: 0.021, z: 0.0225 }, m: 0.0, r: 0.47, k: "striae", rv: 0.05 },
+    Mat { name: "nozzle_in", c: V3 { x: 0.2, y: 0.155, z: 0.125 }, m: 0.85, r: 0.38, k: "nozzle", rv: 0.1, q: V3 { x: 0.5, y: 200.0, z: 1.5 } },
+    Mat { name: "rvac_metal", c: V3 { x: 0.225, y: 0.205, z: 0.185 }, m: 0.85, r: 0.44, k: "striae", rv: 0.06, c2: V3 { x: 0.105, y: 0.088, z: 0.075 } },
+    Mat { name: "rvac_in", c: V3 { x: 0.33, y: 0.3, z: 0.27 }, m: 0.85, r: 0.42, k: "nozzle", rv: 0.1, q: V3 { x: 0.5, y: 240.0, z: 3.0 } },
+    Mat { name: "rvac_band", c: V3 { x: 0.13, y: 0.115, z: 0.1 }, m: 0.8, r: 0.5, cv: 0.4, rv: 0.15, ns: 8.0 },
+    Mat { name: "steel_cast", c: V3 { x: 0.46, y: 0.43, z: 0.4 }, m: 1.0, r: 0.38, cv: 0.25, rv: 0.15, ns: 22.0, b: 0.00012, bs: 220.0 },
+    Mat { name: "steel_bright", c: V3 { x: 0.68, y: 0.67, z: 0.65 }, m: 1.0, r: 0.2, cv: 0.15, rv: 0.1, ns: 20.0 },
+    Mat { name: "steel_tint", c: V3 { x: 0.17, y: 0.12, z: 0.19 }, m: 1.0, r: 0.3, cv: 0.5, rv: 0.1, ns: 14.0 },
+    Mat { name: "steel_warm", c: V3 { x: 0.44, y: 0.39, z: 0.33 }, m: 1.0, r: 0.28, cv: 0.3, rv: 0.1, ns: 14.0 },
+    Mat { name: "steel_gold", c: V3 { x: 0.42, y: 0.36, z: 0.27 }, m: 1.0, r: 0.34 },
+    Mat { name: "stencil", c: V3 { x: 0.6, y: 0.6, z: 0.585 }, m: 0.0, r: 0.62, k: "stencil", cv: 0.1, ns: 40.0 },
+    Mat { name: "white_paint", c: V3 { x: 0.8, y: 0.8, z: 0.78 }, m: 0.0, r: 0.5, cv: 0.12, ns: 30.0 },
+    Mat { name: "black_paint", c: V3 { x: 0.018, y: 0.018, z: 0.02 }, m: 0.0, r: 0.5, cv: 0.4, rv: 0.15, ns: 2.0 },
+    Mat { name: "hull_booster", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.26, k: "hull" },
+    Mat { name: "ring_mach", c: V3 { x: 0.62, y: 0.605, z: 0.58 }, m: 1.0, r: 0.27, cv: 0.25, rv: 0.1, ns: 2.6 },
+    Mat { name: "dome_booster", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.47, k: "dome", cv: 0.1, rv: 0.06, ns: 1.1 },
+    Mat { name: "dome_spot", c: V3 { x: 0.085, y: 0.075, z: 0.066 }, m: 0.3, r: 0.6, cv: 0.4, ns: 5.0 },
+    Mat { name: "steel_panel", c: V3 { x: 0.56, y: 0.54, z: 0.51 }, m: 1.0, r: 0.3, cv: 0.25, rv: 0.13, ns: 2.4, b: 0.0012, bs: 7.0 },
+    Mat { name: "steel_foil", c: V3 { x: 0.7, y: 0.69, z: 0.67 }, m: 1.0, r: 0.2, k: "foil", cv: 0.1, rv: 0.08, ns: 9.0, q: V3 { x: 9.0, y: 0.19, z: 1.0 } },
+    Mat { name: "steel_tube", c: V3 { x: 0.52, y: 0.5, z: 0.47 }, m: 1.0, r: 0.28, cv: 0.35, rv: 0.14, ns: 3.0 },
+    Mat { name: "steel_strut", c: V3 { x: 0.6, y: 0.575, z: 0.54 }, m: 1.0, r: 0.38, k: "strut", cv: 0.3, rv: 0.14, ns: 2.2 },
+    Mat { name: "steel_braid", c: V3 { x: 0.42, y: 0.41, z: 0.39 }, m: 1.0, r: 0.42, b: 0.003, bs: 220.0 },
+    Mat { name: "truss_black", c: V3 { x: 0.012, y: 0.012, z: 0.013 }, m: 0.0, r: 0.42, cv: 0.4, rv: 0.15, ns: 8.0 },
+    Mat { name: "aft_black", c: V3 { x: 0.017, y: 0.0175, z: 0.019 }, m: 0.0, r: 0.44, cv: 0.45, rv: 0.15, ns: 2.2, b: 0.0006, bs: 60.0 },
+    Mat { name: "thrust_plate", c: V3 { x: 0.02, y: 0.02, z: 0.021 }, m: 0.2, r: 0.55, k: "speckle" },
+    Mat { name: "aft_plate", c: V3 { x: 0.0185, y: 0.019, z: 0.0205 }, m: 0.1, r: 0.47, cv: 0.4, rv: 0.14, ns: 1.9, b: 0.006, bs: 5.5 },
+    Mat { name: "tile_green", c: V3 { x: 0.022, y: 0.03, z: 0.0185 }, m: 0.0, r: 0.42, cv: 0.4, rv: 0.1, ns: 3.1, b: 0.0004, bs: 120.0 },
+    Mat { name: "aft_seam", c: V3 { x: 0.33, y: 0.105, z: 0.047 }, m: 0.0, r: 0.9, cv: 0.6, ns: 3.6 },
+    Mat { name: "tvc_black", c: V3 { x: 0.0135, y: 0.0135, z: 0.015 }, m: 0.0, r: 0.4, cv: 0.3, rv: 0.1, ns: 5.0, b: 0.0005, bs: 60.0 },
+    Mat { name: "gimbal_cast", c: V3 { x: 0.6, y: 0.6, z: 0.585 }, m: 0.35, r: 0.46, cv: 0.22, rv: 0.1, ns: 9.0, b: 0.0006, bs: 70.0 },
+    Mat { name: "dome_slot", c: V3 { x: 0.075, y: 0.064, z: 0.054 }, m: 0.3, r: 0.62 },
+    Mat { name: "dome_seam", c: V3 { x: 0.12, y: 0.1, z: 0.085 }, m: 0.2, r: 0.65, cv: 0.4, ns: 3.0 },
+    Mat { name: "bay_sheet", c: V3 { x: 0.4, y: 0.405, z: 0.405 }, m: 1.0, r: 0.3, k: "crinkle" },
+    Mat { name: "bay_ribbed", c: V3 { x: 0.46, y: 0.445, z: 0.41 }, m: 1.0, r: 0.29, k: "amber", b: 0.004, bs: 5.0 },
+    Mat { name: "bay_flange", c: V3 { x: 0.34, y: 0.345, z: 0.355 }, m: 0.9, r: 0.4, k: "dabs" },
+    Mat { name: "bay_paint", c: V3 { x: 0.04, y: 0.031, z: 0.029 }, m: 0.1, r: 0.5, cv: 0.5, rv: 0.15, ns: 5.0 },
+    Mat { name: "stud_pale", c: V3 { x: 0.66, y: 0.67, z: 0.68 }, m: 0.3, r: 0.38 },
+    Mat { name: "fin_dark", c: V3 { x: 0.105, y: 0.1, z: 0.099 }, m: 0.5, r: 0.55, k: "finrust", cv: 0.4, rv: 0.12, ns: 3.2 },
+    Mat { name: "fin_pad", c: V3 { x: 0.2, y: 0.195, z: 0.19 }, m: 1.0, r: 0.3, cv: 0.5, rv: 0.16, ns: 7.0 },
+    Mat { name: "chine_skin", c: V3 { x: 0.4, y: 0.4, z: 0.4 }, m: 1.0, r: 0.36, cv: 0.09, rv: 0.05, ns: 2.2, b: 0.0012, bs: 7.0 },
+    Mat { name: "chine_tape", c: V3 { x: 0.52, y: 0.52, z: 0.515 }, m: 1.0, r: 0.27, k: "foil", cv: 0.2, rv: 0.12, ns: 9.0, q: V3 { x: 8.0, y: 0.13, z: 1.0 } },
+    Mat { name: "blanket_black", c: V3 { x: 0.012, y: 0.0125, z: 0.015 }, m: 0.0, r: 0.72, cv: 0.4, ns: 6.0, b: 0.004, bs: 14.0 },
+    Mat { name: "fin_steel", c: V3 { x: 0.24, y: 0.23, z: 0.22 }, m: 1.0, r: 0.42, cv: 0.4, rv: 0.15, ns: 6.0 },
+    Mat { name: "dark_hole", c: V3 { x: 0.004, y: 0.004, z: 0.004 }, m: 0.0, r: 0.8 },
+    Mat { name: "dark_panel", c: V3 { x: 0.02, y: 0.022, z: 0.026 }, m: 0.0, r: 0.25 },
+    Mat { name: "red_cap", c: V3 { x: 0.45, y: 0.03, z: 0.015 }, m: 0.0, r: 0.5 },
+    Mat { name: "hull_ship", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.26, k: "hull" },
+    Mat { name: "hull_nose", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.26, k: "hull" },
+    Mat { name: "tile", c: V3 { x: 0.0105, y: 0.0135, z: 0.0205 }, m: 0.0, r: 0.27, k: "tile", cv: 0.35, rv: 0.08, ns: 1.6, b: 0.0004, bs: 120.0, spec: 0.42 },
+    Mat { name: "tile_edge", c: V3 { x: 0.0135, y: 0.016, z: 0.0225 }, m: 0.0, r: 0.36, k: "tile", cv: 0.35, rv: 0.1, ns: 3.0, spec: 0.42 },
+    Mat { name: "tile_felt", c: V3 { x: 0.19, y: 0.185, z: 0.175 }, m: 0.0, r: 0.95, k: "felt" },
+    Mat { name: "black_block", c: V3 { x: 0.0135, y: 0.0142, z: 0.0165 }, m: 0.0, r: 0.55, cv: 0.35, rv: 0.1, ns: 2.2, b: 0.0006, bs: 60.0 },
+    Mat { name: "block_seam", c: V3 { x: 0.03, y: 0.027, z: 0.025 }, m: 0.0, r: 0.9 },
+    Mat { name: "steel_smooth", c: V3 { x: 0.57, y: 0.55, z: 0.52 }, m: 1.0, r: 0.24, cv: 0.18, rv: 0.1, ns: 1.7, b: 0.004, bs: 2.6 },
+    Mat { name: "steel_sheet", c: V3 { x: 0.56, y: 0.54, z: 0.515 }, m: 1.0, r: 0.27, cv: 0.22, rv: 0.12, ns: 1.3, b: 0.006, bs: 3.1 },
+    Mat { name: "duct_dark", c: V3 { x: 0.045, y: 0.044, z: 0.043 }, m: 0.2, r: 0.55 },
+    Mat { name: "sealant", c: V3 { x: 0.74, y: 0.76, z: 0.78 }, m: 0.0, r: 0.6, cv: 0.12, ns: 9.0, b: 0.003, bs: 40.0 },
+    Mat { name: "drogue", c: V3 { x: 0.04, y: 0.05, z: 0.072 }, m: 0.1, r: 0.42, cv: 0.2, rv: 0.08, ns: 5.0 },
+    Mat { name: "seam_red", c: V3 { x: 0.22, y: 0.045, z: 0.03 }, m: 0.0, r: 0.7 },
+    Mat { name: "tile_pin", c: V3 { x: 0.48, y: 0.47, z: 0.45 }, m: 0.0, r: 0.7, k: "pin" },
+    Mat { name: "white_tile", c: V3 { x: 0.72, y: 0.72, z: 0.7 }, m: 0.0, r: 0.6 },
+    Mat { name: "steel_ribbed", c: V3 { x: 0.58, y: 0.565, z: 0.54 }, m: 1.0, r: 0.33, k: "ribs", cv: 0.07, rv: 0.035, ns: 1.1 },
+    Mat { name: "bay_steel", c: V3 { x: 0.4, y: 0.385, z: 0.365 }, m: 1.0, r: 0.5, cv: 0.12, rv: 0.03, ns: 2.0 },
+    Mat { name: "skirt_steel", c: V3 { x: 0.45, y: 0.425, z: 0.385 }, m: 1.0, r: 0.36, k: "amber", b: 0.003, bs: 9.0 },
+    Mat { name: "sat_frame", c: V3 { x: 0.36, y: 0.37, z: 0.39 }, m: 0.55, r: 0.4 },
+    Mat { name: "sat_black", c: V3 { x: 0.0125, y: 0.0128, z: 0.014 }, m: 0.0, r: 0.6, cv: 0.12, rv: 0.05, ns: 5.0, b: 0.00012, bs: 900.0 },
+    Mat { name: "sat_dark", c: V3 { x: 0.03, y: 0.032, z: 0.037 }, m: 0.2, r: 0.42 },
+    Mat { name: "sat_panel", c: V3 { x: 0.36, y: 0.47, z: 0.68 }, m: 0.92, r: 0.24, cv: 0.22, rv: 0.1, ns: 1.4 },
+    Mat { name: "sat_panel_b", c: V3 { x: 0.42, y: 0.52, z: 0.7 }, m: 0.92, r: 0.3, cv: 0.25, rv: 0.12, ns: 1.9 },
+    Mat { name: "sat_panel_c", c: V3 { x: 0.31, y: 0.42, z: 0.64 }, m: 0.92, r: 0.2, cv: 0.22, rv: 0.1, ns: 1.1 },
+    Mat { name: "sat_line", c: V3 { x: 0.1, y: 0.14, z: 0.22 }, m: 0.3, r: 0.5 },
+    Mat { name: "sat_cells", c: V3 { x: 0.012, y: 0.018, z: 0.045 }, m: 0.1, r: 0.18, cv: 0.3, ns: 2.5 },
+    Mat { name: "sat_blue", c: V3 { x: 0.02, y: 0.16, z: 0.62 }, m: 0.0, r: 0.38 },
+    Mat { name: "sat_gold", c: V3 { x: 0.62, y: 0.42, z: 0.16 }, m: 1.0, r: 0.32, k: "foil", q: V3 { x: 14.0, y: 0.2, z: 1.0 } },
+    Mat { name: "cable_white", c: V3 { x: 0.74, y: 0.74, z: 0.72 }, m: 0.0, r: 0.55 },
+    Mat { name: "dome_ship", c: V3 { x: 0.44, y: 0.425, z: 0.4 }, m: 1.0, r: 0.4, k: "rivets", cv: 0.3, rv: 0.1, ns: 1.4 },
+    Mat { name: "copv_black", c: V3 { x: 0.02, y: 0.02, z: 0.022 }, m: 0.0, r: 0.3 },
+    Mat { name: "boot", c: V3 { x: 0.3, y: 0.29, z: 0.27 }, m: 0.0, r: 0.85, cv: 0.3, ns: 6.0, b: 0.004, bs: 16.0 },
+    Mat { name: "deck_steel", c: V3 { x: 0.1, y: 0.095, z: 0.09 }, m: 0.7, r: 0.55, cv: 0.5, rv: 0.2, ns: 0.9 },
+    Mat { name: "deck_plate", c: V3 { x: 0.13, y: 0.125, z: 0.12 }, m: 0.7, r: 0.5, k: "perf", cv: 0.5, rv: 0.2, ns: 1.4 },
+    Mat { name: "throat_steel", c: V3 { x: 0.16, y: 0.14, z: 0.12 }, m: 0.7, r: 0.55, cv: 0.5, rv: 0.2, ns: 0.8 },
+    Mat { name: "stand_black", c: V3 { x: 0.03, y: 0.031, z: 0.034 }, m: 0.1, r: 0.42, k: "soot" },
+    Mat { name: "stand_drum", c: V3 { x: 0.026, y: 0.028, z: 0.032 }, m: 0.05, r: 0.46, cv: 0.14, rv: 0.1, ns: 1.6 },
+    Mat { name: "stand_orange", c: V3 { x: 0.62, y: 0.2, z: 0.03 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.35, y: 0.0, z: 1.0 } },
+    Mat { name: "rail_yellow", c: V3 { x: 0.66, y: 0.44, z: 0.035 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.3, y: 0.0, z: 1.0 } },
+    Mat { name: "cabinet_grey", c: V3 { x: 0.42, y: 0.43, z: 0.44 }, m: 0.1, r: 0.45, k: "stain", q: V3 { x: 0.25, y: 0.0, z: 1.0 } },
+    Mat { name: "studio_grey", c: V3 { x: 0.085, y: 0.09, z: 0.098 }, m: 0.0, r: 0.55, cv: 0.12, ns: 1.2 },
+    Mat { name: "clamp_dark", c: V3 { x: 0.045, y: 0.045, z: 0.047 }, m: 0.3, r: 0.5, cv: 0.5, rv: 0.2, ns: 2.0 },
+    Mat { name: "clamp_grey", c: V3 { x: 0.2, y: 0.2, z: 0.195 }, m: 0.5, r: 0.5, cv: 0.5, rv: 0.2, ns: 2.0 },
+    Mat { name: "mount_panel", c: V3 { x: 0.5, y: 0.535, z: 0.535 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.35, y: 0.0, z: 1.0 } },
+    Mat { name: "leg_steel", c: V3 { x: 0.27, y: 0.25, z: 0.225 }, m: 0.1, r: 0.75, k: "precast", q: V3 { x: 0.8, y: 0.0, z: 1.0 } },
+    Mat { name: "leg_panel", c: V3 { x: 0.4, y: 0.355, z: 0.305 }, m: 0.0, r: 0.75, k: "precast", q: V3 { x: 0.8, y: 0.0, z: 1.0 } },
+    Mat { name: "pyr_taupe", c: V3 { x: 0.4, y: 0.372, z: 0.33 }, m: 0.0, r: 0.85, k: "armour", b: 0.002, bs: 14.0 },
+    Mat { name: "pyr_panel", c: V3 { x: 0.54, y: 0.53, z: 0.495 }, m: 0.0, r: 0.82, k: "armour", b: 0.002, bs: 14.0 },
+    Mat { name: "pyr_strip", c: V3 { x: 0.54, y: 0.53, z: 0.49 }, m: 0.0, r: 0.8, k: "stain", q: V3 { x: 0.55, y: 0.0, z: 1.0 } },
+    Mat { name: "tie_rust", c: V3 { x: 0.36, y: 0.215, z: 0.115 }, m: 0.0, r: 0.9, cv: 0.3, ns: 3.0 },
+    Mat { name: "leg_flange", c: V3 { x: 0.31, y: 0.275, z: 0.24 }, m: 0.1, r: 0.7, k: "stain", q: V3 { x: 0.6, y: 0.0, z: 1.0 } },
+    Mat { name: "reveal_grey", c: V3 { x: 0.42, y: 0.42, z: 0.41 }, m: 0.0, r: 0.7, k: "stain", q: V3 { x: 0.6, y: 0.0, z: 1.0 } },
+    Mat { name: "grille_tan", c: V3 { x: 0.34, y: 0.27, z: 0.2 }, m: 0.0, r: 0.75, cv: 0.4, ns: 3.0 },
+    Mat { name: "hood_tan", c: V3 { x: 0.43, y: 0.395, z: 0.35 }, m: 0.05, r: 0.6, k: "precast", q: V3 { x: 0.7, y: 0.0, z: 1.0 } },
+    Mat { name: "hood_edge", c: V3 { x: 0.6, y: 0.61, z: 0.61 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.4, y: 0.0, z: 1.0 } },
+    Mat { name: "pyr_trim", c: V3 { x: 0.4, y: 0.345, z: 0.285 }, m: 0.0, r: 0.75, k: "stain", q: V3 { x: 0.6, y: 0.0, z: 1.0 } },
+    Mat { name: "seam_rust", c: V3 { x: 0.17, y: 0.098, z: 0.052 }, m: 0.0, r: 0.9, cv: 0.55, ns: 1.2 },
+    Mat { name: "door_pale", c: V3 { x: 0.52, y: 0.585, z: 0.6 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.45, y: 0.0, z: 1.0 } },
+    Mat { name: "seam_dark", c: V3 { x: 0.13, y: 0.105, z: 0.085 }, m: 0.0, r: 0.9, cv: 0.5, ns: 2.0 },
+    Mat { name: "door_grey", c: V3 { x: 0.55, y: 0.56, z: 0.55 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.3, y: 0.0, z: 1.0 } },
+    Mat { name: "hood_white", c: V3 { x: 0.545, y: 0.578, z: 0.59 }, m: 0.0, r: 0.42, k: "stain", b: 0.0015, bs: 9.0, q: V3 { x: 0.34, y: 0.0, z: 1.0 } },
+    Mat { name: "hood_grey", c: V3 { x: 0.27, y: 0.265, z: 0.255 }, m: 0.1, r: 0.6, k: "precast", q: V3 { x: 0.8, y: 0.0, z: 1.0 } },
+    Mat { name: "arm_grey", c: V3 { x: 0.24, y: 0.24, z: 0.235 }, m: 0.5, r: 0.48, cv: 0.4, rv: 0.15, ns: 2.0 },
+    Mat { name: "bucket_steel", c: V3 { x: 0.22, y: 0.17, z: 0.13 }, m: 0.6, r: 0.6, cv: 0.55, rv: 0.15, ns: 1.1 },
+    Mat { name: "concrete_wall", c: V3 { x: 0.42, y: 0.4, z: 0.37 }, m: 0.0, r: 0.85, k: "tex" },
+    Mat { name: "concrete_floor", c: V3 { x: 0.55, y: 0.53, z: 0.49 }, m: 0.0, r: 0.85, k: "tex" },
+    Mat { name: "podium", c: V3 { x: 0.4, y: 0.36, z: 0.315 }, m: 0.0, r: 0.82, k: "precast", q: V3 { x: 0.7, y: 0.0, z: 1.0 } },
+    Mat { name: "concrete_grey", c: V3 { x: 0.46, y: 0.455, z: 0.435 }, m: 0.0, r: 0.85, k: "precast" },
+    Mat { name: "concrete_panel", c: V3 { x: 0.55, y: 0.51, z: 0.45 }, m: 0.0, r: 0.85, k: "tex" },
+    Mat { name: "gse_steel", c: V3 { x: 0.42, y: 0.425, z: 0.43 }, m: 0.75, r: 0.48, cv: 0.35, rv: 0.14, ns: 2.5 },
+    Mat { name: "pipe_stained", c: V3 { x: 0.3, y: 0.265, z: 0.23 }, m: 0.45, r: 0.5, cv: 0.45, rv: 0.15, ns: 1.3 },
+    Mat { name: "pipe_white", c: V3 { x: 0.72, y: 0.72, z: 0.7 }, m: 0.0, r: 0.4, cv: 0.15, ns: 1.5 },
+    Mat { name: "hose_black", c: V3 { x: 0.018, y: 0.018, z: 0.018 }, m: 0.0, r: 0.6 },
+    Mat { name: "hose_red", c: V3 { x: 0.4, y: 0.035, z: 0.02 }, m: 0.0, r: 0.5 },
+    Mat { name: "rubber", c: V3 { x: 0.02, y: 0.02, z: 0.02 }, m: 0.0, r: 0.85 },
+    Mat { name: "cable", c: V3 { x: 0.055, y: 0.05, z: 0.058 }, m: 0.3, r: 0.55 },
+    Mat { name: "tower_steel", c: V3 { x: 0.33, y: 0.333, z: 0.33 }, m: 0.05, r: 0.55, k: "precast", q: V3 { x: 0.6, y: 0.0, z: 1.0 } },
+    Mat { name: "column_steel", c: V3 { x: 0.31, y: 0.315, z: 0.315 }, m: 0.0, r: 0.6, k: "precast", q: V3 { x: 0.75, y: 0.0, z: 1.0 } },
+    Mat { name: "gusset_white", c: V3 { x: 0.45, y: 0.455, z: 0.45 }, m: 0.0, r: 0.5, k: "precast" },
+    Mat { name: "rail_rust", c: V3 { x: 0.04, y: 0.021, z: 0.017 }, m: 0.1, r: 0.65, cv: 0.45, rv: 0.15, ns: 3.0 },
+    Mat { name: "tower_dark", c: V3 { x: 0.24, y: 0.24, z: 0.238 }, m: 0.05, r: 0.6, k: "precast", q: V3 { x: 0.6, y: 0.0, z: 1.0 } },
+    Mat { name: "stair_black", c: V3 { x: 0.03, y: 0.03, z: 0.033 }, m: 0.2, r: 0.5, cv: 0.3, ns: 3.0 },
+    Mat { name: "stair_grey", c: V3 { x: 0.33, y: 0.33, z: 0.33 }, m: 0.5, r: 0.45, cv: 0.3, ns: 3.0 },
+    Mat { name: "riser_brown", c: V3 { x: 0.075, y: 0.042, z: 0.034 }, m: 0.2, r: 0.6, cv: 0.4, ns: 3.0 },
+    Mat { name: "clamp_orange", c: V3 { x: 0.3, y: 0.15, z: 0.09 }, m: 0.0, r: 0.6 },
+    Mat { name: "light_warm", c: V3 { x: 1.0, y: 0.85, z: 0.6 }, m: 0.0, r: 0.4, emit: V3 { x: 4.0, y: 3.28, z: 2.2 } },
+    Mat { name: "rust_strip", c: V3 { x: 0.4, y: 0.355, z: 0.3 }, m: 0.0, r: 0.75, k: "precast", q: V3 { x: 0.95, y: 0.0, z: 1.0 } },
+    Mat { name: "roof_orange", c: V3 { x: 0.62, y: 0.44, z: 0.33 }, m: 0.0, r: 0.75, k: "stain" },
+    Mat { name: "trim_pale", c: V3 { x: 0.6, y: 0.575, z: 0.53 }, m: 0.0, r: 0.6, k: "stain", q: V3 { x: 0.4, y: 0.0, z: 1.0 } },
+    Mat { name: "crown_beam", c: V3 { x: 0.58, y: 0.6, z: 0.62 }, m: 0.1, r: 0.5, k: "stain", q: V3 { x: 0.2, y: 0.0, z: 1.0 } },
+    Mat { name: "rail_pale", c: V3 { x: 0.48, y: 0.47, z: 0.44 }, m: 0.15, r: 0.6, k: "stain", q: V3 { x: 0.55, y: 0.0, z: 1.0 } },
+    Mat { name: "deck_pale", c: V3 { x: 0.58, y: 0.54, z: 0.48 }, m: 0.0, r: 0.7, k: "stain", q: V3 { x: 0.4, y: 0.0, z: 1.0 } },
+    Mat { name: "conduit_tan", c: V3 { x: 0.5, y: 0.4, z: 0.27 }, m: 0.15, r: 0.55, cv: 0.3, ns: 4.0 },
+    Mat { name: "lacing_tan", c: V3 { x: 0.4, y: 0.34, z: 0.27 }, m: 0.1, r: 0.65, cv: 0.3, ns: 4.0 },
+    Mat { name: "hose_orange", c: V3 { x: 0.62, y: 0.16, z: 0.05 }, m: 0.0, r: 0.55 },
+    Mat { name: "clad_panel", c: V3 { x: 0.4, y: 0.415, z: 0.42 }, m: 0.0, r: 0.72, k: "precast", q: V3 { x: 0.95, y: 0.0, z: 1.0 } },
+    Mat { name: "white_panel", c: V3 { x: 0.76, y: 0.76, z: 0.75 }, m: 0.0, r: 0.45, k: "stain", q: V3 { x: 0.2, y: 0.0, z: 1.0 } },
+    Mat { name: "crown_panel", c: V3 { x: 0.34, y: 0.345, z: 0.34 }, m: 0.0, r: 0.75, k: "precast", q: V3 { x: 0.9, y: 0.0, z: 1.0 } },
+    Mat { name: "grating", c: V3 { x: 0.33, y: 0.33, z: 0.33 }, m: 0.7, r: 0.55, k: "grating" },
+    Mat { name: "deck_light", c: V3 { x: 0.55, y: 0.56, z: 0.56 }, m: 0.5, r: 0.5, cv: 0.2, ns: 2.0 },
+    Mat { name: "arm_black", c: V3 { x: 0.0135, y: 0.0135, z: 0.0145 }, m: 0.0, r: 0.38, k: "soot", cv: 0.5, rv: 0.12, ns: 1.6 },
+    Mat { name: "rail_grey", c: V3 { x: 0.3, y: 0.3, z: 0.29 }, m: 0.5, r: 0.5, k: "stain", q: V3 { x: 0.4, y: 0.0, z: 1.0 } },
+    Mat { name: "light_glass", c: V3 { x: 0.8, y: 0.8, z: 0.75 }, m: 0.0, r: 0.2, emit: V3 { x: 3.0, y: 2.7600000000000002, z: 2.34 } },
+    Mat { name: "terrain", c: V3 { x: 0.36, y: 0.3, z: 0.23 }, m: 0.0, r: 0.92, k: "terrain" },
+    Mat { name: "body_white", c: V3 { x: 0.72, y: 0.72, z: 0.71 }, m: 0.0, r: 0.3 },
+    Mat { name: "body_silver", c: V3 { x: 0.36, y: 0.37, z: 0.38 }, m: 0.6, r: 0.32 },
+    Mat { name: "body_grey", c: V3 { x: 0.1, y: 0.105, z: 0.115 }, m: 0.4, r: 0.32 },
+    Mat { name: "body_black", c: V3 { x: 0.012, y: 0.012, z: 0.014 }, m: 0.0, r: 0.25 },
+    Mat { name: "body_blue", c: V3 { x: 0.03, y: 0.07, z: 0.2 }, m: 0.2, r: 0.3 },
+    Mat { name: "porta_blue", c: V3 { x: 0.03, y: 0.16, z: 0.42 }, m: 0.0, r: 0.5 },
+    Mat { name: "lift_orange", c: V3 { x: 0.62, y: 0.19, z: 0.025 }, m: 0.0, r: 0.45 },
+    Mat { name: "cardboard", c: V3 { x: 0.36, y: 0.25, z: 0.14 }, m: 0.0, r: 0.85 },
+    Mat { name: "water", c: V3 { x: 0.066, y: 0.056, z: 0.03 }, m: 0.0, r: 0.06, k: "waves" },
+    Mat { name: "tank_white", c: V3 { x: 0.78, y: 0.78, z: 0.76 }, m: 0.0, r: 0.4, k: "stain", q: V3 { x: 0.25, y: 0.0, z: 1.0 } },
+    Mat { name: "tank_cream", c: V3 { x: 0.66, y: 0.59, z: 0.47 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.35, y: 0.0, z: 1.0 } },
+    Mat { name: "pipe_green", c: V3 { x: 0.1, y: 0.26, z: 0.17 }, m: 0.0, r: 0.45, cv: 0.3, ns: 1.0 },
+    Mat { name: "roof_grey", c: V3 { x: 0.35, y: 0.36, z: 0.37 }, m: 0.3, r: 0.6 },
+    Mat { name: "build_black", c: V3 { x: 0.022, y: 0.023, z: 0.025 }, m: 0.0, r: 0.55, cv: 0.3, ns: 0.5 },
+    Mat { name: "build_grey", c: V3 { x: 0.3, y: 0.31, z: 0.32 }, m: 0.2, r: 0.55, k: "stain", q: V3 { x: 0.3, y: 0.0, z: 1.0 } },
+    Mat { name: "build_white", c: V3 { x: 0.72, y: 0.72, z: 0.7 }, m: 0.0, r: 0.6, k: "stain", q: V3 { x: 0.3, y: 0.0, z: 1.0 } },
+    Mat { name: "cont_red", c: V3 { x: 0.36, y: 0.045, z: 0.03 }, m: 0.0, r: 0.55, k: "stain", q: V3 { x: 0.4, y: 0.0, z: 1.0 } },
+    Mat { name: "cont_blue", c: V3 { x: 0.03, y: 0.09, z: 0.22 }, m: 0.0, r: 0.55, k: "stain", q: V3 { x: 0.4, y: 0.0, z: 1.0 } },
+    Mat { name: "wood_pole", c: V3 { x: 0.16, y: 0.12, z: 0.085 }, m: 0.0, r: 0.9 },
+    Mat { name: "grass", c: V3 { x: 0.135, y: 0.135, z: 0.04 }, m: 0.0, r: 0.62, k: "foliage", c2: V3 { x: 0.27, y: 0.23, z: 0.075 } },
+    Mat { name: "leaf", c: V3 { x: 0.1, y: 0.17, z: 0.035 }, m: 0.0, r: 0.5, k: "foliage", c2: V3 { x: 0.24, y: 0.26, z: 0.07 } },
+    Mat { name: "grass_dry", c: V3 { x: 0.27, y: 0.205, z: 0.1 }, m: 0.0, r: 0.7, k: "foliage", c2: V3 { x: 0.42, y: 0.3, z: 0.155 } },
+    Mat { name: "leaf_dry", c: V3 { x: 0.33, y: 0.3, z: 0.2 }, m: 0.0, r: 0.7, k: "foliage", c2: V3 { x: 0.56, y: 0.52, z: 0.38 } },
+    Mat { name: "asphalt", c: V3 { x: 0.115, y: 0.112, z: 0.108 }, m: 0.0, r: 0.85, cv: 0.3, ns: 0.35, b: 0.003, bs: 40.0 },
+    Mat { name: "shoulder", c: V3 { x: 0.33, y: 0.265, z: 0.19 }, m: 0.0, r: 0.95, cv: 0.35, ns: 0.6, b: 0.01, bs: 9.0 },
+    Mat { name: "line_yellow", c: V3 { x: 0.52, y: 0.33, z: 0.04 }, m: 0.0, r: 0.6 },
+    Mat { name: "lift_yellow", c: V3 { x: 0.55, y: 0.3, z: 0.02 }, m: 0.0, r: 0.4, cv: 0.15, ns: 2.0 },
+    Mat { name: "twig", c: V3 { x: 0.14, y: 0.1, z: 0.07 }, m: 0.0, r: 0.9 },
+    Mat { name: "shield", c: V3 { x: 0.0105, y: 0.0135, z: 0.0205 }, m: 0.0, r: 0.27, k: "shield", cv: 0.35, rv: 0.08, ns: 1.6, spec: 0.42 },
+    Mat { name: "shield_flat", c: V3 { x: 0.0105, y: 0.0135, z: 0.0205 }, m: 0.0, r: 0.27, k: "shield_flat", cv: 0.35, rv: 0.08, ns: 1.6, spec: 0.42 },
+    Mat { name: "liner", c: V3 { x: 0.022, y: 0.0225, z: 0.024 }, m: 0.0, r: 0.6, cv: 0.3, rv: 0.1, ns: 2.0 },
+    Mat { name: "dome_over", c: V3 { x: 0.6, y: 0.59, z: 0.575 }, m: 1.0, r: 0.42, cv: 0.14, rv: 0.06, ns: 1.4 },
+    Mat { name: "dome_plate", c: V3 { x: 0.35, y: 0.355, z: 0.365 }, m: 1.0, r: 0.42, cv: 0.16, rv: 0.06, ns: 1.6 },
+    Mat { name: "dome_weld", c: V3 { x: 0.72, y: 0.71, z: 0.69 }, m: 1.0, r: 0.3 },
+    Mat { name: "hop_sheet", c: V3 { x: 0.555, y: 0.565, z: 0.58 }, m: 1.0, r: 0.19, cv: 0.34, rv: 0.08, ns: 0.62, b: 0.022, bs: 1.9 },
+    Mat { name: "hop_steel", c: V3 { x: 0.56, y: 0.565, z: 0.575 }, m: 1.0, r: 0.3, cv: 0.22, rv: 0.08, ns: 1.1, b: 0.002, bs: 3.0 },
+]
+
+/// Place of a thin layer over the skin of the stages: -1 the skin itself, 0 what is fixed to it, 1 felt, the smooth shield and paint, 2 tiles and what is painted on paint, 3 pins in the tiles. Coarse levels keep each layer over the one below it.
+pub fn Mat.cover(m: Mat) -> f64 {
+    if m.k == "hull" || m.name == "liner" { return -1.0 }
+    match m.name {
+        "tile_felt" | "shield" | "shield_flat" | "black_paint" => 1.0
+        "tile" | "tile_edge" | "white_paint" | "stencil" => 2.0
+        "tile_pin" => 3.0
+        _ => 0.0
+    }
+}
+/// Whether it belongs to the skin of tiles.
+pub fn Mat.tiled(m: Mat) -> bool { m.name.starts_with("shield") || m.name.starts_with("tile") }
+/// Number of a material in the table.
+pub fn mat_id(name: str) -> u8 {
+    for i in 0..MATS.len() {
+        if MATS[i].name == name { return i.to_u8() }
+    }
+    0
+}
+
+test "materials are found by name" {
+    assert mat_id("default") == 0 && MATS[mat_id("tile").to_u64()].name == "tile"
+}

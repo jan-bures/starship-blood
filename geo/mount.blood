@@ -1,0 +1,771 @@
+namespace geo
+
+// Pad 2 launch mount, booster quick disconnects, and the pad assembly.
+// World frame: vehicle axis at x = y = 0, vehicle datum z = 0 with the pad surface at PAD_GROUND, tower toward -X.
+
+pub const PAD_ROT: f64 = 144.0
+pub const PAD_DECK: f64 = 16.45
+pub const PAD_GROUND: f64 = 1.95
+pub const PAD_BOOSTER_Z: f64 = 12.1
+pub const PAD_TRENCH_HALF: f64 = 8.1
+pub const PAD_TRENCH_DEPTH: f64 = 11.5
+pub const PAD_TRENCH_LEN: f64 = 56.0
+
+const MOUNT_HW: f64 = 10.6
+const MOUNT_HV: f64 = 10.1
+const MOUNT_ZG: f64 = 8.5
+const MOUNT_TW: f64 = 8.1
+
+/// Options for raised sheet panels on a planar quad.
+pub struct CladOpt {
+    pub seed: u32 = 1
+    pub mat: str = "pyr_panel"
+    pub back: str = "seam_dark"
+    pub d: f64 = 0.05
+    pub gap: f64 = 0.02
+    pub bond: bool = true
+    pub bolts: bool = false
+}
+
+/// One column of armour panels, measured from the face origin.
+@derive(Copy)
+pub struct FaceCol { pub s0: f64, pub s1: f64, pub kind: u8 = 0 }
+
+/// Axis-aligned clip of the back sheet, in face coordinates.
+@derive(Copy)
+pub struct FaceBack { pub a0: f64, pub a1: f64, pub b0: f64, pub b1: f64 }
+
+/// Options for panels clipped to a convex face.
+pub struct FaceOpt {
+    pub seed: u32 = 5
+    pub mat: str = ""
+    pub back: str = "seam_rust"
+    pub strip: str = "pyr_strip"
+    pub d: f64 = 0.055
+    pub gap: f64 = 0.022
+    pub pitch: f64 = 1.062
+    pub grey: f64 = 0.28
+    pub tone: f64 = 0.0
+    pub plain: bool = false
+}
+
+/// Frame of a panelled face: origin, outward normal, and the two in-plane axes.
+@derive(Copy)
+pub struct FaceFrame { pub n: V3, pub su: V3, pub tu: V3, pub o: V3 }
+
+pub fn FaceFrame.p3(f: FaceFrame, p: V2, d: f64) -> V3 { f.o.mad(f.su, p.x).mad(f.tu, p.y).mad(f.n, d) }
+
+priv fn mount_rev2(p: [V2]) -> Vec<V2> { [p[p.len() - 1 - i] for i in 0..p.len()] }
+priv fn mount_rev3(p: [V3]) -> Vec<V3> { [p[p.len() - 1 - i] for i in 0..p.len()] }
+priv fn mount_quad_pt(q: [V3], s: f64, t: f64) -> V3 { q[0].lerp(q[1], s).lerp(q[3].lerp(q[2], s), t) }
+
+priv fn mount_area_hz(poly: [V2]) -> f64 {
+    let a = 0.0
+    for i in 0..poly.len() {
+        let p = poly[i]
+        let q = poly[(i + 1) % poly.len()]
+        a += p.x * q.y - q.x * p.y
+    }
+    a
+}
+
+/// Extrude a (h, z) polygon along u or along v.
+priv fn mount_slab(mut g: Geo, poly0: [V2], along_u: bool, a: f64, b: f64) {
+    let n = poly0.len()
+    let ar = mount_area_hz(poly0)
+    let poly = if (ar < 0.0) != (!along_u) { mount_rev2(poly0) } else { poly0.to_vec() }
+    let uv: Vec<V2> = [v2(p.x, p.y) for p in poly]
+    let top: Vec<V3> = [if along_u { v3(b, p.x, p.y) } else { v3(p.x, b, p.y) } for p in poly]
+    let bot: Vec<V3> = [if along_u { v3(a, p.x, p.y) } else { v3(p.x, a, p.y) } for p in poly]
+    g.poly_uv(top, uv)
+    g.poly_uv(mount_rev3(bot), mount_rev2(uv))
+    for i in 0..n {
+        let p = poly[i]
+        let q = poly[(i + 1) % n]
+        let l = hyp(q.x - p.x, q.y - p.y)
+        let pa = if along_u { v3(a, p.x, p.y) } else { v3(p.x, a, p.y) }
+        let qa = if along_u { v3(a, q.x, q.y) } else { v3(q.x, a, q.y) }
+        let qb = if along_u { v3(b, q.x, q.y) } else { v3(q.x, b, q.y) }
+        let pb = if along_u { v3(b, p.x, p.y) } else { v3(p.x, b, p.y) }
+        g.poly_uv([pa, qa, qb, pb], [v2(0.0, 0.0), v2(l, 0.0), v2(l, b - a), v2(0.0, b - a)])
+    }
+}
+
+/// Extrude an (x, z) polygon along y.
+priv fn mount_slab_xz(mut g: Geo, poly0: [V2], y0: f64, y1: f64) {
+    let n = poly0.len()
+    let poly = if mount_area_hz(poly0) < 0.0 { mount_rev2(poly0) } else { poly0.to_vec() }
+    let uv: Vec<V2> = [v2(p.x, p.y) for p in poly]
+    let cap0: Vec<V3> = [v3(p.x, y0, p.y) for p in poly]
+    let cap1: Vec<V3> = [v3(p.x, y1, p.y) for p in poly]
+    g.poly_uv(cap0, uv)
+    g.poly_uv(mount_rev3(cap1), mount_rev2(uv))
+    for i in 0..n {
+        let p = poly[i]
+        let q = poly[(i + 1) % n]
+        g.poly([v3(p.x, y0, p.y), v3(p.x, y1, p.y), v3(q.x, y1, q.y), v3(q.x, y0, q.y)])
+    }
+}
+
+/// Raised sheet panels in running bond on a planar quad, corners counter-clockwise from outside.
+pub fn clad(mut g: Geo, q: [V3], nu: u64, nv: u64, o: CladOpt = CladOpt {}) {
+    let r = Rng.new(o.seed)
+    let n = q[1].sub(q[0]).cross(q[3].sub(q[0])).norm()
+    let w = q[1].sub(q[0]).len()
+    let h = q[3].sub(q[0]).len()
+    let eu = o.gap / w
+    let ev = o.gap / h
+    g.m(o.back)
+    g.poly_uv(q, [v2(0.0, 0.0), v2(w, 0.0), v2(w, h), v2(0.0, h)])
+    let nuf = nu.to_f64()
+    let nvf = nv.to_f64()
+    for j in 0..nv {
+        let i = if o.bond { if j % 2 == 1 { -0.5 } else { 0.0 } } else { 0.0 }
+        while i < nuf {
+            let a = i.max(0.0) / nuf
+            let b = (i + 1.0).min(nuf) / nuf
+            if b - a >= 0.02 {
+                let c = j.to_f64() / nvf
+                let f = (j.to_f64() + 1.0) / nvf
+                let p: [V3; 4] = [mount_quad_pt(q, a + eu, c + ev), mount_quad_pt(q, b - eu, c + ev), mount_quad_pt(q, b - eu, f - ev), mount_quad_pt(q, a + eu, f - ev)]
+                let k = 0.78 + 0.4 * r.next()
+                let ww = r.next()
+                g.m(o.mat)
+                g.tint = v3(k * (1.0 + 0.05 * ww), k, k * (1.0 - 0.08 * ww))
+                let t: [V3; 4] = [p[0].mad(n, o.d), p[1].mad(n, o.d), p[2].mad(n, o.d), p[3].mad(n, o.d)]
+                g.poly_uv(t, [v2(a * w, c * h), v2(b * w, c * h), v2(b * w, f * h), v2(a * w, f * h)])
+                for s in 0..4u64 {
+                    let u = (s + 1) % 4
+                    g.poly([p[s], p[u], t[u], t[s]])
+                }
+                if o.bolts {
+                    g.shade(1.0)
+                    g.m("steel_cast")
+                    let s: f64 = 0.5
+                    while s < 5.0 {
+                        for tt in [0.045f64, 0.955] {
+                            let bp = t[0].lerp(t[1], s / 5.0).lerp(t[3].lerp(t[2], s / 5.0), tt)
+                            g.cyl(bp, bp.mad(n, 0.03), 0.035, 0.03, 6, Cyl { cap0: false })
+                        }
+                        s += 1.0
+                    }
+                }
+            }
+            i += 1.0
+        }
+    }
+    g.shade(1.0)
+}
+
+priv fn mount_clean(p: [V2]) -> Vec<V2> {
+    let o: Vec<V2> = []
+    let n = p.len()
+    if n == 0 { return o }
+    for i in 0..n {
+        if p[i].dist(p[(i + 1) % n]) > 0.0001 { o.push(p[i]) }
+    }
+    o
+}
+
+priv fn mount_clip(p: [V2], n: V2, d: f64) -> Vec<V2> { clip_h(p) { a => a.x * n.x + a.y * n.y - d } }
+
+priv fn mount_inset(q: [V2], r: [V2], e: f64) -> Vec<V2> {
+    let w = r.to_vec()
+    for i in 0..q.len() {
+        if w.len() == 0 { break }
+        let a = q[i]
+        let b = q[(i + 1) % q.len()]
+        let l = hyp(b.x - a.x, b.y - a.y)
+        if l >= 0.000001 {
+            let m = v2((b.y - a.y) / l, -(b.x - a.x) / l)
+            w = mount_clip(w, m, a.x * m.x + a.y * m.y - e)
+        }
+    }
+    mount_clean(w)
+}
+
+priv fn mount_inside(q: [V2], p: V2) -> bool {
+    for i in 0..q.len() {
+        let a = q[i]
+        let b = q[(i + 1) % q.len()]
+        if (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0.15 * hyp(b.x - a.x, b.y - a.y) { return false }
+    }
+    true
+}
+
+priv fn mount_face_ties(mut g: Geo, q: [V2], frame: FaceFrame, mut r: Rng, s0: f64, s1: f64, t0: f64, t1: f64, th: f64) {
+    let lw = s1 - s0
+    let mode = r.next()
+    if mode < 0.34 {
+        let m = jround(lw / 0.26)
+        if m > 1.0 {
+            for i in 1..m.to_u64() {
+                let x = s0 + i.to_f64() * lw / m
+                let y = (t0 + t1) / 2.0 + (r.next() - 0.5) * 0.04
+                let h = 0.16 + 0.22 * r.next()
+                if mount_inside(q, v2(x, y)) && r.next() >= 0.25 {
+                    g.mk("tie_rust", 0.8 + 0.5 * r.next())
+                    g.poly([frame.p3(v2(x - 0.012, y - h), th + 0.003), frame.p3(v2(x + 0.012, y - h), th + 0.003), frame.p3(v2(x + 0.012, y + h), th + 0.003), frame.p3(v2(x - 0.012, y + h), th + 0.003)])
+                }
+            }
+        }
+    } else if mode < 0.8 {
+        for f in [0.28f64, 0.72] {
+            let m = jround(lw / 0.4)
+            if m > 1.0 {
+                for i in 1..m.to_u64() {
+                    let x = s0 + i.to_f64() * lw / m
+                    let y = t0 + f * (t1 - t0)
+                    if mount_inside(q, v2(x, y)) {
+                        g.mk("tie_rust", 0.9)
+                        g.cyl(frame.p3(v2(x, y), th - 0.002), frame.p3(v2(x, y), th + 0.008), 0.02, 0.018, 5, Cyl { cap0: false })
+                    }
+                }
+            }
+        }
+    }
+    g.shade(1.0)
+}
+
+/// Panels clipped to a convex polygon, counter-clockwise from outside. Columns run up the slope.
+pub fn panel_face(mut g: Geo, poly: [V3], origin: V3, cols: [FaceCol], o: FaceOpt, backs: [FaceBack], skip: (f64, f64, V3) -> bool) -> FaceFrame {
+    let n = poly[1].sub(poly[0]).cross(poly[2].sub(poly[0])).norm()
+    let tu = v3(-n.x * n.z, -n.y * n.z, 1.0 - n.z * n.z).norm()
+    let su = tu.cross(n)
+    let frame = FaceFrame { n, su, tu, o: origin }
+    let q: Vec<V2> = [v2(p.sub(origin).dot(su), p.sub(origin).dot(tu)) for p in poly]
+    let r = Rng.new(o.seed)
+    let e = o.gap
+    let th = o.d
+    let pitch = o.pitch / tu.z.abs().max(0.2)
+    let lo = bounds(q).y0
+    let hi = bounds(q).y1
+    g.shade(1.0)
+    g.m(o.back)
+    if backs.len() > 0 {
+        for bk in backs {
+            let w = q.clone()
+            w = mount_clip(w, v2(-1.0, 0.0), -bk.a0)
+            w = mount_clip(w, v2(1.0, 0.0), bk.a1)
+            w = mount_clip(w, v2(0.0, -1.0), -bk.b0)
+            w = mount_clip(w, v2(0.0, 1.0), bk.b1)
+            w = mount_clean(w)
+            if w.len() > 2 {
+                let pts: Vec<V3> = [frame.p3(p, 0.0) for p in w]
+                g.poly_uv(pts, w)
+            }
+        }
+    } else { g.poly_uv(poly, q) }
+    for col in cols {
+        let strip = col.kind == 1
+        let k0 = if strip { pitch * 3.0 } else if col.kind == 2 { pitch * 4.0 } else { pitch }
+        let off = if strip { r.next() * k0 } else { 0.0 }
+        let ct = 0.94 + 0.12 * r.next()
+        let j = -(hi / k0).ceil().to_i64() - 1
+        loop {
+            let t1 = -j.to_f64() * k0 - off
+            let t0 = t1 - k0
+            if t1 < lo { break }
+            if t0 <= hi {
+                let c = v2((col.s0 + col.s1) / 2.0, (t0 + t1) / 2.0)
+                if !skip(c.x, c.y, frame.p3(c, 0.0)) {
+                    let w = mount_inset(q, [v2(col.s0 + e, t0 + e), v2(col.s1 - e, t0 + e), v2(col.s1 - e, t1 - e), v2(col.s0 + e, t1 - e)], e)
+                    if w.len() >= 3 && area2(w) >= 0.02 {
+                        let cool = r.next() < o.grey
+                        let tone = if o.tone != 0.0 { o.tone } else { 1.0 }
+                        let k = ct * (0.80 + 0.34 * r.next()) * (if cool { 0.92 } else { 1.0 }) * tone
+                        let ww = if o.tone != 0.0 { 0.6 + 0.6 * r.next() } else if cool { 0.0 } else { r.next() }
+                        let mat = if strip { o.strip.clone() } else if o.mat != "" { o.mat.clone() } else if cool { "pyr_taupe" } else { "pyr_panel" }
+                        g.m(mat)
+                        g.tint = v3(k * (1.0 + 0.035 * ww), k, k * (1.0 - 0.06 * ww))
+                        let uv: Vec<V2> = [v2((p.x - col.s0) / (col.s1 - col.s0), (p.y - t0) / (t1 - t0)) for p in w]
+                        let top: Vec<V3> = [frame.p3(p, if strip { th * 0.6 } else { th }) for p in w]
+                        g.poly_uv(top, uv)
+                        for i in 0..w.len() {
+                            let m = (i + 1) % w.len()
+                            g.poly_uv([frame.p3(w[i], 0.0), frame.p3(w[m], 0.0), top[m], top[i]], [uv[i], uv[m], uv[m], uv[i]])
+                        }
+                        g.shade(1.0)
+                        if !strip && !o.plain { mount_face_ties(mut g, q, frame, mut r, col.s0, col.s1, t0, t1, th) }
+                    }
+                }
+            }
+            j += 1
+        }
+    }
+    g.shade(1.0)
+    frame
+}
+
+priv fn mount_square_hole(hw: f64, hv: f64, ri: f64, n: u64) -> (Vec<V2>, Vec<V2>) {
+    let sq: Vec<V2> = []
+    let ring: Vec<V2> = []
+    for i in 0..n {
+        let t = TAU * i.to_f64() / n.to_f64()
+        let c = t.cos()
+        let s = t.sin()
+        let k = (hw / c.abs().max(0.000001)).min(hv / s.abs().max(0.000001))
+        sq.push(v2(c * k, s * k))
+        ring.push(v2(ri * c, ri * s))
+    }
+    for corner in [v2(hw, hv), v2(-hw, hv), v2(-hw, -hv), v2(hw, -hv)] {
+        let bi = 0u64
+        let bd = 1e9
+        for i in 0..sq.len() {
+            let d = hyp(sq[i].x - corner.x, sq[i].y - corner.y)
+            if d < bd {
+                bd = d
+                bi = i
+            }
+        }
+        sq[bi] = corner
+    }
+    (move sq, move ring)
+}
+
+priv fn mount_throat_r(z: f64) -> f64 {
+    if z > 13.2 { 5.5 + (15.2 - z) / 2.0 * 0.25 } else if z > 10.8 { 5.75 + (13.2 - z) / 2.4 * 0.55 } else { 6.3 + (10.8 - z) / 2.3 * 0.8 }
+}
+
+priv fn mount_deck(mut g: Geo, mut rnd: Rng) {
+    let n = 96u64
+    let (sq, ring) = mount_square_hole(MOUNT_HW, MOUNT_HV, 5.42, n)
+    g.m("deck_steel")
+    g.plate_hole(sq, ring, PAD_DECK - 0.3, PAD_DECK)
+    let prof: [V2; 6] = [v2(5.42, PAD_DECK - 0.02), v2(5.42, PAD_DECK - 0.3), v2(5.5, 15.2), v2(5.75, 13.2), v2(6.3, 10.8), v2(7.1, 8.5)]
+    g.m("throat_steel")
+    g.revolve_x(prof, [], 96, Rev {}, { a => a / 360.0 }, { i, _ => prof[i].y }, { _, _, _ => 0.0 })
+    for z in [14.9f64, 13.4, 11.9, 10.4, 9.1] {
+        g.m("gse_steel")
+        g.torus(mount_throat_r(z) - 0.04, 0.035, z, 96, 8)
+    }
+    g.m("gse_steel")
+    for i in 0..60u64 {
+        let a = 6.0 * i.to_f64()
+        g.cyl(cylp(5.46, a, 15.2), cylp(5.7, a, 13.4), 0.02, 0.02, 6)
+        g.cyl(cylp(5.72, a + 3.0, 13.3), cylp(6.95, a + 3.0, 8.8), 0.02, 0.02, 6)
+    }
+    for i in 0..20u64 {
+        for rr in [v2(6.95, 8.6), v2(8.7, 10.6)] {
+            let a0 = 18.0 * i.to_f64() + 0.5
+            let a1 = 18.0 * i.to_f64() + 17.5
+            let p: [V3; 6] = [cylp(rr.x, a0, PAD_DECK + 0.03), cylp(rr.y, a0, PAD_DECK + 0.03), cylp(rr.y, (a0 + a1) / 2.0, PAD_DECK + 0.03), cylp(rr.y, a1, PAD_DECK + 0.03), cylp(rr.x, a1, PAD_DECK + 0.03), cylp(rr.x, (a0 + a1) / 2.0, PAD_DECK + 0.03)]
+            let skip = false
+            for q in p {
+                if q.x.abs() > MOUNT_HW - 0.1 || q.y.abs() > MOUNT_HV - 0.1 { skip = true }
+            }
+            if !skip {
+                g.mk("deck_plate", 0.8 + 0.35 * rnd.next())
+                g.poly(p)
+                for k in 0..6u64 {
+                    let q = p[(k + 1) % 6]
+                    let s = p[k]
+                    g.poly([v3(s.x, s.y, PAD_DECK), v3(q.x, q.y, PAD_DECK), q, s])
+                }
+                g.shade(1.0)
+            }
+        }
+    }
+}
+
+priv fn mount_clamp(mut h: Geo) {
+    h.m("clamp_dark")
+    for y in [-0.24f64, 0.24] {
+        mount_slab_xz(mut h, [v2(5.5, 14.1), v2(6.3, 14.1), v2(6.9, PAD_DECK + 0.02), v2(6.75, PAD_DECK + 0.95), v2(6.2, PAD_DECK + 1.02), v2(5.35, PAD_DECK + 0.35), v2(5.3, 15.2)], y - 0.045, y + 0.045)
+    }
+    h.cbox(6.25, 0.0, PAD_DECK + 0.8, 0.5, 0.58, 0.16, 0.03)
+    h.cbox(5.85, 0.0, 14.6, 0.5, 0.5, 0.5, 0.05)
+    h.m("clamp_grey")
+    mount_slab_xz(mut h, [v2(4.36, 14.42), v2(5.75, 14.35), v2(6.05, 15.4), v2(5.95, 16.3), v2(5.6, 16.3), v2(5.3, 14.98), v2(4.36, 14.82)], -0.12, 0.12)
+    h.m("steel_bright")
+    h.cyl(v3(5.9, -0.34, 15.9), v3(5.9, 0.34, 15.9), 0.11, 0.11, 20)
+    h.cyl(v3(5.65, -0.33, 14.7), v3(5.65, 0.33, 14.7), 0.09, 0.09, 18)
+    h.m("clamp_dark")
+    h.cyl(v3(6.3, 0.0, PAD_DECK + 0.6), v3(5.95, 0.0, 16.2), 0.1, 0.1, 16)
+    h.m("steel_bright")
+    h.cyl(v3(6.02, 0.0, 16.4), v3(5.92, 0.0, 16.0), 0.055, 0.055, 12)
+    h.m("clamp_grey")
+    h.cbox(6.95, 0.0, PAD_DECK + 0.35, 0.32, 0.7, 0.64, 0.05)
+    h.m("steel_cast")
+    for y in [-0.24f64, 0.0, 0.24] { h.cyl(v3(7.11, y, PAD_DECK + 0.5), v3(7.14, y, PAD_DECK + 0.5), 0.035, 0.03, 6) }
+    h.m("hose_black")
+    h.pipe([v3(7.05, 0.3, PAD_DECK + 0.2), v3(7.35, 0.34, PAD_DECK + 0.1), v3(7.6, 0.2, PAD_DECK + 0.06), v3(7.9, 0.3, PAD_DECK + 0.06)], 0.03, 0.1, 8)
+    h.m("gse_steel")
+    h.pipe([v3(7.1, -0.28, PAD_DECK + 0.45), v3(7.3, -0.3, PAD_DECK + 0.4), v3(7.3, -0.3, PAD_DECK + 0.08), v3(7.9, -0.3, PAD_DECK + 0.08)], 0.022, 0.06, 8)
+}
+
+priv fn mount_girder(mut g: Geo) {
+    for s in [-1.0f64, 1.0] {
+        let y = s * (MOUNT_HV - 1.42)
+        let q = if s < 0.0 { [v3(-MOUNT_TW - 0.2, y, MOUNT_ZG), v3(MOUNT_TW + 0.2, y, MOUNT_ZG), v3(MOUNT_TW + 0.2, y, 14.1), v3(-MOUNT_TW - 0.2, y, 14.1)] } else { [v3(MOUNT_TW + 0.2, y, MOUNT_ZG), v3(-MOUNT_TW - 0.2, y, MOUNT_ZG), v3(-MOUNT_TW - 0.2, y, 14.1), v3(MOUNT_TW + 0.2, y, 14.1)] }
+        clad(mut g, q, 5, 2, CladOpt { mat: "mount_panel", seed: (3.0 + s).to_u32(), d: 0.02, gap: 0.008, bond: false, back: "mount_panel" })
+        let top = if s < 0.0 { [v3(-MOUNT_TW - 0.2, y, 14.1), v3(MOUNT_TW + 0.2, y, 14.1), v3(MOUNT_TW + 0.2, y, PAD_DECK - 0.3), v3(-MOUNT_TW - 0.2, y, PAD_DECK - 0.3)] } else { [v3(MOUNT_TW + 0.2, y, 14.1), v3(-MOUNT_TW - 0.2, y, 14.1), v3(-MOUNT_TW - 0.2, y, PAD_DECK - 0.3), v3(MOUNT_TW + 0.2, y, PAD_DECK - 0.3)] }
+        g.m("mount_panel")
+        g.poly(top)
+        let ym = y + s * 0.74
+        let zm = 15.35
+        let rad = 0.56
+        g.m("pipe_stained")
+        if s > 0.0 { g.pipe([v3(-MOUNT_TW - 0.3, ym, zm), v3(MOUNT_TW + 0.3, ym, zm)], rad, 0.85, 36) } else { g.pipe([v3(-MOUNT_TW - 0.3, ym, zm), v3(MOUNT_HW + 0.85, ym, zm), v3(MOUNT_HW + 0.85, ym + 2.2, zm)], rad, 0.85, 36) }
+        for i in 0..8u64 {
+            let u = -MOUNT_TW + 0.5 + i.to_f64() * 2.16
+            g.m("gse_steel")
+            g.cyl(v3(u - 0.03, ym, zm), v3(u + 0.03, ym, zm), rad + 0.022, rad + 0.022, 36)
+        }
+        g.m("leg_flange")
+        g.box(0.0, MOUNT_HV * s - s * 0.02, PAD_DECK - 0.2, 2.0 * MOUNT_TW + 0.4, 0.04, 0.36)
+        for i in 0..17u64 {
+            let u = -MOUNT_TW + 0.35 + i.to_f64() * (2.0 * MOUNT_TW - 0.7) / 16.0
+            g.m("gse_steel")
+            g.pipe([v3(u, ym - s * 0.1, zm - rad + 0.03), v3(u, ym - s * 0.1, zm - rad - 0.22), v3(u, y + s * 0.34, zm - rad - 0.5), v3(u, y + s * 0.3, zm - rad - 1.12)], 0.038, 0.12, 8)
+            g.cyl(v3(u, ym - s * 0.1, zm - rad + 0.02), v3(u, ym - s * 0.1, zm - rad - 0.08), 0.07, 0.07, 10)
+        }
+        for i in 0..6u64 {
+            g.m("gse_steel")
+            g.box(-MOUNT_TW + 1.4 + i.to_f64() * 2.66, y + s * 0.2, zm + 0.1, 0.06, 0.5, 1.3)
+        }
+        g.m("seam_dark")
+        for z in [12.1f64, 10.25] { g.box(0.0, y + s * 0.025, z, 2.0 * MOUNT_TW, 0.012, 0.025) }
+        g.m("dark_hole")
+        for uz in [v2(-1.3, 13.4), v2(-1.3, 13.1), v2(-1.3, 11.6), v2(-1.3, 9.7)] { g.box(uz.x, y + s * 0.025, uz.y, 0.26, 0.02, 0.1) }
+        g.m("gse_steel")
+        for uz in [v2(-4.0, 9.7), v2(-1.9, 9.75), v2(0.3, 9.65), v2(4.6, 9.7)] { g.box(uz.x, y + s * 0.03, uz.y, 0.3, 0.03, 0.3) }
+    }
+    let hv = MOUNT_HV - 1.4
+    let (s2, r2) = mount_square_hole(MOUNT_TW, hv, 7.1, 96)
+    g.m("mount_panel")
+    g.plate_hole(s2, r2, MOUNT_ZG, MOUNT_ZG + 0.05)
+}
+
+priv fn mount_flange_pt(u: f64, t: f64, d: f64, e: f64, a: V2, b: V2, nn: V3) -> V3 {
+    v3(u, e * (a.x + (b.x - a.x) * t), a.y + (b.y - a.y) * t).mad(nn, d)
+}
+
+priv fn mount_legs(mut g: Geo, mut rnd: Rng) {
+    let e: [V2; 3] = [v2(MOUNT_HV, PAD_DECK - 0.02), v2(11.6, 14.67), v2(25.0, PAD_GROUND - 0.3)]
+    let trap: [V2; 6] = [v2(-e[0].x, e[0].y), v2(-e[1].x, e[1].y), v2(-e[2].x, e[2].y), e[2], e[1], e[0]]
+    g.m("leg_steel")
+    mount_slab(mut g, trap, true, MOUNT_TW + 0.02, MOUNT_HW - 0.02)
+    mount_slab(mut g, trap, true, -MOUNT_HW + 0.02, -MOUNT_TW - 0.02)
+    for su in [-1.0f64, 1.0] {
+        for ee in [-1.0f64, 1.0] {
+            for k in 0..2u64 {
+                let a = e[k]
+                let b = e[k + 1]
+                let l = hyp(b.x - a.x, b.y - a.y)
+                let m = jround(l / 3.0).max(1.0)
+                let nn = v3(0.0, ee * (a.y - b.y) / l, (b.x - a.x) / l)
+                let u0 = if su > 0.0 { MOUNT_TW - 0.25 } else { -MOUNT_HW - 0.03 }
+                let u1 = if su > 0.0 { MOUNT_HW + 0.03 } else { -MOUNT_TW + 0.25 }
+                for i in 0..m.to_u64() {
+                    let f = (i.to_f64() + 0.006) / m
+                    let h = (i.to_f64() + 0.994) / m
+                    g.mk("leg_flange", 0.9 + 0.2 * rnd.next())
+                    let q: [V3; 4] = [mount_flange_pt(u0, f, 0.05, ee, a, b, nn), mount_flange_pt(u1, f, 0.05, ee, a, b, nn), mount_flange_pt(u1, h, 0.05, ee, a, b, nn), mount_flange_pt(u0, h, 0.05, ee, a, b, nn)]
+                    let c = q[1].sub(q[0]).cross(q[2].sub(q[0]))
+                    g.poly_if(q, c.dot(nn) <= 0.0)
+                    for p in [u0, u1] {
+                        let w: [V3; 4] = [mount_flange_pt(p, f, 0.05, ee, a, b, nn), mount_flange_pt(p, h, 0.05, ee, a, b, nn), mount_flange_pt(p, h, -0.12, ee, a, b, nn), mount_flange_pt(p, f, -0.12, ee, a, b, nn)]
+                        let side = if p > 0.0 { 1.0 } else { -1.0 }
+                        g.poly_if(w, side * ee <= 0.0)
+                    }
+                    g.shade(1.0)
+                    g.m("steel_cast")
+                    for j in 0..7u64 {
+                        for u in [u0 + 0.12, u1 - 0.12] {
+                            let c0 = mount_flange_pt(u, f + (h - f) * (j.to_f64() + 0.5) / 7.0, 0.05, ee, a, b, nn)
+                            g.cyl(c0, c0.mad(nn, 0.025), 0.03, 0.028, 6, Cyl { cap0: false })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for s in [-1.0f64, 1.0] {
+        let u = s * (MOUNT_TW - 0.03)
+        for band in [v3(PAD_GROUND, 4.6, 9.0), v3(4.6, 7.2, 8.0), v3(7.2, 9.8, 7.0)] {
+            let mat = if band.x == PAD_GROUND { "rust_strip" } else { "leg_panel" }
+            let n = band.z
+            for i in 0..n.to_u64() {
+                let f0 = (-1.0 + 2.0 * i.to_f64() / n) * (11.6 + (14.67 - band.x) * 1.05 - 0.1)
+                let f1 = (-1.0 + 2.0 * (i.to_f64() + 1.0) / n) * (11.6 + (14.67 - band.x) * 1.05 - 0.1)
+                let g0 = (-1.0 + 2.0 * i.to_f64() / n) * (11.6 + (14.67 - band.y) * 1.05 - 0.1)
+                let g1 = (-1.0 + 2.0 * (i.to_f64() + 1.0) / n) * (11.6 + (14.67 - band.y) * 1.05 - 0.1)
+                let q: [V3; 4] = [v3(u, f0 + 0.03, band.x + 0.03), v3(u, f1 - 0.03, band.x + 0.03), v3(u, g1 - 0.03, band.y - 0.03), v3(u, g0 + 0.03, band.y - 0.03)]
+                g.mk(mat, 0.8 + 0.35 * rnd.next())
+                g.poly_if(q, s > 0.0)
+            }
+        }
+    }
+    g.shade(1.0)
+    for s in [-1.0f64, 1.0] {
+        let u = s * (MOUNT_TW + 0.01)
+        g.m("leg_steel")
+        for i in -5i64..=5 {
+            let v = i.to_f64() * 2.05
+            let h0 = if v.abs() < MOUNT_HV { MOUNT_ZG } else { PAD_DECK - 2.0 }
+            g.box(u - s * 0.06, v, (PAD_GROUND + h0) / 2.0, 0.12, 0.1, h0 - PAD_GROUND)
+        }
+        for z in [4.0f64, 6.0, 8.0] { g.box(u - s * 0.05, 0.0, z, 0.1, 2.0 * (MOUNT_HV + (PAD_DECK - z) * 0.98), 0.09) }
+        g.m("steel_cast")
+        for i in 0..44u64 { g.cyl(v3(u - s * 0.02, -10.7 + i.to_f64() * 0.5, 5.2), v3(u - s * 0.06, -10.7 + i.to_f64() * 0.5, 5.2), 0.045, 0.04, 6) }
+    }
+}
+
+priv fn mount_tower_leg(mut g: Geo) {
+    let cols: Vec<FaceCol> = [FaceCol { s0: -25.0 + i.to_f64() * 3.0, s1: -22.0 + i.to_f64() * 3.0 } for i in 0..17u64]
+    panel_face(mut g, [v3(MOUNT_HW, -11.6, 14.67), v3(MOUNT_HW, -25.0, PAD_GROUND), v3(MOUNT_HW, 25.0, PAD_GROUND), v3(MOUNT_HW, 11.6, 14.67)], v3(MOUNT_HW, 0.0, 14.67), cols, FaceOpt { mat: "leg_panel", seed: 9, d: 0.03, pitch: 1.8, back: "seam_dark", plain: true }, [], { _, _, _ => false })
+    g.m("leg_panel")
+    g.poly([v3(MOUNT_HW, -MOUNT_HV, PAD_DECK), v3(MOUNT_HW, -11.6, 14.67), v3(MOUNT_HW, 11.6, 14.67), v3(MOUNT_HW, MOUNT_HV, PAD_DECK)])
+    for row in [v3(-9.5, 0.42, 0.0), v3(-8.2, 0.3, 1.0), v3(-7.3, 0.3, 1.0), v3(-3.0, 0.22, 2.0), v3(2.5, 0.3, 1.0), v3(6.5, 0.45, 0.0), v3(8.0, 0.24, 2.0), v3(9.2, 0.38, 1.0)] {
+        let mat = if row.z == 0.0 { "pipe_stained" } else if row.z == 2.0 { "pipe_white" } else { "gse_steel" }
+        g.m(mat)
+        g.pipe([v3(11.5, row.x, PAD_GROUND + 0.05), v3(11.5, row.x, 14.5 + (row.y % 0.1) * 6.0), v3(10.2, row.x, 15.5)], row.y, row.y * 2.0, 22)
+        g.m("gse_steel")
+        for z in [4.2f64, 7.0, 10.0, 13.0] {
+            g.cyl(v3(11.5, row.x, z - 0.06), v3(11.5, row.x, z + 0.06), row.y * 1.18, row.y * 1.18, 22)
+            g.box(11.0, row.x, z + 0.3, 0.9, 0.1, 0.1)
+        }
+    }
+}
+
+/// Launch mount: deck, throat, hold-downs, box girder and trench-side legs.
+pub fn launch_mount() -> Geo {
+    let g = Geo.new("Launch_Mount")
+    let rnd = Rng.new(77)
+    g.t = rz(PAD_ROT)
+    mount_deck(mut g, mut rnd)
+    for i in 0..20u64 {
+        g.with(rz(-PAD_ROT + 18.0 * i.to_f64())) { h => mount_clamp(mut h) }
+    }
+    g.m("gse_steel")
+    g.torus(7.95, 0.07, PAD_DECK + 0.1, 96, 10)
+    g.torus(8.15, 0.04, PAD_DECK + 0.07, 96, 8)
+    mount_girder(mut g)
+    mount_legs(mut g, mut rnd)
+    mount_tower_leg(mut g)
+    g
+}
+
+priv fn mount_qd_p(x: f64, y: f64, h: f64) -> V3 { v3(x, y, PAD_DECK + h) }
+
+priv fn mount_qd_face(mut g: Geo, pts: [V3], mat: str, tint: f64, s: f64) {
+    g.mk(mat, tint)
+    g.poly_if(pts, s > 0.0)
+    g.shade(1.0)
+}
+
+priv fn mount_qd_shell(mut g: Geo) {
+    let w = 1.83
+    let w1 = 1.42
+    let w2 = 1.55
+    let xb: [f64; 3] = [7.65, 7.78, 7.89]
+    let x1 = 10.84
+    let x2 = 12.95
+    let xf = 15.64
+    let hs = 2.5
+    let hr = 4.13
+    let hm = 2.95
+    for s in [1.0f64, -1.0] {
+        let y = s * w
+        let y1 = s * w1
+        let y2 = s * w2
+        mount_qd_face(mut g, [mount_qd_p(xb[0], y, 0.0), mount_qd_p(8.95, y, 0.0), mount_qd_p(8.95, y, hs), mount_qd_p(xb[1], y, hs)], "hood_grey", 0.9, s)
+        mount_qd_face(mut g, [mount_qd_p(8.95, y, 0.0), mount_qd_p(x1, y, 0.0), mount_qd_p(x1, y, hs), mount_qd_p(8.95, y, hs)], "hood_grey", 1.05, s)
+        mount_qd_face(mut g, [mount_qd_p(x1, y, 0.0), mount_qd_p(xf, y, 0.0), mount_qd_p(x1, y, hs)], "hood_white", 1.0, s)
+        mount_qd_face(mut g, [mount_qd_p(xb[1], y, hs), mount_qd_p(9.3, y, hs), mount_qd_p(9.35, y1, hr), mount_qd_p(xb[2], y1, hr)], "hood_tan", 1.0, s)
+        mount_qd_face(mut g, [mount_qd_p(9.3, y, hs), mount_qd_p(x1, y, hs), mount_qd_p(x1, y1, hr), mount_qd_p(9.35, y1, hr)], "hood_tan", 0.94, s)
+        mount_qd_face(mut g, [mount_qd_p(x1, y, hs), mount_qd_p(xf, y, 0.0), mount_qd_p(x2, y2, hm)], "hood_white", 1.0, s)
+        mount_qd_face(mut g, [mount_qd_p(x1, y, hs), mount_qd_p(x2, y2, hm), mount_qd_p(x1, y1, hr)], "hood_white", 1.0, s)
+        g.m("hood_edge")
+        for ab in [[mount_qd_p(xb[1], y, hs), mount_qd_p(x1, y, hs)], [mount_qd_p(x1, y, hs), mount_qd_p(xf, y, 0.0)], [mount_qd_p(xb[2], y1, hr), mount_qd_p(x1, y1, hr)], [mount_qd_p(x1, y1, hr), mount_qd_p(x2, y2, hm)], [mount_qd_p(x2, y2, hm), mount_qd_p(xf, y, 0.0)], [mount_qd_p(x1, y, 0.0), mount_qd_p(x1, y, hs)], [mount_qd_p(x1, y, hs), mount_qd_p(x1, y1, hr)], [mount_qd_p(xb[0], y, 0.04), mount_qd_p(xf, y, 0.04)]] {
+            g.beam(ab[0], ab[1], 0.05, 0.05, v3(0.0, s, 0.4))
+        }
+        g.m("steel_cast")
+        for i in 0..12u64 { g.cyl(v3(7.9 + i.to_f64() * 0.62, s * (w + 0.02), PAD_DECK + 0.1), v3(7.9 + i.to_f64() * 0.62, s * (w + 0.05), PAD_DECK + 0.1), 0.028, 0.025, 6) }
+        g.m("door_grey")
+        g.cbox(8.42, s * (w + 0.015), PAD_DECK + 1.12, 0.92, 0.05, 2.05, 0.012)
+        g.m("hood_edge")
+        g.box(8.42, s * (w + 0.02), PAD_DECK + 2.18, 1.06, 0.07, 0.06)
+        for x in [7.9f64, 8.94] { g.box(x, s * (w + 0.02), PAD_DECK + 1.1, 0.06, 0.07, 2.2) }
+        g.m("steel_cast")
+        for h in [0.4f64, 1.12, 1.85] { g.cyl(v3(7.96, s * (w + 0.06), PAD_DECK + h - 0.07), v3(7.96, s * (w + 0.06), PAD_DECK + h + 0.07), 0.03, 0.03, 8) }
+        g.m("steel_bright")
+        g.cyl(v3(8.76, s * (w + 0.04), PAD_DECK + 1.05), v3(8.76, s * (w + 0.13), PAD_DECK + 1.05), 0.022, 0.022, 8)
+        g.beam(v3(8.76, s * (w + 0.12), PAD_DECK + 1.05), v3(8.6, s * (w + 0.12), PAD_DECK + 1.05), 0.03, 0.03)
+    }
+    g.m("hood_tan")
+    g.poly([mount_qd_p(xb[2], -w1, hr), mount_qd_p(x1, -w1, hr), mount_qd_p(x1, w1, hr), mount_qd_p(xb[2], w1, hr)])
+    g.m("hood_white")
+    g.poly([mount_qd_p(x1, -w1, hr), mount_qd_p(x2, -w2, hm), mount_qd_p(x2, w2, hm), mount_qd_p(x1, w1, hr)])
+    g.poly([mount_qd_p(x2, -w2, hm), mount_qd_p(xf, -w, 0.0), mount_qd_p(xf, w, 0.0), mount_qd_p(x2, w2, hm)])
+    g.m("hood_edge")
+    for ab in [[mount_qd_p(x1, -w1, hr), mount_qd_p(x1, w1, hr)], [mount_qd_p(x2, -w2, hm), mount_qd_p(x2, w2, hm)], [mount_qd_p(xf, -w - 0.04, -0.02), mount_qd_p(xf, w + 0.04, -0.02)], [mount_qd_p(x1, 0.0, hr + 0.01), mount_qd_p(x2, 0.0, hm + 0.01)], [mount_qd_p(x2, 0.0, hm + 0.01), mount_qd_p(xf, 0.0, 0.01)], [mount_qd_p(xb[2], 0.0, hr + 0.02), mount_qd_p(x1, 0.0, hr + 0.02)]] {
+        g.beam(ab[0], ab[1], 0.045, 0.04)
+    }
+    g.m("steel_cast")
+    for x in [8.25f64, 10.5] {
+        for y in [-1.15f64, 1.15] {
+            g.with(mt(x, y, PAD_DECK + hr)) { h =>
+                h.cbox(0.0, 0.0, 0.07, 0.26, 0.05, 0.16, 0.015)
+                h.cyl(v3(0.0, -0.04, 0.09), v3(0.0, 0.04, 0.09), 0.05, 0.05, 10)
+            }
+        }
+    }
+    for xh in [v2(12.3, 3.34), v2(14.4, 1.36)] {
+        for y in [-1.0f64, 1.0] { g.with(mt(xh.x, y, PAD_DECK + xh.y)) { k => k.cbox(0.0, 0.0, 0.05, 0.2, 0.05, 0.14, 0.015) } }
+    }
+}
+
+priv fn mount_qd_chute(mut g: Geo, sd: f64) {
+    let w = 1.83
+    let z = PAD_DECK
+    let xf = 15.64
+    let zf = if sd < 0.0 { 9.9 } else { 12.35 }
+    let zl = if sd < 0.0 { 9.3 } else { 10.2 }
+    let cx = xf - (if sd < 0.0 { 0.1 } else { 1.5 })
+    let ch: [V2; 5] = [v2(10.7, z), v2(xf, z), v2(xf, zf), v2(cx, zl), v2(10.7, zl)]
+    g.m("hood_white")
+    g.poly([v3(xf, -w, z), v3(xf, -w, zf), v3(xf, w, zf), v3(xf, w, z)])
+    g.poly([v3(xf, -w, zf), v3(cx, -w, zl), v3(cx, w, zl), v3(xf, w, zf)])
+    g.poly([v3(10.7, -w, zl), v3(10.7, w, zl), v3(cx, w, zl), v3(cx, -w, zl)])
+    g.poly_rev([v3(10.7, w, z), v3(10.7, w, zl), v3(10.7, -w, zl), v3(10.7, -w, z)])
+    for s in [1.0f64, -1.0] {
+        let p: Vec<V3> = [v3(q.x, s * w, q.y) for q in ch]
+        g.m("hood_white")
+        g.poly_if(p, s <= 0.0)
+        g.m("hood_edge")
+        g.beam(v3(xf, s * w, z), v3(xf, s * w, zf), 0.05, 0.05)
+        g.box(12.4, s * (w + 0.02), (z + zl) / 2.0, 0.05, 0.05, z - zl)
+    }
+    g.m("hood_edge")
+    g.box(xf, 0.0, zf + 0.03, 0.06, 2.0 * w, 0.06)
+}
+
+priv fn mount_qd_fx(h: f64) -> f64 {
+    let hs = 2.5
+    let hr = 4.13
+    if h < hs { 7.65 + (7.78 - 7.65) * h / hs } else { 7.78 + (7.89 - 7.78) * (h - hs) / (hr - hs) }
+}
+
+priv fn mount_qd_mouth(mut g: Geo) {
+    let w = 1.83
+    let w1 = 1.42
+    let z = PAD_DECK
+    let hs = 2.5
+    let hr = 4.13
+    let out: [V2; 6] = [v2(-w, 0.0), v2(-w, hs), v2(-w1, hr), v2(w1, hr), v2(w, hs), v2(w, 0.0)]
+    let na = 30u64
+    let arch: Vec<V3> = []
+    let rim: Vec<V3> = []
+    for i in 0..=na {
+        let t = i.to_f64() / na.to_f64()
+        let y: f64 = 0.0
+        let h: f64 = 0.0
+        if t < 0.22 {
+            y = -1.32
+            h = t / 0.22 * 2.35
+        } else if t > 0.78 {
+            y = 1.32
+            h = (1.0 - t) / 0.22 * 2.35
+        } else {
+            let a = PI * (1.0 - (t - 0.22) / 0.56)
+            y = 1.32 * a.cos()
+            h = 2.35 + 1.3 * a.sin().pow(0.8)
+        }
+        arch.push(v3(mount_qd_fx(h), y, z + h))
+        let dy = y
+        let dh = h - 1.2
+        let best = 9.0
+        for k in 0..out.len() - 1 {
+            let a = out[k]
+            let b = out[k + 1]
+            let ex = b.x - a.x
+            let ey = b.y - a.y
+            let det = dy * -ey + ex * dh
+            if det.abs() >= 0.000000001 {
+                let u = (a.x * -ey + ex * (a.y - 1.2)) / det
+                let ww = (dy * (a.y - 1.2) - dh * a.x) / det
+                if u > 0.0 && ww >= -0.000001 && ww <= 1.000001 && u < best { best = u }
+            }
+        }
+        let yo = if i == 0 { -w } else if i == na { w } else { dy * best }
+        let ho = if i == 0 || i == na { 0.0 } else { (1.2 + dh * best).max(0.0) }
+        rim.push(v3(mount_qd_fx(ho), yo, z + ho))
+    }
+    g.m("hood_edge")
+    for i in 0..na {
+        g.poly([rim[i], arch[i], arch[i + 1], rim[i + 1]])
+        let a = arch[i]
+        let b = arch[i + 1]
+        g.poly([a, v3(a.x + 0.3, a.y, a.z), v3(b.x + 0.3, b.y, b.z), b])
+    }
+    g.m("steel_cast")
+    for i in 1..na {
+        let q = rim[i].lerp(arch[i], 0.5)
+        g.cyl(q, v3(q.x - 0.025, q.y, q.z), 0.028, 0.026, 6)
+    }
+    g.m("seam_dark")
+    g.poly_rev([v3(10.4, -w + 0.1, z + 0.05), v3(10.4, w - 0.1, z + 0.05), v3(10.4, w1, z + 3.95), v3(10.4, -w1, z + 3.95)])
+    g.m("reveal_grey")
+    g.box(9.1, 0.0, z + 0.03, 2.7, 2.0 * w - 0.1, 0.05)
+}
+
+priv fn mount_qd_arm(mut g: Geo) {
+    let z = PAD_DECK
+    let zp = PAD_BOOSTER_Z + 6.2
+    g.m("arm_grey")
+    for s in [-0.72f64, 0.72] {
+        mount_slab_xz(mut g, [v2(5.35, zp + 0.55), v2(9.2, z + 3.1), v2(9.3, z + 2.55), v2(7.9, z + 1.9), v2(8.6, z + 0.2), v2(7.5, z + 0.1), v2(6.7, z + 0.95), v2(5.3, zp - 0.35)], s - 0.05, s + 0.05)
+    }
+    g.box(7.3, 0.0, z + 2.75, 3.7, 1.44, 0.06)
+    g.cbox(5.3, 0.0, zp + 0.1, 0.22, 1.5, 1.05, 0.04)
+    g.m("steel_cast")
+    g.cyl(v3(8.2, -0.95, z + 1.0), v3(8.2, 0.95, z + 1.0), 0.16, 0.16, 24)
+    g.cyl(v3(8.9, -0.95, z + 2.75), v3(8.9, 0.95, z + 2.75), 0.12, 0.12, 20)
+    g.m("arm_grey")
+    for s in [-0.92f64, 0.92] { g.beam(v3(8.2, s, z + 1.0), v3(6.2, s, zp + 0.55), 0.34, 0.1) }
+    g.m("eng_dark")
+    g.cyl(v3(9.3, 0.0, z + 0.5), v3(7.4, 0.0, z + 1.6), 0.13, 0.13, 18)
+    g.m("steel_bright")
+    g.cyl(v3(7.6, 0.0, z + 1.48), v3(6.7, 0.0, z + 2.0), 0.07, 0.07, 16)
+    g.m("eng_dark")
+    g.cbox(4.98, 0.0, zp, 0.34, 0.62, 0.95, 0.05)
+    g.m("steel_cast")
+    g.cbox(5.14, 0.0, zp, 0.1, 0.9, 1.15, 0.03)
+    g.m("steel_bright")
+    for yd in [v2(-0.13, -0.12), v2(0.13, -0.12), v2(0.0, 0.16)] { g.cyl(v3(4.68, yd.x, zp + yd.y), v3(4.86, yd.x, zp + yd.y), 0.09, 0.1, 18) }
+    for row in [v3(-0.42, 0.1, 0.0), v3(-0.18, 0.1, 0.0), v3(0.12, 0.075, 1.0), v3(0.34, 0.06, 2.0), v3(0.5, 0.05, 2.0)] {
+        let mat = if row.z == 0.0 { "steel_tube" } else if row.z == 1.0 { "steel_braid" } else { "hose_black" }
+        g.m(mat)
+        g.pipe([v3(5.2, row.x, zp - 0.1), v3(5.75, row.x, zp - 0.15), v3(6.4, row.x * 1.2, zp - 0.75), v3(6.9, row.x * 1.3, z + 0.55), v3(7.6, row.x * 1.5, z + 0.3), v3(9.4, row.x * 1.5, z + 0.3)], row.y, 0.35, 14)
+        g.m("steel_cast")
+        g.cyl(v3(5.55, row.x, zp - 0.13), v3(5.62, row.x, zp - 0.135), row.y * 1.35, row.y * 1.35, 14)
+    }
+}
+
+/// Hooded booster umbilical. sd = -1 / +1 selects azimuth -36 / +36 deg; local x is outward.
+pub fn booster_qd(sd: f64) -> Geo {
+    let g = Geo.new(if sd < 0.0 { "Booster_QD_A" } else { "Booster_QD_B" })
+    let dx = if sd > 0.0 { -0.45 } else { 0.0 }
+    g.t = rz(36.0 * sd)
+    g.with(mt(dx, 0.0, 0.0)) { h =>
+        mount_qd_shell(mut h)
+        mount_qd_chute(mut h, sd)
+        mount_qd_mouth(mut h)
+    }
+    mount_qd_arm(mut g)
+    g
+}
+
+/// Launch pad: mount, service bunker, booster disconnects, flame trench and walkways.
+pub fn build_pad(mut s: Scene) -> i32 {
+    let root = s.node("pad", -1)
+    s.one(root, launch_mount())
+    s.one(root, service_pyramid())
+    s.one(root, booster_qd(-1.0))
+    s.one(root, booster_qd(1.0))
+    s.one(root, flame_trench())
+    s.one(root, mount_railings())
+    root
+}

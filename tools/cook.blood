@@ -1,0 +1,324 @@
+namespace tools
+
+// Heights at which the pieces stand, in metres above the ground of the site model.
+const Z_BOOSTER: f64 = 12.1
+const Z_SHIP: f64 = 84.4
+const Z_RAIL: f64 = 123.17
+const Z_CABLE: f64 = 142.0
+const Z_STAND: f64 = 8.55
+const Z_BSTAND: f64 = 6.25
+const LIFT: f64 = 9.5
+
+/// World transform of a part in one of the two arrangements.
+priv fn part_at(w: World, i: u64, side: bool) -> geo.M4 {
+    let p = w.parts[i]
+    let up = if p.parent >= 0 { part_at(w, p.parent.to_u64(), side) } else { geo.ID }
+    let l = if side { 0.0 } else { LIFT }
+    let m = p.m
+    if p.name == "booster" || p.name == "boosterEngines" || p.name == "Booster_Stand" && p.parent < 0 {
+        m = if side { geo.mt(62.0, -27.0, Z_BSTAND).mul(geo.rz(14.0)) } else { geo.mt(0.0, 0.0, Z_BOOSTER) }
+    } else if p.name == "Booster_Stand" { m = geo.rz(-54.0) } else if p.name == "ship" || p.name == "shipEngines" || p.name == "Ship_Stand" && p.parent < 0 {
+        m = if side { geo.mt(49.0, 9.0, Z_STAND).mul(geo.rz(62.0)) } else { geo.mt(0.0, 0.0, Z_SHIP + l) }
+    } else if p.name == "Ship_Stand" { m = geo.ID } else if p.name == "Chopstick_Assembly" { m = geo.mt(p.m.o.x, p.m.o.y, Z_RAIL + l) } else if p.name == "Hoist_Cables" {
+        let k = Z_CABLE - Z_RAIL - 2.35
+        m = p.m.mul(geo.ms(1.0, 1.0, (k - l) / k))
+    } else if p.name == "Ship_QD_Arm" { m = geo.mt(p.m.o.x, p.m.o.y, p.m.o.z).mul(geo.rz(-45.0)) }
+    up.mul(m)
+}
+/// Name of the piece a part belongs to.
+priv fn piece(name: str) -> str {
+    match name {
+        "Chopstick_Assembly" => "carriage"
+        "Chopstick_A" => "chopa"
+        "Chopstick_B" => "chopb"
+        "Hoist_Cables" => "cables"
+        "Ship_QD_Arm" => "qdarm"
+        "Booster_EngineFit" => "bfit"
+        "boosterEngines" => "bmarks"
+        "shipEngines" => "smarks"
+        "Booster_Stand" => "bstand"
+        "Ship_Stand" => "sstand"
+        "arms" | "qd" => "tower"
+        _ => name.clone()
+    }
+}
+/// The moving part that carries a part: 0 stays in place, then ship, booster, carriage, arm A, arm B, hoist cables, ship QD arm.
+priv fn rig_part(w: World, i: u64) -> (u32, u64) {
+    let k = i
+    loop {
+        let r = match w.parts[k].name {
+            "ship" | "shipEngines" => 1u32
+            "booster" | "boosterEngines" => 2u32
+            "Chopstick_Assembly" => 3u32
+            "Chopstick_A" => 4u32
+            "Chopstick_B" => 5u32
+            "Hoist_Cables" => 6u32
+            "Ship_QD_Arm" => 7u32
+            _ => 0u32
+        }
+        if r > 0 { return (r, k) }
+        if w.parts[k].parent < 0 { return (0, k) }
+        k = w.parts[k].parent.to_u64()
+    }
+}
+/// Origins of the moving parts 3 to 7 in the frame of the part that carries them.
+pub fn rig_origins(w: World) -> Vec<geo.V3> {
+    let o: Vec<geo.V3> = Vec.filled(8, geo.v3(0.0, 0.0, 0.0))
+    for i in 0..w.parts.len() {
+        let (r, k) = rig_part(w, i)
+        if r > 2 && k == i { o[r.to_u64()] = w.parts[i].m.o }
+    }
+    o
+}
+/// Switch of the page that hides a part: ship, booster, booster engines, mount, tower, site, then the two stands.
+priv fn layer_of(w: World, i: u64) -> u32 {
+    let k = i
+    loop {
+        let r = match w.parts[k].name {
+            "ship" | "shipEngines" => 0u32
+            "boosterEngines" | "Booster_EngineFit" => 2u32
+            "booster" => 1u32
+            "pad" => 3u32
+            "tower" | "arms" | "qd" => 4u32
+            "Booster_Stand" => 6u32
+            "Ship_Stand" => 7u32
+            _ => 9u32
+        }
+        if r < 9 { return r }
+        if w.parts[k].parent < 0 { return 5 }
+        k = w.parts[k].parent.to_u64()
+    }
+}
+priv fn place(w: World, i: u64, m: geo.M4) -> Place {
+    let a = part_at(w, i, false).mul(m)
+    let (r, k) = rig_part(w, i)
+    let layer = layer_of(w, i)
+    Place { a, b: part_at(w, i, true).mul(m), in_a: layer < 6, m: if r == 0 { if layer < 6 { a } else { part_at(w, i, true).mul(m) } } else { inverse(part_at(w, k, false)).mul(a) }, rig: r, layer }
+}
+priv fn inverse(m: geo.M4) -> geo.M4 {
+    let d = m.x.dot(m.y.cross(m.z))
+    let a = m.y.cross(m.z).mul(1.0 / d)
+    let b = m.z.cross(m.x).mul(1.0 / d)
+    let c = m.x.cross(m.y).mul(1.0 / d)
+    geo.M4 { x: geo.v3(a.x, b.x, c.x), y: geo.v3(a.y, b.y, c.y), z: geo.v3(a.z, b.z, c.z), o: geo.v3(-a.dot(m.o), -b.dot(m.o), -c.dot(m.o)) }
+}
+fn find(os: [Obj], name: str) -> u64 {
+    for i in 0..os.len() { if os[i].name == name { return i } }
+    0xFFFF
+}
+/// Shortest edge that the light may still split.
+priv fn edge_of(name: str) -> f64 {
+    match name {
+        "terrain" => 5.0
+        "site" => 2.6
+        "pad" | "tower" => 0.7
+        "booster" | "ship" | "bfit" => 0.35
+        _ => 0.5
+    }
+}
+/// The meshes `ms` in the same pieces as `os`.
+pub fn whole(w: World, ms: [Mesh], os: [Obj]) -> Vec<Obj> {
+    let out: Vec<Obj> = [Obj { name: o.name.clone(), at: o.at.clone(), edge: o.edge } for o in os]
+    let done: Vec<bool> = Vec.filled(ms.len(), false)
+    for u in w.uses {
+        let g = w.geos[u.geo.to_u64()].name
+        let i = find(os, g)
+        if i != 0xFFFF {
+            if !done[u.geo.to_u64()] { append(mut out[i].mesh, ms[u.geo.to_u64()], geo.ID) }
+            done[u.geo.to_u64()] = true
+            continue
+        }
+        i = find(os, if g == "Terrain" { "terrain" } else { piece(w.parts[u.part.to_u64()].name) })
+        if i != 0xFFFF { append(mut out[i].mesh, ms[u.geo.to_u64()], u.m) }
+    }
+    out
+}
+/// Collects the meshes of the world into pieces; engines and plants stay copies of one mesh.
+pub fn pieces(w: World, move ms: Vec<Mesh>) -> Vec<Obj> {
+    let os: Vec<Obj> = []
+    for u in w.uses {
+        let part = w.parts[u.part.to_u64()]
+        let g = w.geos[u.geo.to_u64()].name
+        let count = 0u64
+        for q in w.uses { if q.geo == u.geo { count += 1 } }
+        let copy = count > 2 && ms[u.geo.to_u64()].tris() > 90
+        let name = if copy { g.clone() } else if g == "Terrain" { "terrain" } else { piece(part.name) }
+        let oi = find(os, name)
+        if oi == 0xFFFF {
+            oi = os.len()
+            os.push(Obj { name: name.clone(), edge: if copy { 0.4 } else { edge_of(name) } })
+            if copy { append(mut os[oi].mesh, ms[u.geo.to_u64()], geo.ID) } else { os[oi].at.push(place(w, u.part.to_u64(), geo.ID)) }
+        }
+        if copy { os[oi].at.push(place(w, u.part.to_u64(), u.m)) } else { append(mut os[oi].mesh, ms[u.geo.to_u64()], u.m) }
+    }
+    os
+}
+/// Small plants hide nothing and get the light of the ground.
+fn Obj.plant(o: Obj) -> bool { o.name.starts_with("Tuft") }
+/// Keeps the sides of triangles that can be seen from outside in either arrangement; a grating becomes two faces back to back, each with its own light. The answer is kept in a file, because it takes a while to find.
+pub fn cull(mut os: Vec<Obj>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let total = 0u64
+    let sum = 0.0
+    for o in os {
+        total += o.mesh.tris()
+        for v in o.mesh.v { sum += v.p.x * 1.7 + v.p.y * 2.3 + v.p.z }
+    }
+    let path = "build/sides2_${total}_${sum.abs().to_u64()}.bin"
+    let flags: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => [] }
+    if flags.len() != total {
+        flags = Vec.filled(total, 0u8)
+        let base: Vec<u64> = []
+        let b = 0u64
+        for o in os {
+            base.push(b)
+            b += o.mesh.tris()
+        }
+        for side in [false, true] {
+            let s = Stage.build(os, side)
+            // solids are closed, so only their front counts; gratings show both sides
+            let need: Vec<u8> = [(if kind_of(geo.MATS[os[f[0].to_u64()].mesh.v[os[f[0].to_u64()].mesh.i[f[1].to_u64()].to_u64()].m.to_u64()]) == 4 { 3u8 } else { 1u8 }) & (3 ^ flags[base[f[0].to_u64()] + f[1].to_u64() / 3]) for f in s.from]
+            let v = seen(s, need)
+            for i in 0..v.len() { flags[base[s.from[i][0].to_u64()] + s.from[i][1].to_u64() / 3] |= v[i] }
+        }
+        for k in 0..3u32 { for side in [false, true] { repair(os, mut flags, base, side, 60000, 100 + k) } }
+        try { std.sys.Fs.write_atomic(path, flags)? } catch { _ => say("could not write $path") }
+    }
+    let at = 0u64
+    for o in mut os {
+        let n = o.mesh.tris()
+        if !o.plant() {
+            let keep: Vec<u32> = []
+            let turned: Vec<u32> = Vec.filled(o.mesh.v.len(), 0xFFFFFFFFu32)
+            let both = 0u64
+            for t in 0..n {
+                let grate = kind_of(geo.MATS[o.mesh.v[o.mesh.i[t * 3].to_u64()].m.to_u64()]) == 4
+                let c = if o.name == "terrain" { 1u8 } else if grate { if flags[at + t] > 0 { 3 } else { 0 } } else { flags[at + t] & 3 }
+                if c == 3 { both += 1 }
+                if c & 1 != 0 { face(mut o.mesh, t, false, mut turned, mut keep) }
+                if c & 2 != 0 { face(mut o.mesh, t, true, mut turned, mut keep) }
+            }
+            if n > 9000 { say("  ${o.name}: ${o.at.len()} x $n triangles, visible ${keep.len() / 3}, from both sides $both") }
+            o.mesh.i = move keep
+            compact(mut o.mesh)
+        }
+        at += n
+    }
+}
+/// One side of a triangle, with normals that point to the same side as its corners say; `turned` holds copies of vertices with the opposite normal.
+priv fn face(mut m: Mesh, t: u64, back: bool, mut turned: [u32], mut keep: Vec<u32>) {
+    let c: [u32; 3] = [m.i[t * 3], m.i[t * 3 + if back { 2 } else { 1 }], m.i[t * 3 + if back { 1 } else { 2 }]]
+    let a = m.v[c[0].to_u64()]
+    let b = m.v[c[1].to_u64()]
+    let d = m.v[c[2].to_u64()]
+    let n = b.p.sub(a.p).cross(d.p.sub(a.p))
+    let same = n.dot(a.n) + n.dot(b.n) + n.dot(d.n) >= 0.0
+    // seen from inside, a thin layer lies under the skin and not over it
+    let under = !same && geo.MATS[a.m.to_u64()].cover() > 0.0
+    for i in c {
+        if same {
+            keep.push(i)
+            continue
+        }
+        if turned[i.to_u64()] == 0xFFFFFFFF {
+            turned[i.to_u64()] = m.v.len().to_u32()
+            let v = m.v[i.to_u64()]
+            m.v.push(Vt { n: v.n.mul(-1.0), m: if under { geo.mat_id("liner") } else { v.m }, ..v })
+        }
+        keep.push(turned[i.to_u64()])
+    }
+}
+/// Removes vertices that no triangle uses.
+pub fn compact(mut m: Mesh) {
+    let to: Vec<u32> = Vec.filled(m.v.len(), 0xFFFFFFFFu32)
+    let v: Vec<Vt> = []
+    for i in mut m.i {
+        if to[i.to_u64()] == 0xFFFFFFFF {
+            to[i.to_u64()] = v.len().to_u32()
+            v.push(m.v[i.to_u64()])
+        }
+        i = to[i.to_u64()]
+    }
+    m.v = move v
+}
+
+/// Gaps between tiles, and the walls of tiles in them, take the direction and the light of the nearest tile. Otherwise their last remains would show as broken rings and black patches once the mesh gets coarser; from close by the shader darkens them and finds their true direction itself.
+pub fn calm_gaps(mut m: Mesh) {
+    let tile = geo.mat_id("tile")
+    let edge = geo.mat_id("tile_edge")
+    let felt = geo.mat_id("tile_felt")
+    let flat = geo.mat_id("shield_flat")
+    let g = Near { c: 0.12, next: Vec.filled(m.v.len(), 0xFFFFFFFFu32) }
+    for i in 0..m.v.len() {
+        if m.v[i].m != tile && m.v[i].m != flat { continue }
+        let k = cell_key(m.v[i].p, g.c)
+        if g.head.get_view(k) is .Some(h) { g.next[i] = h.to_owned() }
+        g.head.insert(k, i.to_u32())
+    }
+    if g.head.len() == 0 { return }
+    // direction of the whole tile at every corner: on a rounded edge a corner has its own
+    let can = canon(m.v, 20000.0)
+    let dir: Vec<geo.V3> = Vec.filled(m.v.len(), geo.v3(0.0, 0.0, 0.0))
+    for t in 0..m.tris() {
+        let c: [u64; 3] = [m.i[t * 3].to_u64(), m.i[t * 3 + 1].to_u64(), m.i[t * 3 + 2].to_u64()]
+        if m.v[c[0]].m != tile && m.v[c[0]].m != flat { continue }
+        let n = m.v[c[1]].p.sub(m.v[c[0]].p).cross(m.v[c[2]].p.sub(m.v[c[0]].p))
+        for q in c { dir[can[q].to_u64()] = dir[can[q].to_u64()].add(n.mul(n.len())) }
+    }
+    // the face of a tile that looks out, for every corner
+    let face: Vec<u32> = Vec.filled(m.v.len(), 0xFFFFFFFFu32)
+    let wall: Vec<bool> = Vec.filled(m.v.len(), false)
+    for i in 0..m.v.len() {
+        let v = m.v[i]
+        if v.m != tile && v.m != edge && v.m != felt { continue }
+        face[i] = g.open(m, v.p)
+        if v.m == tile && face[i] != 0xFFFFFFFF { wall[i] = v.sky() < 0.5 * m.v[face[i].to_u64()].sky() && v.n.dot(m.v[face[i].to_u64()].n) < 0.7 }
+    }
+    // a wall only counts when all its corners say so
+    let more = true
+    while more {
+        more = false
+        for t in 0..m.tris() {
+            let c: [u64; 3] = [m.i[t * 3].to_u64(), m.i[t * 3 + 1].to_u64(), m.i[t * 3 + 2].to_u64()]
+            let n = 0u64
+            for q in c { if wall[q] { n += 1 } }
+            if n == 0 || n == 3 { continue }
+            for q in c { wall[q] = false }
+            more = true
+        }
+    }
+    let old = m.v.clone()
+    for i in 0..m.v.len() {
+        if face[i] == 0xFFFFFFFF || m.v[i].m == tile && !wall[i] { continue }
+        let t = old[face[i].to_u64()]
+        let n = dir[can[face[i].to_u64()].to_u64()]
+        m.v[i] = Vt { n: if n.len() > 0.0 { n.norm() } else { t.n }, la: t.la, lb: t.lb, m: if wall[i] { edge } else { m.v[i].m }, ..m.v[i] }
+    }
+}
+fn Vt.sky(v: Vt) -> f64 { (v.la[3] + v.lb[3] + v.la[1] + v.lb[1]).to_f64() }
+/// Corners of tiles in cells of space.
+priv struct Near { c: f64, head: Map<u64, u32> = Map.new(), next: Vec<u32> }
+/// The nearest corner of a tile near `p` that sees about as much of the sky as the best one there.
+priv fn Near.open(g: Near, m: Mesh, p: geo.V3) -> u32 {
+    let best: f64 = 0.0
+    let at = 0xFFFFFFFFu32
+    for round in 0..2u64 {
+        let near = 4.0 * g.c * g.c
+        for x in 0..5u64 { for y in 0..5u64 { for z in 0..5u64 {
+            let j = 0xFFFFFFFFu32
+            if g.head.get_view(cell_key(p.add(geo.v3(x.to_f64() - 2.0, y.to_f64() - 2.0, z.to_f64() - 2.0).mul(g.c)), g.c)) is .Some(h) { j = h.to_owned() }
+            while j != 0xFFFFFFFF {
+                let v = m.v[j.to_u64()]
+                let d = v.p.sub(p)
+                let l = d.dot(d)
+                if l < 4.0 * g.c * g.c {
+                    if round == 0 { best = best.max(v.sky()) } else if l < near && v.sky() >= best * 0.6 {
+                        near = l
+                        at = j
+                    }
+                }
+                j = g.next[j.to_u64()]
+            }
+        } } }
+    }
+    at
+}

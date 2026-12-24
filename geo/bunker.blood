@@ -1,0 +1,203 @@
+namespace geo
+
+// Armoured commodity bunker on the seaward side of the mount.
+// Break line and slopes measured from a camera-matched photograph; u = -13 at the break, a 58 degree face below it.
+
+const PYR_U0: f64 = -10.6
+const PYR_UB: f64 = -12.96
+const PYR_ZB: f64 = 14.64
+const PYR_V0: f64 = 10.1
+const PYR_VB: f64 = 9.9
+const PYR_VM: f64 = 11.6
+const PYR_U1: f64 = -20.2
+const PYR_VG: f64 = 25.0
+const PYR_ZD: f64 = 6.05
+
+priv fn bunker_a(s: f64) -> V3 { v3(PYR_UB, s * PYR_VB, PYR_ZB) }
+priv fn bunker_b(s: f64) -> V3 { v3(PYR_U0, s * PYR_V0, PAD_DECK) }
+priv fn bunker_e(s: f64) -> V3 { v3(PYR_U0, s * PYR_VM, PYR_ZB) }
+priv fn bunker_g0(s: f64) -> V3 { v3(PYR_U1, s * (PYR_VB + 0.4), PAD_GROUND - 0.15) }
+priv fn bunker_g1(s: f64) -> V3 { v3(PYR_U0, s * PYR_VG, PAD_GROUND - 0.15) }
+priv fn bunker_face_u(z: f64) -> f64 { PYR_UB + (z - PYR_ZB) * (PYR_UB - PYR_U1) / (PYR_ZB - PAD_GROUND) }
+
+priv fn bunker_cols(xs: [f64]) -> Vec<FaceCol> {
+    let o: Vec<FaceCol> = []
+    for i in 0..xs.len() - 1 {
+        o.push(FaceCol { s0: xs[i], s1: xs[i + 1], kind: if xs[i + 1] - xs[i] < 0.7 { 1 } else { 0 } })
+    }
+    o
+}
+
+priv fn bunker_flank_cols(s: f64) -> Vec<FaceCol> {
+    let xs = if s > 0.0 { [-21.0f64, -18.4, -15.4, -15.1, -12.3, -12.0, -9.2, -8.9, -6.2, -5.9, -3.1, -2.8, -0.4, 0.0, 3.0, 6.0, 9.0] } else { [-9.0f64, -6.0, -3.0, 0.0, 0.4, 2.8, 3.1, 5.9, 6.2, 8.9, 9.2, 12.0, 12.3, 15.1, 15.4, 18.4, 21.0] }
+    let cols = bunker_cols(xs)
+    for i in 0..cols.len() {
+        if i % 5 == 1 && cols[i].kind != 1 { cols[i].kind = 2 }
+    }
+    cols
+}
+
+priv fn bunker_skip_door(_s: f64, _t: f64, p: V3) -> bool {
+    if p.z >= PYR_ZD + 0.1 { return false }
+    (p.y > 2.52 - 0.1 && p.y < 6.45 + 0.1) || (p.y > -5.68 - 0.1 && p.y < -1.65 + 0.1)
+}
+
+priv fn bunker_seaward(mut g: Geo) -> FaceFrame {
+    let t0 = -(PYR_ZB - PYR_ZD) / (PYR_ZB - PAD_GROUND).atan2(PYR_UB - PYR_U1).sin()
+    let d0 = PYR_VB - 6.45
+    let d1 = PYR_VB - 2.52
+    let d2 = PYR_VB - (-1.65)
+    let d3 = PYR_VB - (-5.68)
+    let backs: [FaceBack; 4] = [FaceBack { a0: -9.0, a1: 40.0, b0: t0, b1: 9.0 }, FaceBack { a0: -9.0, a1: d0, b0: -40.0, b1: t0 }, FaceBack { a0: d1, a1: d2, b0: -40.0, b1: t0 }, FaceBack { a0: d3, a1: 40.0, b0: -40.0, b1: t0 }]
+    panel_face(mut g, [bunker_a(1.0), bunker_g0(1.0), bunker_g0(-1.0), bunker_a(-1.0)], v3(PYR_UB, PYR_VB, PYR_ZB), bunker_cols([-0.6, 0.12, 0.62, 3.3, 3.62, 7.25, 7.55, 11.4, 11.7, 15.45, 15.75, 19.1, 19.7, 20.6]), FaceOpt { seed: 21 }, backs, bunker_skip_door)
+}
+
+priv fn bunker_flanks(mut g: Geo) {
+    for s in [1.0f64, -1.0] {
+        let p = if s > 0.0 { [bunker_a(1.0), bunker_e(1.0), bunker_g1(1.0), bunker_g0(1.0)] } else { [bunker_a(-1.0), bunker_g0(-1.0), bunker_g1(-1.0), bunker_e(-1.0)] }
+        for t in [[p[0], p[1], p[2]], [p[0], p[2], p[3]]] {
+            let nn = t[1].sub(t[0]).cross(t[2].sub(t[0]))
+            panel_face(mut g, t, bunker_a(s), bunker_flank_cols(s), FaceOpt { seed: if s > 0.0 { 31 } else { 41 }, tone: if s > 0.0 { 1.0 } else { 0.74 }, grey: if s > 0.0 { 0.3 } else { 0.75 }, back: if nn.z > 0.0 { "seam_rust" } else { "seam_dark" } }, [], { _, _, _ => false })
+        }
+    }
+}
+
+priv fn bunker_top(mut g: Geo) {
+    panel_face(mut g, [bunker_b(1.0), bunker_a(1.0), bunker_a(-1.0), bunker_b(-1.0)], v3(PYR_U0, PYR_V0, PAD_DECK), [FaceCol { s0: -0.3, s1: 1.05 }, FaceCol { s0: 1.05, s1: 5.2 }, FaceCol { s0: 5.2, s1: 9.2 }, FaceCol { s0: 9.2, s1: 13.2 }, FaceCol { s0: 13.2, s1: 18.9 }, FaceCol { s0: 18.9, s1: 20.6 }], FaceOpt { seed: 51, pitch: 6.0, plain: true }, [], { _, _, _ => false })
+    for s in [1.0f64, -1.0] {
+        let poly = if s > 0.0 { [bunker_b(1.0), bunker_e(1.0), bunker_a(1.0)] } else { [bunker_b(-1.0), bunker_a(-1.0), bunker_e(-1.0)] }
+        panel_face(mut g, poly, bunker_b(s), [FaceCol { s0: -4.0, s1: 0.0 }, FaceCol { s0: 0.0, s1: 4.0 }], FaceOpt { seed: 53, pitch: 6.0, plain: true }, [], { _, _, _ => false })
+    }
+    g.m("pyr_strip")
+    for s in [1.0f64, -1.0] {
+        g.beam(bunker_a(s), bunker_g0(s), 0.16, 0.2, v3(-1.0, s, 0.0))
+        g.beam(bunker_b(s), bunker_a(s), 0.12, 0.16, v3(-1.0, s, 0.0))
+    }
+    g.beam(bunker_a(1.0), bunker_a(-1.0), 0.13, 0.14, v3(-1.0, 0.0, 1.0))
+    g.beam(bunker_b(1.0), bunker_b(-1.0), 0.16, 0.12, v3(0.0, 0.0, 1.0))
+}
+
+priv fn bunker_door(mut g: Geo, va: f64, vb: f64) {
+    let w = vb - va
+    let vm = (va + vb) / 2.0
+    let ut = bunker_face_u(PYR_ZD)
+    let ub = bunker_face_u(PAD_GROUND)
+    let ul = ut - 0.12
+    let h = PYR_ZD - PAD_GROUND
+    g.m("reveal_grey")
+    for s in [-1.0f64, 1.0] {
+        let y = if s > 0.0 { vb } else { va }
+        mount_slab(mut g, [v2(ut, PYR_ZD), v2(ub, PAD_GROUND), v2(ul + 0.5, PAD_GROUND), v2(ul + 0.5, PYR_ZD)], false, y - 0.06, y + 0.06)
+    }
+    g.box(ut + 0.3, vm, PYR_ZD + 0.06, 1.0, w + 0.1, 0.22)
+    g.m("concrete_floor")
+    g.box((ub + ul) / 2.0, vm, PAD_GROUND - 0.02, (ub - ul).abs(), w, 0.1)
+    g.m("seam_dark")
+    g.box(ul + 0.55, vm, PAD_GROUND + h / 2.0, 0.1, w, h)
+    g.m("door_pale")
+    g.cbox(ul + 0.28, vm + 0.12, PAD_GROUND + h / 2.0 - 0.03, 0.3, w - 0.52, h - 0.16, 0.02)
+    g.m("door_grey")
+    g.box(ul + 0.28, va + 0.13, PAD_GROUND + h / 2.0, 0.26, 0.2, h - 0.1)
+    g.m("steel_cast")
+    for i in 0..10u64 { g.cbox(ul + 0.08, va + 0.36, PAD_GROUND + 0.32 + i.to_f64() * (h - 0.6) / 9.0, 0.2, 0.34, 0.15, 0.02) }
+    for i in 0..9u64 {
+        for y in [vb - 0.42, va + 0.8] { g.cyl(v3(ul + 0.13, y, PAD_GROUND + 0.35 + i.to_f64() * 0.44), v3(ul + 0.1, y, PAD_GROUND + 0.35 + i.to_f64() * 0.44), 0.03, 0.03, 6) }
+    }
+    g.m("gse_steel")
+    g.cbox(ul + 0.09, vb - 0.85, PAD_GROUND + 1.42, 0.1, 0.22, 0.22, 0.02)
+    g.beam(v3(ul + 0.02, vb - 0.9, PAD_GROUND + 1.42), v3(ul + 0.02, vb - 1.65, PAD_GROUND + 1.5), 0.05, 0.06)
+    g.m("light_glass")
+    g.cyl(v3(ut - 0.06, vm + 0.1, PYR_ZD + 0.1), v3(ut - 0.1, vm + 0.1, PYR_ZD + 0.06), 0.13, 0.11, 16)
+    g.m("seam_dark")
+    g.box(ul + 0.12, va + 0.9, PAD_GROUND + 2.15, 0.02, 0.3, 0.26)
+}
+
+priv fn bunker_hood(mut g: Geo, va: f64, vb: f64) {
+    let zt = 7.93
+    let zl = 6.52
+    let zu = 6.12
+    let a = bunker_face_u(zt)
+    let b = bunker_face_u(zl) - 0.72
+    let c = bunker_face_u(zu) - 0.02
+    let w = va - vb
+    for ys in [v2(va, 1.0), v2(vb, -1.0)] {
+        let p: [V3; 3] = [v3(a, ys.x, zt), v3(b, ys.x, zl), v3(c, ys.x, zu)]
+        g.m("hood_white")
+        g.poly_if(p, ys.y <= 0.0)
+    }
+    g.m("hood_white")
+    g.poly_rev([v3(a, va, zt), v3(a, vb, zt), v3(b, vb, zl), v3(b, va, zl)])
+    g.beam(v3(b, vb - 0.03, zl - 0.02), v3(b, va + 0.03, zl - 0.02), 0.1, 0.07)
+    for y in [va, vb] { g.beam(v3(a, y, zt), v3(b, y, zl), 0.05, 0.06) }
+    g.m("dark_hole")
+    g.poly([v3(b + 0.02, va, zl - 0.05), v3(b + 0.02, vb, zl - 0.05), v3(c, vb, zu), v3(c, va, zu)])
+    g.m("grille_tan")
+    for i in 0..=5u64 {
+        let y = vb + 0.06 + i.to_f64() * (w - 0.12) / 5.0
+        g.beam(v3(b + 0.04, y, zl - 0.07), v3(c, y, zu - 0.02), 0.07, 0.12, v3(0.0, 1.0, 0.0))
+    }
+    g.beam(v3((b + c) / 2.0, vb, (zl + zu) / 2.0 - 0.06), v3((b + c) / 2.0, va, (zl + zu) / 2.0 - 0.06), 0.06, 0.06)
+}
+
+priv fn bunker_cowl(mut g: Geo, a: V3, b: V3, c: V3, d: V3, p: V3, k: V3) {
+    g.m("hood_white")
+    g.poly([a, c, p, k])
+    g.poly([k, p, d, b])
+    g.m("dark_hole")
+    g.poly([c, d, p])
+    g.m("grille_tan")
+    for f in [0.25f64, 0.5, 0.75] {
+        let q = c.lerp(d, f)
+        g.beam(q, q.lerp(p, if f == 0.5 { 0.98 } else { 0.5 }), 0.05, 0.06)
+    }
+    g.beam(c, d, 0.07, 0.07)
+    g.m("hood_white")
+    g.beam(c, p, 0.05, 0.05)
+    g.beam(d, p, 0.05, 0.05)
+}
+
+priv fn bunker_top_p3(p: V2, d: f64) -> V3 {
+    let l = hyp(PYR_UB - PYR_U0, PYR_ZB - PAD_DECK)
+    let k = p.y / -l
+    let n = v3(-(PAD_DECK - PYR_ZB), 0.0, PYR_U0 - PYR_UB).norm()
+    let q = v3(PYR_U0 + (PYR_UB - PYR_U0) * k, PYR_V0 - p.x, PAD_DECK + (PYR_ZB - PAD_DECK) * k)
+    q.mad(n, d)
+}
+
+priv fn bunker_cowls(mut g: Geo) {
+    bunker_cowl(mut g, bunker_top_p3(v2(PYR_V0 - 3.1 - 0.45 / 2.0, -0.1), 0.06), bunker_top_p3(v2(PYR_V0 - 3.1 + 0.45 / 2.0, -0.1), 0.06), bunker_top_p3(v2(PYR_V0 - 3.75 - 2.15 / 2.0, -3.3), 0.06), bunker_top_p3(v2(PYR_V0 - 3.75 + 2.15 / 2.0, -3.3), 0.06), bunker_top_p3(v2(PYR_V0 - 3.75 - 2.15 * 0.06, -3.3 - 0.12), 0.75), bunker_top_p3(v2(PYR_V0 - 3.1, -0.1), 0.12))
+    bunker_cowl(mut g, bunker_top_p3(v2(PYR_V0 + 3.75 - 0.45 / 2.0, -0.1), 0.06), bunker_top_p3(v2(PYR_V0 + 3.75 + 0.45 / 2.0, -0.1), 0.06), bunker_top_p3(v2(PYR_V0 + 3.0 - 2.15 / 2.0, -3.3), 0.06), bunker_top_p3(v2(PYR_V0 + 3.0 + 2.15 / 2.0, -3.3), 0.06), bunker_top_p3(v2(PYR_V0 + 3.0 - 2.15 * 0.06, -3.3 - 0.12), 0.75), bunker_top_p3(v2(PYR_V0 + 3.75, -0.1), 0.12))
+    let n0 = bunker_g1(-1.0).sub(bunker_a(-1.0)).cross(bunker_e(-1.0).sub(bunker_a(-1.0))).norm()
+    let n = if n0.z < 0.0 { n0.mul(-1.0) } else { n0 }
+    let tu = v3(-n.x * n.z, -n.y * n.z, 1.0 - n.z * n.z).norm()
+    let su = tu.cross(n)
+    let o2 = bunker_a(-1.0).lerp(bunker_e(-1.0), 0.5)
+    let a = o2.mad(su, 0.0 - 0.7 / 2.0).mad(tu, -0.1 - 0.35).mad(n, 0.06)
+    let b = o2.mad(su, 0.0 + 0.7 / 2.0).mad(tu, -0.1 - 0.35).mad(n, 0.06)
+    let c = o2.mad(su, 0.2 - 1.9 / 2.0).mad(tu, -1.35 - 0.35).mad(n, 0.06)
+    let d = o2.mad(su, 0.2 + 1.9 / 2.0).mad(tu, -1.35 - 0.35).mad(n, 0.06)
+    let p = o2.mad(su, 0.2 - 1.9 * 0.06).mad(tu, -1.35 - 0.12 - 0.35).mad(n, 0.55)
+    let k = o2.mad(su, 0.0).mad(tu, -0.1 - 0.35).mad(n, 0.12)
+    bunker_cowl(mut g, a, b, c, d, p, k)
+}
+
+/// Armoured commodity bunker with blast doors, intake hoods and vent cowls.
+pub fn service_pyramid() -> Geo {
+    let g = Geo.new("Service_Pyramid")
+    g.t = rz(PAD_ROT)
+    let frame = bunker_seaward(mut g)
+    bunker_flanks(mut g)
+    bunker_top(mut g)
+    bunker_door(mut g, 2.52, 6.45)
+    bunker_door(mut g, -5.68, -1.65)
+    bunker_hood(mut g, 9.4, 6.5)
+    bunker_hood(mut g, -6.05, -9.0)
+    bunker_cowls(mut g)
+    g.with(basis(frame.su, frame.tu, frame.n, frame.p3(v2(8.4, -8.6), 0.0))) { h =>
+        h.m("white_panel")
+        h.cbox(0.0, 0.0, 0.1, 0.42, 0.5, 0.2, 0.02)
+        h.m("dark_hole")
+        h.box(0.02, -0.04, 0.21, 0.18, 0.2, 0.01)
+    }
+    g
+}

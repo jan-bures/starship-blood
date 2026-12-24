@@ -1,0 +1,236 @@
+namespace codec
+
+pub const NONE: u32 = 0xFFFFFFFF
+/// The last sixteen edges with the corner opposite to them, and the last sixteen vertices.
+priv struct Fifo { e: [[u32; 3]; 16], ne: u64, v: [u32; 16], nv: u64, next: u32 }
+priv fn fifo() -> Fifo { Fifo { e: [[NONE; 3]; 16], ne: 0, v: [NONE; 16], nv: 0, next: 0 } }
+@inline
+priv fn edge(mut f: Fifo, a: u32, b: u32, d: u32) {
+    f.e[f.ne & 15] = [a, b, d]
+    f.ne += 1
+}
+@inline
+priv fn vert(mut f: Fifo, v: u32) {
+    f.v[f.nv & 15] = v
+    f.nv += 1
+}
+/// Where a new vertex appeared: the edge x-y and the corner d on its other side, or nothing to go by.
+@derive(Copy)
+pub struct Ctx { pub x: u32, pub y: u32, pub d: u32 }
+const LOOSE: Ctx = Ctx { x: NONE, y: NONE, d: NONE }
+
+/// Triangles as one byte each where they share an edge with a recent one. Vertices have to be numbered by first use.
+pub struct Tris { pub code: Vec<u8> = [], pub aux: Vec<u8> = [], pub far: Out = Out {}, pub ctx: Vec<Ctx> = [] }
+priv fn corner(mut t: Tris, mut f: Fifo, v: u32, c: Ctx) -> u32 {
+    if v == f.next {
+        f.next += 1
+        t.ctx.push(c)
+        vert(mut f, v)
+        return 0
+    }
+    for i in 0..14u64 { if f.v[(f.nv + 15 - i) & 15] == v { return i.to_u32() + 1 } }
+    t.far.var(f.next - v)
+    vert(mut f, v)
+    15
+}
+pub fn pack_tris(tri: [u32]) -> Tris {
+    let t = Tris {}
+    let f = fifo()
+    let k = 0u64
+    while k < tri.len() {
+        let c: [u32; 3] = [tri[k], tri[k + 1], tri[k + 2]]
+        k += 3
+        let hit = 99u64
+        let r = 0u64
+        for i in 0..15u64 {
+            let e = f.e[(f.ne + 15 - i) & 15]
+            for q in 0..3u64 { if hit == 99 && e[0] == c[q] && e[1] == c[(q + 1) % 3] {
+                hit = i
+                r = q
+            } }
+            if hit != 99 { break }
+        }
+        if hit != 99 {
+            let e = f.e[(f.ne + 15 - hit) & 15]
+            let z = c[(r + 2) % 3]
+            let l = corner(mut t, mut f, z, Ctx { x: e[0], y: e[1], d: e[2] })
+            t.code.push((hit.to_u32() << 4 | l).to_u8())
+            edge(mut f, z, e[1], e[0])
+            edge(mut f, e[0], z, e[1])
+        } else {
+            // start with the corner that is new, so that new ones come in a fixed order
+            let a = corner(mut t, mut f, c[0], LOOSE)
+            let b = corner(mut t, mut f, c[1], LOOSE)
+            let d = corner(mut t, mut f, c[2], LOOSE)
+            t.code.push((0xF0 | a).to_u8())
+            t.aux.push((b << 4 | d).to_u8())
+            edge(mut f, c[1], c[0], c[2])
+            edge(mut f, c[2], c[1], c[0])
+            edge(mut f, c[0], c[2], c[1])
+        }
+    }
+    t
+}
+priv fn take(l: u32, far: [u8], mut p: Pos, mut f: Fifo, mut ctx: Vec<Ctx>, c: Ctx) -> u32 {
+    if l == 0 {
+        let v = f.next
+        f.next += 1
+        ctx.push(c)
+        vert(mut f, v)
+        return v
+    }
+    if l < 15 { return f.v[(f.nv + 16 - l.to_u64()) & 15] }
+    let v = f.next - getvar(far, mut p)
+    vert(mut f, v)
+    v
+}
+pub fn unpack_tris(code: [u8], aux: [u8], far: [u8], mut ctx: Vec<Ctx>) -> Vec<u32> {
+    let o: Vec<u32> = Vec.with_capacity(code.len() * 3)
+    let f = fifo()
+    let p = Pos { at: 0 }
+    let q = 0u64
+    for w in code {
+        let h = (w >> 4).to_u64()
+        let l = (w & 15).to_u32()
+        if h < 15 {
+            let e = f.e[(f.ne + 15 - h) & 15]
+            let z = take(l, far, mut p, mut f, mut ctx, Ctx { x: e[0], y: e[1], d: e[2] })
+            o.push(e[0])
+            o.push(e[1])
+            o.push(z)
+            edge(mut f, z, e[1], e[0])
+            edge(mut f, e[0], z, e[1])
+        } else {
+            let x = aux[q].to_u32()
+            q += 1
+            let a = take(l, far, mut p, mut f, mut ctx, LOOSE)
+            let b = take(x >> 4, far, mut p, mut f, mut ctx, LOOSE)
+            let d = take(x & 15, far, mut p, mut f, mut ctx, LOOSE)
+            o.push(a)
+            o.push(b)
+            o.push(d)
+            edge(mut f, b, a, d)
+            edge(mut f, d, b, a)
+            edge(mut f, a, d, b)
+        }
+    }
+    o
+}
+/// Orders the triangles of a list so that neighbours follow each other (Sander, Nehab and Barczak 2007).
+pub fn tipsify(tri: [u32], nv: u64) -> Vec<u32> {
+    let nt = tri.len() / 3
+    let at: Vec<u32> = Vec.filled(nv + 1, 0u32)
+    for v in tri { at[v.to_u64() + 1] += 1 }
+    let live: Vec<u32> = [at[i + 1] for i in 0..nv]
+    for i in 0..nv { at[i + 1] += at[i] }
+    let fill: Vec<u32> = at.clone()
+    let list: Vec<u32> = Vec.filled(tri.len(), 0u32)
+    for i in 0..tri.len() {
+        let v = tri[i].to_u64()
+        list[fill[v].to_u64()] = (i / 3).to_u32()
+        fill[v] += 1
+    }
+    let stamp: Vec<u32> = Vec.filled(nv, 0u32)
+    let done: Vec<bool> = Vec.filled(nt, false)
+    let out: Vec<u32> = Vec.with_capacity(tri.len())
+    let dead: Vec<u32> = []
+    let time = 17u32
+    let q = fifo()
+    let cur = 0u64
+    let f = if nt > 0 { tri[0] } else { NONE }
+    while f != NONE {
+        let from = out.len()
+        loop {
+            // the triangle of this fan that continues from the most recent edge
+            let pick = NONE
+            let age = 99u64
+            for l in at[f.to_u64()]..at[f.to_u64() + 1] {
+                let t = list[l.to_u64()].to_u64()
+                if done[t] { continue }
+                let g = 98u64
+                for i in 0..13u64 {
+                    let r = q.e[(q.ne + 15 - i) & 15]
+                    for e in 0..3u64 { if r[0] == tri[t * 3 + e] && r[1] == tri[t * 3 + (e + 1) % 3] { g = i } }
+                    if g < 98 { break }
+                }
+                if g < age {
+                    age = g
+                    pick = t.to_u32()
+                }
+            }
+            if pick == NONE { break }
+            let t = pick.to_u64()
+            done[t] = true
+            let c: [u32; 3] = [tri[t * 3], tri[t * 3 + 1], tri[t * 3 + 2]]
+            edge(mut q, c[1], c[0], c[2])
+            edge(mut q, c[2], c[1], c[0])
+            edge(mut q, c[0], c[2], c[1])
+            for v in c {
+                out.push(v)
+                dead.push(v)
+                live[v.to_u64()] -= 1
+                if time - stamp[v.to_u64()] > 16 {
+                    stamp[v.to_u64()] = time
+                    time += 1
+                }
+            }
+        }
+        let best = NONE
+        let pr = -1
+        for i in from..out.len() {
+            let v = out[i].to_u64()
+            if live[v] == 0 { continue }
+            let p = 0
+            if time - stamp[v] + 2 * live[v] <= 16 { p = (time - stamp[v]).to_i32() }
+            if p > pr {
+                pr = p
+                best = out[i]
+            }
+        }
+        while best == NONE && (try dead.pop()).ok() is .Some(d) { if live[d.to_u64()] > 0 { best = d } }
+        while best == NONE && cur < tri.len() {
+            if live[tri[cur].to_u64()] > 0 { best = tri[cur] }
+            cur += 1
+        }
+        f = best
+    }
+    out
+}
+
+test "triangles survive packing" {
+    let tri: Vec<u32> = []
+    let g = geo_grid(17)
+    let r = tipsify(g, 18 * 18)
+    assert r.len() == g.len()
+    let to: Vec<u32> = Vec.filled(18 * 18, NONE)
+    let n = 0u32
+    for v in r {
+        if to[v.to_u64()] == NONE {
+            to[v.to_u64()] = n
+            n += 1
+        }
+        tri.push(to[v.to_u64()])
+    }
+    let p = pack_tris(tri)
+    let ctx: Vec<Ctx> = []
+    let u = unpack_tris(p.code, p.aux, p.far.b, mut ctx)
+    assert u.len() == tri.len() && ctx.len() == 18 * 18 && p.ctx.len() == ctx.len()
+    let k = 0u64
+    while k < u.len() {
+        let same = false
+        for q in 0..3u64 { if u[k] == tri[k + q] && u[k + 1] == tri[k + (q + 1) % 3] && u[k + 2] == tri[k + (q + 2) % 3] { same = true } }
+        assert same
+        k += 3
+    }
+    assert p.aux.len() < 30
+}
+priv fn geo_grid(n: u32) -> Vec<u32> {
+    let o: Vec<u32> = []
+    for y in 0..n {
+        for x in 0..n {
+            let a = y * (n + 1) + x
+            for v in [a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1] { o.push(v) }
+        }
+    }
+    o
+}

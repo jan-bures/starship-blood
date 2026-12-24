@@ -1,0 +1,149 @@
+namespace tools
+
+const NONE: u32 = 0xFFFFFFFF
+priv fn put(mut o: Vec<u32>, a: u32, b: u32, c: u32) {
+    o.push(a)
+    o.push(b)
+    o.push(c)
+}
+priv fn two(mut o: Vec<u32>, a: u32, b: u32, c: u32, m: u32) {
+    put(mut o, a, m, c)
+    put(mut o, m, b, c)
+}
+/// Edges ab and bc are split, ca is not.
+priv fn three(mut o: Vec<u32>, m: Mesh, a: u32, b: u32, c: u32, ab: u32, bc: u32) {
+    put(mut o, ab, b, bc)
+    if m.v[a.to_u64()].p.dist(m.v[bc.to_u64()].p) <= m.v[c.to_u64()].p.dist(m.v[ab.to_u64()].p) {
+        put(mut o, a, ab, bc)
+        put(mut o, a, bc, c)
+    } else {
+        put(mut o, a, ab, c)
+        put(mut o, ab, bc, c)
+    }
+}
+fn edge_key(a: u32, b: u32) -> u64 { if a < b { a.to_u64() << 32 | b.to_u64() } else { b.to_u64() << 32 | a.to_u64() } }
+/// Replaces every triangle by up to four, given the vertex in the middle of each split edge.
+priv fn split(mut m: Mesh, mid: Map<u64, u32>) {
+    let o: Vec<u32> = Vec.with_capacity(m.i.len() * 2)
+    let t = 0u64
+    while t < m.i.len() {
+        let a = m.i[t]
+        let b = m.i[t + 1]
+        let c = m.i[t + 2]
+        let ab = at_edge(mid, a, b)
+        let bc = at_edge(mid, b, c)
+        let ca = at_edge(mid, c, a)
+        t += 3
+        let k = (if ab != NONE { 1u32 } else { 0u32 }) + (if bc != NONE { 2u32 } else { 0u32 }) + (if ca != NONE { 4u32 } else { 0u32 })
+        if k == 0 { put(mut o, a, b, c) } else if k == 7 {
+            put(mut o, a, ab, ca)
+            put(mut o, ab, b, bc)
+            put(mut o, ca, bc, c)
+            put(mut o, ab, bc, ca)
+        } else if k == 1 { two(mut o, a, b, c, ab) } else if k == 2 { two(mut o, b, c, a, bc) } else if k == 4 { two(mut o, c, a, b, ca) } else if k == 3 { three(mut o, m, a, b, c, ab, bc) } else if k == 6 { three(mut o, m, b, c, a, bc, ca) } else { three(mut o, m, c, a, b, ca, ab) }
+    }
+    m.i = move o
+}
+priv fn at_edge(mid: Map<u64, u32>, a: u32, b: u32) -> u32 { if mid.get_view(edge_key(a, b)) is .Some(x) { x.to_owned() } else { NONE } }
+priv fn middle(a: Vt, b: Vt) -> Vt { Vt { p: a.p.lerp(b.p, 0.5), n: a.n.add(b.n).norm(), c: a.c.lerp(b.c, 0.5), uv: a.uv.lerp(b.uv, 0.5), m: a.m } }
+/// Height of a triangle over its longest side; narrow strips keep their length, because light hardly changes across them.
+priv fn height(m: Mesh, t: u64) -> f64 {
+    let a = m.v[m.i[t].to_u64()].p
+    let b = m.v[m.i[t + 1].to_u64()].p
+    let c = m.v[m.i[t + 2].to_u64()].p
+    let l = a.dist(b).max(b.dist(c)).max(c.dist(a))
+    if l == 0.0 { 0.0 } else { b.sub(a).cross(c.sub(a)).len() / l }
+}
+/// Far from the pad (`wide`) the pieces may be larger.
+priv fn reach(a: geo.V3, b: geo.V3, wide: bool) -> f64 { if wide { (geo.hyp((a.x + b.x) / 2.0, (a.y + b.y) / 2.0) / 130.0).max(1.0) } else { 1.0 } }
+/// Splits edges until none is longer than `l`, except in triangles lower than `h`; the split depends on the edge alone, so neighbours stay closed.
+pub fn tessellate(mut m: Mesh, l: f64, h: f64, wide: bool = false) {
+    for round in 0..9u64 {
+        let mid: Map<u64, u32> = Map.new()
+        let t = 0u64
+        while t < m.i.len() {
+            if height(m, t) < h {
+                t += 3
+                continue
+            }
+            for e in 0..3u64 {
+                let a = m.i[t + e]
+                let b = m.i[t + (e + 1) % 3]
+                if m.v[a.to_u64()].p.dist(m.v[b.to_u64()].p) <= l * reach(m.v[a.to_u64()].p, m.v[b.to_u64()].p, wide) || at_edge(mid, a, b) != NONE { continue }
+                mid.insert(edge_key(a, b), m.v.len().to_u32())
+                m.v.push(middle(m.v[a.to_u64()], m.v[b.to_u64()]))
+            }
+            t += 3
+        }
+        if mid.len() == 0 { return }
+        split(mut m, mid)
+    }
+}
+@derive(Copy)
+priv struct Ed { a: u32, b: u32 }
+priv fn enc(a: Amb) -> [f32; 4] { [fmin(a.c.x / AMAX, 1.0).sqrt(), fmin(a.c.y / AMAX, 1.0).sqrt(), fmin(a.c.z / AMAX, 1.0).sqrt(), fmax(a.w, 0.0)] }
+/// Splits edges longer than `lmin` where the light in the middle is not what its ends suggest.
+pub fn refine(mut m: Mesh, s: Stage, e: Env, at: geo.M4, lmin: f64, h: f64, tol: f32, rounds: u64, wide: bool) needs { std.tasks.Tasks } {
+    let dirs = cosdirs(72)
+    let amb: Vec<Amb> = std.tasks.par_map_dynamic(m.v, 512) { v => gather(s, e, dirs, vf(at.pt(v.p)), vf(at.dir(v.n).norm())) }
+    for round in 0..rounds {
+        let can = canon(m.v, 20000.0)
+        let seen: Map<u64, u32> = Map.new()
+        let es: Vec<Ed> = []
+        let t = 0u64
+        while t < m.i.len() {
+            if height(m, t) < h {
+                t += 3
+                continue
+            }
+            for k in 0..3u64 {
+                let a = m.i[t + k]
+                let b = m.i[t + (k + 1) % 3]
+                if m.v[a.to_u64()].p.dist(m.v[b.to_u64()].p) <= lmin * reach(m.v[a.to_u64()].p, m.v[b.to_u64()].p, wide) || at_edge(seen, a, b) != NONE { continue }
+                seen.insert(edge_key(a, b), es.len().to_u32())
+                es.push(Ed { a, b })
+            }
+            t += 3
+        }
+        let ml: Vec<Amb> = std.tasks.par_map_dynamic(es, 256) { q =>
+            let v = middle(m.v[q.a.to_u64()], m.v[q.b.to_u64()])
+            gather(s, e, dirs, vf(at.pt(v.p)), vf(at.dir(v.n).norm()))
+        }
+        let want: Map<u64, u32> = Map.new()
+        for i in 0..es.len() {
+            let a = enc(amb[es[i].a.to_u64()])
+            let b = enc(amb[es[i].b.to_u64()])
+            let c = enc(ml[i])
+            let d: f32 = 0.0
+            for k in 0..4u64 { d = fmax(d, ((a[k] + b[k]) * 0.5 - c[k]).abs() * (if k == 3 { 0.7 } else { 1.0 })) }
+            if d > tol { want.insert(edge_key(can[es[i].a.to_u64()], can[es[i].b.to_u64()]), 1) }
+        }
+        if want.len() == 0 { break }
+        let mid: Map<u64, u32> = Map.new()
+        for i in 0..es.len() {
+            if at_edge(want, can[es[i].a.to_u64()], can[es[i].b.to_u64()]) == NONE { continue }
+            mid.insert(edge_key(es[i].a, es[i].b), m.v.len().to_u32())
+            m.v.push(middle(m.v[es[i].a.to_u64()], m.v[es[i].b.to_u64()]))
+            amb.push(ml[i])
+        }
+        split(mut m, mid)
+    }
+}
+
+test "a long box is cut into short pieces and stays closed" {
+    let g = geo.Geo.new("g")
+    g.box(0.0, 0.0, 0.0, 1.0, 1.0, 9.0)
+    let m = prepare(g)
+    tessellate(mut m, 1.0, 0.0)
+    let t = 0u64
+    let area = 0.0
+    while t < m.i.len() {
+        let a = m.v[m.i[t].to_u64()].p
+        let b = m.v[m.i[t + 1].to_u64()].p
+        let c = m.v[m.i[t + 2].to_u64()].p
+        assert a.dist(b) <= 1.0
+        area += b.sub(a).cross(c.sub(a)).len() / 2.0
+        t += 3
+    }
+    assert (area - 38.0).abs() < 0.0001
+}

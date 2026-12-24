@@ -1,0 +1,336 @@
+namespace tools
+
+/// How far a surface may lie above another one and still count as lying on it, in metres.
+const NEAR: f64 = 0.06
+/// Up to this distance a surface must not get a lower layer than one behind it, in metres.
+const APART: f64 = 0.35
+/// Highest layer; more would draw a surface in front of things that really stand before it.
+const TOP: i32 = 5
+/// What lies less than this behind the hull could show through it, in metres.
+const INSIDE: f32 = 0.2
+/// Surfaces closer than this share a plane.
+const SAME: f32 = 0.001
+const NOTHING: u32 = 0xFFFFFFFF
+const LOOSE: u64 = 1 << 63
+@derive(Copy)
+priv struct Over { up: u32, low: u32, area: f64, step: i32 }
+@derive(Copy)
+priv struct Beside { body: u32, far: bool }
+
+/// Finds out what lies on what in one piece and gives every vertex its layer plus three: 0 for the inner side of a skin, 1 for what is fixed there, 2 for the outer side of the hulls, 3 for everything that lies on nothing, then one more for each surface that lies on another. The coarser levels of detail are less true than thin plates are thick; the vertex shader uses the layers to keep them in order.
+pub fn layers(mut o: Obj, show: bool = false) -> [u64; 10] needs { std.sys.Stdio } {
+    let count: [u64; 10] = [0; 10]
+    let lining = geo.mat_id("liner")
+    if o.plant() || o.name == "terrain" { return count }
+    let nv = o.mesh.v.len()
+    let nt = o.mesh.tris()
+    // bodies: connected triangles whose materials start in the same layer
+    let can = canon(o.mesh.v, 20000.0)
+    let up: Vec<u32> = [i.to_u32() for i in 0..nv]
+    for t in 0..nt {
+        let a = root(mut up, can[o.mesh.i[t * 3].to_u64()])
+        for q in 1..3u64 {
+            let b = root(mut up, can[o.mesh.i[t * 3 + q].to_u64()])
+            if a != b { up[b.to_u64()] = a }
+        }
+    }
+    let ids: Map<u64, u32> = Map.new()
+    let lay: Vec<i32> = []
+    let body: Vec<u32> = Vec.with_capacity(nt)
+    let tr: Vec<Tr> = Vec.with_capacity(nt)
+    for t in 0..nt {
+        let v = o.mesh.v[o.mesh.i[t * 3].to_u64()]
+        let base = geo.MATS[v.m.to_u64()].cover().to_i32()
+        let a = vf(v.p)
+        let e1 = vf(o.mesh.v[o.mesh.i[t * 3 + 1].to_u64()].p).sub(a)
+        let e2 = vf(o.mesh.v[o.mesh.i[t * 3 + 2].to_u64()].p).sub(a)
+        // the inner side of a skin lies under everything that is fixed to it there
+        if base < 0 && (v.m == lining || e1.cross(e2).dot(a.flat()) < 0.0) { base = -3 }
+        let key = root(mut up, can[o.mesh.i[t * 3].to_u64()]).to_u64() << 4 | (base + 3).to_u64()
+        let id = if ids.get_view(key) is .Some(x) { x.to_owned() } else {
+            let n = lay.len().to_u32()
+            ids.insert(key, n)
+            lay.push(base)
+            n
+        }
+        body.push(id)
+        tr.push(Tr { a, e1, e2, tag: t.to_u32() })
+    }
+    let bvh = Bvh.build(tr)
+    let skin: Vec<Tr> = [x for x in tr if lay[body[x.tag.to_u64()].to_u64()] == -1]
+    let hull = Bvh.build(skin)
+    // under the tiles nobody sees the hull, and what nobody sees has been taken away
+    let tiles = geo.mat_id("shield")
+    let over: Vec<Tr> = [x for x in tr if lay[body[x.tag.to_u64()].to_u64()] == -1 || o.mesh.v[o.mesh.i[x.tag.to_u64() * 3].to_u64()].m == tiles]
+    let shell = Bvh.build(over)
+    // how much of a body lies right behind the skin, less five times what lies right in front of it
+    let on: Vec<f64> = Vec.filled(lay.len(), 0.0)
+    let behind: Vec<f64> = Vec.filled(lay.len(), 0.0)
+    let size: Vec<f64> = Vec.filled(lay.len(), 0.0)
+    let found: Map<u64, u32> = Map.new()
+    let keys: Vec<u64> = []
+    let sum: Vec<f64> = []
+    for t in 0..nt {
+        let n = tr[t].e1.cross(tr[t].e2)
+        let l = n.dot(n).sqrt()
+        if l < 1.0e-10 { continue }
+        let u = n.mul(1.0 / l)
+        // a side that hardly any light reaches is hardly seen either
+        let a = l.to_f64() / 6.0 * (o.mesh.v[o.mesh.i[t * 3].to_u64()].sky() + o.mesh.v[o.mesh.i[t * 3 + 1].to_u64()].sky() + o.mesh.v[o.mesh.i[t * 3 + 2].to_u64()].sky()).max(0.1).min(1.0)
+        size[body[t].to_u64()] += a * 3.0
+        if skin.len() > 0 && lay[body[t].to_u64()] == 0 {
+            let c = tr[t].a.mad(tr[t].e1, 0.33).mad(tr[t].e2, 0.33)
+            let r = c.flat().norm()
+            // a ring that goes through the skin counts as lying before it
+            if hull.trace(c, r.mul(-1.0), 0.0, INSIDE, false).t < INSIDE { behind[body[t].to_u64()] -= a * 5.0 } else if shell.trace(c, r, 0.0, INSIDE, false).t < INSIDE { behind[body[t].to_u64()] += a }
+        }
+        for k in 0..3u64 {
+            let p = tr[t].a.mad(tr[t].e1, if k == 1 { 0.7 } else { 0.15 }).mad(tr[t].e2, if k == 2 { 0.7 } else { 0.15 })
+            for above in [false, true] {
+                let q = beside(bvh, body, body[t], p, u, above)
+                let r = q.body
+                if r == NOTHING { continue }
+                let key = (if above { r.to_u64() << 32 | body[t].to_u64() } else { body[t].to_u64() << 32 | r.to_u64() }) | (if q.far { LOOSE } else { 0 })
+                if !above && !q.far { on[body[t].to_u64()] += a }
+                if found.get_view(key) is .Some(x) { sum[x.to_owned().to_u64()] += a } else {
+                    found.insert(key, sum.len().to_u32())
+                    keys.push(key)
+                    sum.push(a)
+                }
+            }
+        }
+    }
+    let ov: Vec<Over> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let a = sum[i]
+        let far = key & LOOSE != 0
+        let hi = (key & (LOOSE - 1)) >> 32
+        let lo = key & 0xFFFFFFFF
+        let other: f64 = 0.0
+        for k in [0u64, LOOSE] { if found.get_view(lo << 32 | hi | k) is .Some(x) { other += sum[x.to_owned().to_u64()] } }
+        // a skin always comes last; the order of tiles, felt and paint is known from their materials, and only a large overlap lifts them
+        if a <= other * 1.5 { continue }
+        if far {
+            if a > 0.0001 && a > size[hi] * 0.1 && lay[hi] >= 0 && lay[lo] >= 0 { ov.push(Over { up: hi.to_u32(), low: lo.to_u32(), area: a, step: 0 }) }
+            continue
+        }
+        if a > 0.0001 && (a > size[hi] * 0.08 || lay[hi] == 0 && on[hi] > size[hi] * 0.08 && a > size[hi] * 0.004) && lay[hi] >= 0 && !(lay[hi] > 0 && lay[lo] >= lay[hi]) { ov.push(Over { up: hi.to_u32(), low: lo.to_u32(), area: a, step: 1 }) }
+    }
+    // what lies right behind a skin stays behind it, wherever else it may lie
+    ov = [e for e in ov if behind[e.up.to_u64()] <= 0.0]
+    for i in 0..lay.len() { if behind[i] > 0.0 { lay[i] = -2 } }
+    // what lies on something counts before what only stands in front of it, and the largest overlaps first; one that would close a circle is left out
+    ov.sort_by { x, y => if x.step > y.step || x.step == y.step && (x.area > y.area || x.area == y.area && (x.up < y.up || x.up == y.up && x.low < y.low)) { Ordering.Less } else { Ordering.Greater } }
+    let head: Vec<u32> = Vec.filled(lay.len(), NOTHING)
+    let next: Vec<u32> = Vec.filled(ov.len(), NOTHING)
+    let seen_at: Vec<u32> = Vec.filled(lay.len(), NOTHING)
+    let lost = 0u64
+    for i in 0..ov.len() {
+        if reaches(ov, head, next, mut seen_at, i.to_u32(), ov[i].low, ov[i].up) {
+            lost += 1
+            ov[i].area = 0.0
+            continue
+        }
+        next[i] = head[ov[i].up.to_u64()]
+        head[ov[i].up.to_u64()] = i.to_u32()
+    }
+    let by: Vec<u32> = Vec.filled(lay.len(), NOTHING)
+    settle(ov, mut lay, mut by)
+    // one step only for what stands in front, otherwise everything would climb to the top
+    let was = lay.clone()
+    for i in 0..ov.len() {
+        let e = ov[i]
+        if e.step == 0 && e.area > 0.0 && was[e.low.to_u64()] > lay[e.up.to_u64()] {
+            lay[e.up.to_u64()] = was[e.low.to_u64()]
+            by[e.up.to_u64()] = i.to_u32()
+        }
+    }
+    settle(ov, mut lay, mut by)
+    // what stands out from the surface under it is seen even where it is as thin as a hair
+    let light: Vec<f64> = Vec.filled(lay.len(), 0.0)
+    let sort: Vec<u8> = Vec.filled(lay.len(), 0u8)
+    for t in 0..nt {
+        let v = o.mesh.v[o.mesh.i[t * 3].to_u64()]
+        light[body[t].to_u64()] = tone(o, (t * 3).to_u32(), 0)
+        sort[body[t].to_u64()] = v.m
+    }
+    let mark: Vec<bool> = Vec.filled(lay.len(), false)
+    for e in ov { if e.area > 0.0 && e.step == 1 && (light[e.up.to_u64()] - light[e.low.to_u64()]).abs() > 0.12 && !geo.MATS[sort[e.up.to_u64()].to_u64()].tiled() { mark[e.up.to_u64()] = true } }
+    if show {
+        say("${lay.len()} bodies, ${ov.len()} overlaps, $lost left out")
+        let first: Vec<u32> = Vec.filled(lay.len(), 0u32)
+        for t in 0..nt { first[body[t].to_u64()] = o.mesh.i[t * 3] }
+        let done: Vec<bool> = Vec.filled(lay.len(), false)
+        for _ in 0..12 {
+            let b = 0u64
+            for i in 0..lay.len() { if !done[i] && (done[b] || size[i] * lay[i].to_f64() > size[b] * lay[b].to_f64()) { b = i } }
+            done[b] = true
+            let line = ""
+            let k = b
+            loop {
+                let v = o.mesh.v[first[k].to_u64()]
+                line = "$line$k ${geo.MATS[v.m.to_u64()].name} (${geo.jround(size[k] * 10000.0)}) ${lay[k]} at ${geo.jround(v.p.x * 100.0) / 100.0},${geo.jround(v.p.y * 100.0) / 100.0},${geo.jround(v.p.z * 100.0) / 100.0}"
+                if by[k] == NOTHING { break }
+                let e = ov[by[k].to_u64()]
+                line = "$line\n    over [${geo.jround(e.area * 10000.0)}] "
+                k = e.low.to_u64()
+            }
+            say(line)
+        }
+    }
+    for l in mut lay { l = std.num.min(l, TOP) }
+    for t in 0..nt {
+        let k = (lay[body[t].to_u64()] + 3).to_u8()
+        count[k.to_u64()] += 1
+        if mark[body[t].to_u64()] { count[9] += 1 }
+        for q in 0..3u64 {
+            let i = o.mesh.i[t * 3 + q].to_u64()
+            o.mesh.v[i].l = k
+            if mark[body[t].to_u64()] { o.mesh.v[i].mark = true }
+        }
+    }
+    sink(mut o, bvh, body, size)
+    count
+}
+/// Two parts often share a plane, and then chance decides which one shows, piece by piece. The covered one got no light and goes one layer down; if both are lit, the larger one does.
+priv fn sink(mut o: Obj, bvh: Bvh, body: [u32], size: [f64]) {
+    let copy: Map<u64, u32> = Map.new()
+    let with: Vec<u32> = []
+    for t in 0..o.mesh.tris() {
+        let v = o.mesh.v[o.mesh.i[t * 3].to_u64()]
+        let own = o.dim(t)
+        let a = vf(v.p)
+        let e1 = vf(o.mesh.v[o.mesh.i[t * 3 + 1].to_u64()].p).sub(a)
+        let e2 = vf(o.mesh.v[o.mesh.i[t * 3 + 2].to_u64()].p).sub(a)
+        let n = e1.cross(e2)
+        if v.l == 0 || n.dot(n) < 1.0e-14 { continue }
+        let below = false
+        for k in 0..3u64 {
+            bvh.twins(a.mad(e1, if k == 1 { 0.7 } else { 0.15 }).mad(e2, if k == 2 { 0.7 } else { 0.15 }), n.norm(), SAME, mut with)
+            for x in with {
+                let q = body[x.to_u64()]
+                let w = o.mesh.v[o.mesh.i[x.to_u64() * 3].to_u64()]
+                if q == body[t] && w.m == v.m || w.l != v.l { continue }
+                let other = o.dim(x.to_u64())
+                let mine = size[body[t].to_u64()]
+                let its = size[q.to_u64()]
+                if other > own * 3.0 + 0.02 || own <= other * 3.0 + 0.02 && (mine > its || mine == its && (body[t] > q || body[t] == q && v.m > w.m)) { below = true }
+            }
+        }
+        if !below { continue }
+        for q in 0..3u64 {
+            let i = o.mesh.i[t * 3 + q]
+            o.mesh.i[t * 3 + q] = if copy.get_view(i.to_u64()) is .Some(x) { x.to_owned() } else {
+                let id = o.mesh.v.len().to_u32()
+                o.mesh.v.push(Vt { l: v.l - 1, ..o.mesh.v[i.to_u64()] })
+                copy.insert(i.to_u64(), id)
+                id
+            }
+        }
+    }
+}
+/// How much a triangle sees of the sky, from 0 up.
+fn Obj.dim(o: Obj, t: u64) -> f64 {
+    let s: f64 = 0.0
+    for q in 0..3u64 { s += o.mesh.v[o.mesh.i[t * 3 + q].to_u64()].sky() / 3.0 }
+    s
+}
+fn F3.flat(a: F3) -> F3 { f3(a.x, a.y, 0.0) }
+/// Lifts everything one layer over what it lies on.
+priv fn settle(ov: [Over], mut lay: [i32], mut by: [u32]) {
+    let more = true
+    while more {
+        more = false
+        for i in 0..ov.len() {
+            let e = ov[i]
+            if e.step == 1 && e.area > 0.0 && lay[e.low.to_u64()] + 1 > lay[e.up.to_u64()] {
+                lay[e.up.to_u64()] = lay[e.low.to_u64()] + 1
+                by[e.up.to_u64()] = i.to_u32()
+                more = true
+            }
+        }
+    }
+}
+/// Whether `from` lies over `to` by way of the overlaps that count so far.
+priv fn reaches(ov: [Over], head: [u32], next: [u32], mut mark: [u32], turn: u32, from: u32, to: u32) -> bool {
+    let todo: Vec<u32> = [from]
+    while (try todo.pop()).ok() is .Some(x) {
+        if x == to { return true }
+        if mark[x.to_u64()] == turn { continue }
+        mark[x.to_u64()] = turn
+        let e = head[x.to_u64()]
+        while e != NOTHING {
+            todo.push(ov[e.to_u64()].low)
+            e = next[e.to_u64()]
+        }
+    }
+    false
+}
+/// The body under a point of a surface with normal `u`, or above it, and whether it lies further away than a layer.
+priv fn beside(b: Bvh, body: [u32], own: u32, p: F3, u: F3, above: bool) -> Beside {
+    let at: f32 = 0.0
+    let o = p.mad(u, 0.00002)
+    let d = if above { u } else { u.mul(-1.0) }
+    // where the body itself ends below, or where the one above begins
+    let from: f32 = 0.0
+    let next = NOTHING
+    for _ in 0..12 {
+        let h = b.trace(o.mad(d, at), d, 0.0, APART.to_f32() - at, false)
+        if h.t > 1.0e20 { break }
+        at += h.t
+        let t = b.tri[h.tri.to_u64()]
+        let i = body[t.tag.to_u64()]
+        if i == own { if !above { from = at } } else if h.back == above {
+            let n = t.e1.cross(t.e2).norm()
+            if n.dot(u) > 0.7 { return Beside { body: i, far: (if !above { at - from } else if next == i { from } else { at }) > NEAR.to_f32() } }
+        } else if above && next != i {
+            next = i
+            from = at
+        }
+        at += 0.0001
+        if at >= APART.to_f32() { break }
+    }
+    Beside { body: NOTHING, far: false }
+}
+test "of two faces in one plane the smaller one shows" {
+    let g = geo.Geo.new("g")
+    g.m("steel_panel")
+    g.box(0.0, 0.0, 0.0, 4.0, 4.0, 1.0)
+    g.m("steel_cast")
+    g.box(0.53, 0.02, 0.0, 0.97, 0.97, 1.0)
+    let o = Obj { name: "g", mesh: prepare(g), at: [] }
+    tessellate(mut o.mesh, 0.3, 0.0)
+    provide { std.sys.Host } { let _ = layers(mut o) }
+    for t in 0..o.mesh.tris() {
+        let a = o.mesh.v[o.mesh.i[t * 3].to_u64()]
+        let b = o.mesh.v[o.mesh.i[t * 3 + 1].to_u64()]
+        let c = o.mesh.v[o.mesh.i[t * 3 + 2].to_u64()]
+        let m = a.p.add(b.p).add(c.p).mul(1.0 / 3.0)
+        if a.p.z < 0.49 || b.p.z < 0.49 || c.p.z < 0.49 { continue }
+        let inside = (m.x - 0.53).abs() < 0.35 && m.y.abs() < 0.35
+        if a.m == geo.mat_id("steel_cast") { assert a.l == 3 } else if inside { assert a.l == 2 }
+    }
+}
+test "a plate counts as lying on the wall and its bolt as lying on the plate" {
+    let g = geo.Geo.new("g")
+    g.m("steel_panel")
+    g.box(0.0, 0.0, 0.0, 4.0, 4.0, 1.0)
+    g.m("steel_cast")
+    g.box(0.2, 0.0, 0.505, 1.0, 1.0, 0.01)
+    g.m("steel_bright")
+    g.box(0.3, 0.0, 0.515, 0.05, 0.05, 0.01)
+    g.m("steel_cast")
+    g.box(1.6, 1.6, 1.5, 0.1, 0.1, 0.1)
+    let o = Obj { name: "g", mesh: prepare(g), at: [] }
+    provide { std.sys.Host } { let _ = layers(mut o) }
+    let want: Map<u64, u8> = Map.new()
+    want.insert(0, 3u8)
+    want.insert(1, 4u8)
+    want.insert(2, 5u8)
+    want.insert(3, 3u8)
+    for v in o.mesh.v {
+        let k = if v.m == geo.mat_id("steel_panel") { 0u64 } else if v.p.z > 1.0 { 3 } else if v.m == geo.mat_id("steel_bright") { 2 } else { 1 }
+        if want.get_view(k) is .Some(x) { assert v.l == x.to_owned() }
+    }
+}

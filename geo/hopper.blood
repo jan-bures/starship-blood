@@ -1,0 +1,255 @@
+namespace geo
+
+// Starhopper, the test vehicle of 2019 that stands across the road from the pad. Sizes were measured on a photograph of March 2019 (Wikimedia Commons, File:SpaceX Starhopper.jpg): the hull is 9 m wide, 0 is the ground under the feet.
+
+const HOP_R: f64 = 4.5
+const HOP_Z0: f64 = 4.4
+const HOP_Z1: f64 = 15.5
+/// Half the angle that the box behind each leg takes up on the hull, in degrees.
+const HOP_BOX: f64 = 16.5
+/// Upper and lower end of a leg, and the lower end of the strut under the hull, in the plane of the leg.
+const HOP_TOP: V3 = v3(4.97, 0.0, 13.1)
+const HOP_FOOT: V3 = v3(9.1, 0.0, 0.42)
+const HOP_KNEE: V3 = v3(8.88, 0.0, 0.66)
+const HOP_HIP: V3 = v3(4.25, 0.0, 4.5)
+
+/// Dents in thin sheet: wide and low, like folds that the wind pressed in. The numbers are place, half width, half height and depth.
+priv struct HopDents { at: Vec<[f64; 5]> }
+priv fn hop_dents(mut r: Rng, n: u64, w: f64, h: f64, deep: f64) -> HopDents {
+    let at: Vec<[f64; 5]> = []
+    for _ in 0..n {
+        at.push([w * (0.08 + 0.84 * r.next()), h * (0.06 + 0.88 * r.next()), 0.16 + 0.22 * r.next(), 0.07 + 0.09 * r.next(), deep * (0.5 + 0.8 * r.next())])
+    }
+    HopDents { at }
+}
+priv fn HopDents.depth(d: HopDents, x: f64, y: f64) -> f64 {
+    let s: f64 = 0.0
+    for q in d.at {
+        let a = (x - q[0]) / q[2]
+        let b = (y - q[1] + 0.12 * a * a * q[3]) / q[3]
+        let e = a * a + b * b
+        if e < 9.0 { s -= q[4] * (-e).exp() }
+    }
+    s
+}
+
+/// One flat sheet between four corners (from the lower left, against the clock as seen from outside), with dents and turned-in edges.
+priv fn hop_sheet(mut g: Geo, mut r: Rng, q: [V3], dents: u64, deep: f64) {
+    let n = q[1].sub(q[0]).cross(q[3].sub(q[0])).norm()
+    let w = q[0].dist(q[1]).max(q[3].dist(q[2]))
+    let h = q[0].dist(q[3]).max(q[1].dist(q[2]))
+    let d = hop_dents(mut r, dents, w, h, deep)
+    let t = 0.8 + 0.26 * r.next()
+    g.tint = v3(t, t, t * (0.985 + 0.02 * r.next()))
+    g.patch((w / 0.13).ceil().max(2.0).to_u64(), (h / 0.11).ceil().max(2.0).to_u64(), false) { u, v =>
+        let p = q[0].lerp(q[1], u).lerp(q[3].lerp(q[2], u), v)
+        let e = (u.min(1.0 - u) * w).min(v.min(1.0 - v) * h)
+        p.mad(n, d.depth(u * w, v * h) * (e / 0.1).min(1.0) + (if e < 0.001 { -0.012 } else { 0.004 }))
+    }
+    g.shade(1.0)
+}
+
+/// The barrel: sheets of 1.2 by 3 metres over a dark gap, the smooth shoulder and the dome.
+priv fn hop_hull(mut g: Geo, mut r: Rng) {
+    g.m("seam_dark")
+    g.revolve([v2(HOP_R - 0.11, HOP_Z0 + 0.02), v2(HOP_R - 0.11, HOP_Z1)], 72)
+    g.m("hop_sheet")
+    let rows: [f64; 5] = [HOP_Z0, 5.98, 9.1, 12.2, HOP_Z1]
+    for j in 0..4u64 {
+        for i in 0..24u64 {
+            let a0 = 15.0 * i.to_f64()
+            // the boxes of the legs cover what lies behind them
+            let off = (a0 + 7.5).rem_euclid(120.0)
+            if off < 9.0 || off > 111.0 { continue }
+            let h = rows[j + 1] - rows[j]
+            let w = 15.0 * D2R * HOP_R
+            let d = hop_dents(mut r, if j == 0 { 3 } else { 6 }, w, h, 0.028)
+            let t = 0.8 + 0.28 * r.next()
+            let lean = 0.010 * (r.next() - 0.5)
+            g.tint = v3(t, t, t * (0.985 + 0.02 * r.next()))
+            g.patch(9, (h / 0.12).ceil().to_u64(), false) { u, v =>
+                let e = (u.min(1.0 - u) * w).min(v.min(1.0 - v) * h)
+                let o = HOP_R + d.depth(u * w, v * h) * (e / 0.1).min(1.0) + lean * (u * 2.0 - 1.0) + (if e < 0.001 { -0.014 } else { 0.004 })
+                cylp(o, a0 + 15.0 * (0.004 + 0.992 * u), rows[j] + h * (0.002 + 0.996 * v))
+            }
+        }
+    }
+    g.shade(1.0)
+    g.m("hop_steel")
+    let dome: Vec<V2> = [v2(HOP_R + 0.02, HOP_Z1 - 0.05), v2(HOP_R + 0.02, HOP_Z1 + 0.04), v2(4.36, 15.78), v2(4.06, 16.19), v2(4.0, 16.22), v2(3.97, 16.21)]
+    let up = smooth([v2(3.97, 16.21), v2(3.6, 16.66), v2(3.05, 17.13), v2(2.4, 17.55), v2(1.7, 17.86), v2(0.9, 18.05), v2(0.0, 18.12)], 4)
+    for p in up[1..up.len()] { dome.push(p) }
+    g.revolve(dome, 96)
+    g.m("steel_warm")
+    g.torus(3.05, 0.012, 17.135, 96, 5)
+    g.torus(1.7, 0.012, 17.865, 72, 5)
+    // clips along the shoulder and a row of stand-offs up the dome
+    g.m("gse_steel")
+    for i in 0..24u64 { g.with(radial(4.22, 15.0 * i.to_f64() + 5.0, 15.99)) { h => h.cbox(0.02, 0.0, 0.0, 0.05, 0.2, 0.05, 0.01) } }
+    for i in 0..10u64 {
+        let q = up[2 + i * 2]
+        g.with(radial(q.x, 48.0, q.y)) { h =>
+            h.cyl(v3(-0.02, 0.0, -0.02), v3(0.1, 0.0, 0.17), 0.018, 0.018, 6)
+            h.cbox(0.1, 0.0, 0.18, 0.09, 0.05, 0.05, 0.008)
+        }
+    }
+    // valves and vents at the top
+    g.m("steel_cast")
+    g.cyl(v3(0.12, 0.1, 18.05), v3(0.12, 0.1, 18.72), 0.1, 0.1, 14)
+    g.cyl(v3(-0.06, 0.1, 18.55), v3(0.32, 0.1, 18.55), 0.07, 0.07, 12)
+    g.sphere(0.12, 0.1, 18.78, 0.12, 12, 6)
+    g.pipe([v3(-0.62, -0.25, 18.0), v3(-0.62, -0.25, 18.66), v3(-0.95, -0.25, 18.66), v3(-0.95, -0.25, 18.4)], 0.055, 0.12, 12)
+    g.cyl(v3(0.7, -0.75, 17.92), v3(0.7, -0.75, 18.17), 0.24, 0.24, 24)
+    g.bolt_circle(0.2, 12, 0.02, 0.02, 18.17)
+    g.railing([v3(-1.0, 0.9, 17.98), v3(1.0, 0.9, 17.98)], 0.9, Rail { sp: 1.0, toe: false })
+}
+/// Under the hull: the open skirt, the frame that held the engine and hoses along the edge.
+priv fn hop_below(mut g: Geo) {
+    g.m("bay_steel")
+    g.revolve([v2(4.46, 6.6), v2(4.46, HOP_Z0), v2(4.5, HOP_Z0 - 0.03), v2(4.52, HOP_Z0 + 0.05)], 72)
+    g.revolve([v2(0.0, 5.7), v2(1.6, 5.8), v2(3.2, 6.2), v2(4.46, 6.6)], 48, Rev { flip: true })
+    g.m("duct_dark")
+    for i in 0..6u64 {
+        let a = 60.0 * i.to_f64() + 30.0
+        g.beam(cylp(4.3, a, 4.62), cylp(0.7, a, 4.95), 0.18, 0.3)
+        g.beam(cylp(4.2, a, 4.7), cylp(1.4, a, 6.0), 0.12, 0.12)
+    }
+    g.torus(0.75, 0.16, 4.95, 32, 10)
+    g.cyl(v3(0.0, 0.0, 4.7), v3(0.0, 0.0, 6.0), 0.35, 0.5, 24)
+    g.m("hose_black")
+    for i in 0..3u64 {
+        let a = 120.0 * i.to_f64() + 42.0
+        g.tube(fillet([cylp(4.1, a, 4.8), cylp(3.9, a + 3.0, 4.15), cylp(3.2, a + 16.0, 3.85), cylp(2.4, a + 30.0, 4.3), cylp(1.8, a + 38.0, 5.4)], 0.4, 6), 0.07, 10)
+        g.tube(fillet([cylp(4.15, a + 9.0, 4.8), cylp(4.0, a + 11.0, 4.2), cylp(3.4, a + 24.0, 4.05), cylp(2.7, a + 36.0, 5.6)], 0.35, 6), 0.05, 10)
+    }
+}
+/// One of the three legs, in the plane of x and z: a big tube from the shoulder to the foot, a box on the hull behind it, sheets between both, the strut below and its two braces.
+priv fn hop_leg(mut g: Geo, mut r: Rng) {
+    g.m("hop_steel")
+    g.cyl(HOP_FOOT, HOP_TOP, 0.43, 0.31, 32)
+    for t in [0.24f64, 0.5, 0.76] {
+        // the welds between the pieces of the tube
+        let p = HOP_FOOT.lerp(HOP_TOP, t)
+        let d = HOP_TOP.sub(HOP_FOOT).norm()
+        g.cyl(p.mad(d, -0.012), p.mad(d, 0.012), 0.436 - 0.12 * t, 0.436 - 0.12 * t, 32)
+    }
+    g.cyl(HOP_KNEE, HOP_HIP, 0.33, 0.33, 28)
+    // foot: the ends of both tubes meet over a round pad
+    g.cyl(v3(9.18, 0.0, 0.1), v3(9.1, 0.0, 0.62), 0.47, 0.45, 32)
+    g.m("steel_cast")
+    g.revolve_at_foot(9.2)
+
+    // the smooth cap that leads from the tube into the shoulder
+    g.m("hop_steel")
+    g.patch(20, 14, false) { u, v =>
+        let f = u * 2.0 - 1.0
+        let a = f * 100.0 * D2R
+        let b = f * HOP_BOX * 1.03 * D2R
+        let low = v3(HOP_TOP.x + 0.325 * a.cos(), 0.325 * a.sin(), HOP_TOP.z - 0.04)
+        let top = v3((HOP_R + 0.07) * b.cos(), (HOP_R + 0.07) * b.sin(), HOP_Z1 + 0.03)
+        low.lerp(top, v)
+    }
+    // its edges bend in behind the sheets of the box
+    for k in [-1.0f64, 1.0] {
+        let e = 100.0 * D2R
+        let b = HOP_BOX * 1.03 * D2R
+        let q: [V3; 4] = [v3(HOP_TOP.x + 0.325 * e.cos(), 0.325 * e.sin() * k, HOP_TOP.z - 0.04), v3((HOP_R + 0.07) * b.cos(), (HOP_R + 0.07) * b.sin() * k, HOP_Z1 + 0.03), v3(4.1, 1.22 * k, HOP_Z1 + 0.03), v3(4.75, 0.12 * k, HOP_TOP.z - 0.04)]
+        if k > 0.0 { g.poly(q) } else { g.poly_rev(q) }
+    }
+    // box on the hull: its sides run from the hull to the web
+    let s = (HOP_BOX * D2R).sin() * HOP_R
+    let c = (HOP_BOX * D2R).cos() * HOP_R
+    for k in [-1.0f64, 1.0] {
+        let hull = v2(c - 0.02, s * k)
+        let web = v2(4.92, 0.2 * k)
+        g.m("hop_sheet")
+        let n: u64 = 7
+        for i in 0..n {
+            let z0 = 5.0 + i.to_f64() * 8.1 / n.to_f64()
+            let z1 = z0 + 8.1 / n.to_f64()
+            let e = if i == n - 1 { HOP_Z1 } else { z1 }
+            let q: [V3; 4] = if k < 0.0 { [v3(hull.x, hull.y, z0), v3(web.x, web.y, z0), v3(web.x, web.y, z1), v3(hull.x, hull.y, e)] } else { [v3(web.x, web.y, z0), v3(hull.x, hull.y, z0), v3(hull.x, hull.y, e), v3(web.x, web.y, z1)] }
+            hop_folds(mut g, mut r, q)
+        }
+        g.m("hop_steel")
+        // strips over the corners of the box
+        g.cyl(v3(web.x - 0.01, web.y, HOP_Z0 + 0.12), v3(web.x - 0.01, web.y, HOP_TOP.z), 0.03, 0.03, 8)
+        g.cyl(v3(hull.x, hull.y, HOP_Z0), v3(hull.x, hull.y, HOP_Z1), 0.03, 0.03, 8)
+        let lo: [V3; 4] = [v3(hull.x, hull.y, HOP_Z0), v3(web.x, web.y, HOP_Z0 + 0.12), v3(web.x, web.y, 5.0), v3(hull.x, hull.y, 5.0)]
+        if k < 0.0 { g.poly(lo) } else { g.poly_rev(lo) }
+        // sheets between the box and the tube, their seams run level
+        g.m("hop_sheet")
+        let cut: [f64; 5] = [3.43, 5.6, 8.0, 10.4, 12.75]
+        for i in 0..4u64 {
+            let x0 = 4.97 + (HOP_FOOT.x - 4.97) * (HOP_TOP.z - cut[i]) / (HOP_TOP.z - HOP_FOOT.z)
+            let x1 = 4.97 + (HOP_FOOT.x - 4.97) * (HOP_TOP.z - cut[i + 1]) / (HOP_TOP.z - HOP_FOOT.z)
+            let y = 0.2 * k
+            let a = if i == 0 { v3(4.92, y, 4.62) } else { v3(4.92, y, cut[i]) }
+            let q: [V3; 4] = if k < 0.0 { [a, v3(x0, y, cut[i]), v3(x1, y, cut[i + 1]), v3(4.92, y, cut[i + 1])] } else { [v3(x0, y, cut[i]), a, v3(4.92, y, cut[i + 1]), v3(x1, y, cut[i + 1])] }
+            hop_sheet(mut g, mut r, q, if i < 2 { 9 } else { 5 }, 0.035)
+        }
+        // brace from the hull to the strut
+        g.m("steel_bright")
+        g.cyl(cylp(HOP_R - 0.05, 26.7 * k, 5.05), v3(7.1, 0.12 * k, 2.2), 0.15, 0.15, 18)
+    }
+    // underside of the web and of the box
+    g.m("hop_sheet")
+    g.poly([v3(4.92, 0.2, 4.62), v3(8.0, 0.2, 3.43), v3(8.0, -0.2, 3.43), v3(4.92, -0.2, 4.62)])
+    g.m("hop_steel")
+    g.poly([v3(c - 0.02, s, HOP_Z0), v3(4.92, 0.2, HOP_Z0 + 0.12), v3(4.92, -0.2, HOP_Z0 + 0.12), v3(c - 0.02, -s, HOP_Z0)])
+}
+/// Sheet with folds that run across it, one above the other.
+priv fn hop_folds(mut g: Geo, mut r: Rng, q: [V3]) {
+    let n = q[1].sub(q[0]).cross(q[3].sub(q[0])).norm()
+    let w = q[0].dist(q[1])
+    let h = q[0].dist(q[3])
+    let d = hop_dents(mut r, 4, w, h, 0.022)
+    let t = 0.8 + 0.26 * r.next()
+    let ph = r.next()
+    g.tint = v3(t, t, t)
+    g.patch(9, (h / 0.075).ceil().to_u64(), false) { u, v =>
+        let p = q[0].lerp(q[1], u).lerp(q[3].lerp(q[2], u), v)
+        let e = (u.min(1.0 - u) * w).min(v.min(1.0 - v) * h)
+        let f = (1.0 - (TAU * (v * h / 0.29 + ph)).cos().abs()) * 0.017 * (0.6 + 0.4 * (u * 9.0 + v * 5.0 + ph * 7.0).sin())
+        p.mad(n, (d.depth(u * w, v * h) - f) * (e / 0.08).min(1.0) + (if e < 0.001 { -0.012 } else { 0.004 }))
+    }
+    g.shade(1.0)
+}
+priv fn Geo.revolve_at_foot(mut g: Geo, x: f64) {
+    g.with(mt(x, 0.0, 0.0)) { h => h.revolve([v2(0.0, 0.0), v2(0.86, 0.0), v2(0.86, 0.06), v2(0.84, 0.08), v2(0.55, 0.1), v2(0.5, 0.16), v2(0.0, 0.16)], 40) }
+}
+/// Mast with cameras, lights and a horn beside the valves.
+priv fn hop_mast(mut g: Geo) {
+    g.with(mt(1.35, 1.15, 17.8)) { h =>
+        h.m("gse_steel")
+        h.cyl(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 2.5), 0.055, 0.045, 12)
+        for a in [30.0f64, 150.0, 270.0] { h.cyl(cylp(0.7, a, -0.12), v3(0.0, 0.0, 1.5), 0.02, 0.02, 6) }
+        h.cbox(0.0, 0.0, 2.2, 1.5, 0.07, 0.07, 0.01)
+        h.cbox(0.0, 0.0, 1.6, 0.07, 1.1, 0.07, 0.01)
+        h.m("white_paint")
+        for x in [-0.68f64, 0.68] {
+            h.cyl(v3(x, 0.0, 2.24), v3(x, 0.0, 2.4), 0.07, 0.07, 14)
+            h.sphere(x, 0.0, 2.5, 0.12, 14, 8)
+        }
+        h.m("body_black")
+        for y in [-0.5f64, 0.5] { h.cbox(0.06, y, 1.72, 0.12, 0.42, 0.26, 0.02) }
+        h.m("light_glass")
+        for y in [-0.5f64, 0.5] { h.box(0.125, y, 1.72, 0.01, 0.36, 0.2) }
+    }
+}
+
+pub fn starhopper(mut g: Geo) {
+    let r = Rng.new(4119)
+    hop_hull(mut g, mut r)
+    hop_below(mut g)
+    for i in 0..3u64 { g.with(rz(120.0 * i.to_f64())) { h => hop_leg(mut h, mut r) } }
+    hop_mast(mut g)
+}
+
+/// Single parts for a quick picture (tools view).
+pub fn sample(name: str) -> Vec<Geo> {
+    if name == "dome" { return [booster_hull(), booster_truss()] }
+    let g = Geo.new("Starhopper")
+    starhopper(mut g)
+    [g]
+}

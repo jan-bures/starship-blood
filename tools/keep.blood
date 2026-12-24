@@ -1,0 +1,57 @@
+namespace tools
+
+const BAKED: str = "build/baked.bin"
+/// Keeps the meshes with their light, so that levels of detail and packing can be done again without baking.
+pub fn keep_baked(os: [Obj]) -> bool needs { std.sys.Fs } {
+    let o = codec.Out {}
+    o.var(os.len().to_u32())
+    for q in os {
+        o.text(q.name)
+        o.u32(q.at.len().to_u32())
+        for p in q.at {
+            o.f32(p.fa)
+            o.f32(p.fb)
+        }
+        o.u32(q.mesh.v.len().to_u32())
+        o.u32(q.mesh.i.len().to_u32())
+        for v in q.mesh.v {
+            for x in [v.p.x, v.p.y, v.p.z, v.n.x, v.n.y, v.n.z, v.c.x, v.c.y, v.c.z, v.uv.x, v.uv.y] { o.f32(x) }
+            for k in 0..4u64 { o.u32(v.la[k].to_bits()) }
+            for k in 0..4u64 { o.u32(v.lb[k].to_bits()) }
+            o.u8(v.m)
+        }
+        for i in q.mesh.i { o.u32(i) }
+    }
+    try { std.sys.Fs.write_atomic(BAKED, o.b)? } catch { _ => return false }
+    true
+}
+/// Reads the kept meshes back into the pieces; false when they belong to another model.
+pub fn baked(mut os: Vec<Obj>) -> bool needs { std.sys.Fs } {
+    let b = try { std.sys.Fs.read(BAKED)? } catch { _ => return false }
+    let p = codec.Pos { at: 0 }
+    if codec.getvar(b, mut p) != os.len().to_u32() { return false }
+    for q in mut os {
+        if codec.gettext(b, mut p) != q.name || codec.get32(b, mut p) != q.at.len().to_u32() { return false }
+        for a in mut q.at {
+            a.fa = codec.getf(b, mut p).to_f64()
+            a.fb = codec.getf(b, mut p).to_f64()
+        }
+        let nv = codec.get32(b, mut p).to_u64()
+        let ni = codec.get32(b, mut p).to_u64()
+        let m = Mesh {}
+        m.v.reserve(nv)
+        for _ in 0..nv {
+            let f: [f64; 11] = [0.0; 11]
+            for k in 0..11u64 { f[k] = codec.getf(b, mut p).to_f64() }
+            let v = Vt { p: geo.v3(f[0], f[1], f[2]), n: geo.v3(f[3], f[4], f[5]), c: geo.v3(f[6], f[7], f[8]), uv: geo.v2(f[9], f[10]), m: 0 }
+            for k in 0..4u64 { v.la[k] = codec.getf(b, mut p) }
+            for k in 0..4u64 { v.lb[k] = codec.getf(b, mut p) }
+            v.m = codec.get8(b, mut p).to_u8()
+            m.v.push(v)
+        }
+        m.i.reserve(ni)
+        for _ in 0..ni { m.i.push(codec.get32(b, mut p)) }
+        q.mesh = move m
+    }
+    true
+}

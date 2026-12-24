@@ -1,0 +1,44 @@
+namespace tools
+
+/// Lists everything that a ray through a scene meets, nearest first, with the layers: for finding out why something is missing or why something shows. The points count as in the page, with the ship on the booster.
+pub fn probe(os: [Obj], from: geo.V3, to: geo.V3) needs { std.sys.Stdio } {
+    for side in [false, true] {
+        let s = Stage.build(os, side)
+        let up = if side { 0.0 } else { LIFT }
+        let p = vf(geo.v3(from.x, from.y, from.z + up))
+        let d = vf(to.sub(from).norm())
+        let at: f32 = 0.0
+        say(if side { "side by side" } else { "ship" })
+        for _ in 0..12u64 {
+            let h = s.bvh.trace(p.mad(d, at), d, 0.0, 300.0, false)
+            if h.t > 1.0e20 { break }
+            at += h.t + 0.0002
+            let f = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+            let o = os[f[0].to_u64()]
+            let v = o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()]
+            say("$at ${o.name} ${geo.MATS[v.m.to_u64()].name} ${if h.back { "back" } else { "front" }} layer ${v.l.to_i32() - 3} corner ${short(vf(v.p))} light ${geo.jround(o.dim(f[1].to_u64() / 3) * 100.0) / 100.0}")
+        }
+    }
+}
+/// The same as a list along a line of targets: what is met first, with the depth that the page gives it.
+pub fn scan(os: [Obj], from: geo.V3, a: geo.V3, b: geo.V3, n: u64) needs { std.sys.Stdio } {
+    let s = Stage.build(os, false)
+    let p = vf(geo.v3(from.x, from.y, from.z + LIFT))
+    let last = ""
+    for i in 0..n {
+        let to = a.lerp(b, i.to_f64() / n.to_f64())
+        let d = vf(to.sub(from).norm())
+        let at: f32 = 0.0
+        let line = ""
+        for _ in 0..5u64 {
+            let h = s.bvh.trace(p.mad(d, at), d, 0.0, 300.0, false)
+            if h.t > 1.0e20 { break }
+            at += h.t + 0.0002
+            let f = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+            let o = os[f[0].to_u64()]
+            let v = o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()]
+            line = "$line ${geo.jround(at.to_f64() * 1000.0)} ${geo.MATS[v.m.to_u64()].name}${if h.back { "'" } else { "" }} ${v.l.to_i32() - 3} |"
+        }
+        say("${short(vf(to))}: $line")
+    }
+}
