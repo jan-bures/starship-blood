@@ -14,8 +14,8 @@ Unofficial model built from public photographs. Some hidden parts are estimated.
 | `tools/` | Native program that prepares the scene (hidden surfaces, light, coarser versions, packing) and builds the page |
 | `codec/` | Compact mesh format, used by both sides |
 | `app/` | The program in the page: unpacking, choice of detail, drawing, camera, controls |
-| `page/` | HTML, style and `glue.js`, the only JavaScript. It hands WebGL 2, the pictures and the browser's events to the program. |
-| `assets/` | Pictures, typeface and the start pictures shown while the model loads |
+| `page/` | HTML, style, the link preview card and `glue.js`, the only JavaScript apart from one line in the head. It hands WebGL 2, the pictures and the browser's events to the program. |
+| `assets/` | Pictures, typeface, the start pictures shown while the model loads and the link preview |
 | `prebuilt/` | The finished scene, so that the page can be built without the long light bake |
 | `ref/` | Scripts for building and testing |
 
@@ -39,7 +39,7 @@ blood build tools.main -o build/tools
 ./ref/build.sh
 ```
 
-`./build/tools pack` repeats only the last step (layers, detail levels, packing) with the light of the last bake. Changes in `app/`, `page/` or in the colours of `geo/mats.blood` only need `ref/build.sh`. `./ref/poster.sh` takes new start pictures.
+`./build/tools pack` repeats only the last step (layers, detail levels, packing) with the light of the last bake. Changes in `app/`, `page/` or in the colours of `geo/mats.blood` only need `ref/build.sh`. `./ref/poster.sh` takes new start pictures. `./ref/card.sh` makes `assets/preview.jpg`, the picture that Discord and others show for a link; it goes next to the page on the web.
 
 ## How it works
 
