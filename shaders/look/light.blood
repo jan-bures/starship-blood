@@ -1,0 +1,150 @@
+// What all surfaces share: noise, bumps, shadow, light, film.
+namespace sh
+
+/// Where the pixel looks: place, distance, size of a pixel there.
+pub struct At { pub w: simd<f32, 4>, pub d: f32, pub px: f32 }
+pub fn here() -> At { let d = length(xyz(eye()) - world()); At { w: world(), d, px: d * eye().w } }
+/// `v` between a and b becomes a number between c and d.
+pub fn rg(v: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { mix(c, d, sat((v - a) / (b - a))) }
+pub fn cell2(p: simd<f32, 2>) -> f32 {
+    let q = fract3(mul(v3(x2(p), y2(p), x2(p)), 0.1031))
+    q = q + all3(dot(q, v3(y(q), z(q), x(q)) + all3(33.33)))
+    fract((x(q) + y(q)) * z(q))
+}
+pub fn cell3(p: simd<f32, 4>) -> f32 {
+    let q = fract3(mul(p, 0.1031))
+    q = q + all3(dot(q, v3(z(q), y(q), x(q)) + all3(31.32)))
+    fract((x(q) + y(q)) * z(q))
+}
+/// x, y, z: three independent noises of four octaves; w: two octaves. `s` is the largest scale of q against metres.
+pub fn n4(g: At, q: simd<f32, 4>, s: f32) -> Four { noise_at(mul(q, 0.125), log2(max(g.px * s * 16.0, 1e-3))) }
+pub fn n1(g: At, s: f32) -> Four { n4(g, mul(own(), s), s) }
+/// Turns the normal as if the surface were higher by `h`.
+pub fn bump(n: simd<f32, 4>, h: f32) -> simd<f32, 4> {
+    let sx = right3(world())
+    let sy = up3(world())
+    let r1 = cross(sy, n)
+    let r2 = cross(n, sx)
+    let d = dot(sx, r1)
+    let m = abs(d) * 0.6
+    let g = mul(mul(r1, right(h)) + mul(r2, up(h)), sign(d))
+    normalize(mul(n, abs(d)) - clamp3(g, all3(-m), all3(m)))
+}
+/// Direction of the part turned into the world.
+pub fn turned(v: simd<f32, 4>) -> simd<f32, 4> { v3(dot(xyz(row(0)), v), dot(xyz(row(1)), v), dot(xyz(row(2)), v)) }
+
+@inline fn look(sharp: bool, a: f32, b: f32, z: f32) -> f32 { if sharp { return shade_sharp(v3(a, b, z)) }; shade_wide(v3(a, b, z)) }
+/// Share of the sun over a square of texels, from few looks at the map (Ignacio Castano).
+fn tent(sharp: bool, q: simd<f32, 4>, px: f32) -> f32 {
+    let u = x(q) / px
+    let v = y(q) / px
+    let bx = floor(u + 0.5)
+    let by = floor(v + 0.5)
+    let f = u + 0.5 - bx
+    let g = v + 0.5 - by
+    bx = (bx - 0.5) * px
+    by = (by - 0.5) * px
+    if fine() {
+        let wx = v3(4.0 - 3.0 * f, 7.0, 1.0 + 3.0 * f)
+        let wy = v3(4.0 - 3.0 * g, 7.0, 1.0 + 3.0 * g)
+        let ox = mul(v3((3.0 - 2.0 * f) / x(wx) - 2.0, (3.0 + f) / 7.0, f / z(wx) + 2.0), px)
+        let oy = mul(v3((3.0 - 2.0 * g) / x(wy) - 2.0, (3.0 + g) / 7.0, g / z(wy) + 2.0), px)
+        let s = x(wx) * x(wy) * look(sharp, bx + x(ox), by + x(oy), z(q)) + y(wx) * x(wy) * look(sharp, bx + y(ox), by + x(oy), z(q)) + z(wx) * x(wy) * look(sharp, bx + z(ox), by + x(oy), z(q))
+        s += x(wx) * y(wy) * look(sharp, bx + x(ox), by + y(oy), z(q)) + y(wx) * y(wy) * look(sharp, bx + y(ox), by + y(oy), z(q)) + z(wx) * y(wy) * look(sharp, bx + z(ox), by + y(oy), z(q))
+        s += x(wx) * z(wy) * look(sharp, bx + x(ox), by + z(oy), z(q)) + y(wx) * z(wy) * look(sharp, bx + y(ox), by + z(oy), z(q)) + z(wx) * z(wy) * look(sharp, bx + z(ox), by + z(oy), z(q))
+        return s / 144.0
+    }
+    let wa = 3.0 - 2.0 * f
+    let wb = 1.0 + 2.0 * f
+    let wc = 3.0 - 2.0 * g
+    let wd = 1.0 + 2.0 * g
+    let oa = ((2.0 - f) / wa - 1.0) * px
+    let ob = (f / wb + 1.0) * px
+    let oc = ((2.0 - g) / wc - 1.0) * px
+    let od = (g / wd + 1.0) * px
+    (wa * wc * look(sharp, bx + oa, by + oc, z(q)) + wb * wc * look(sharp, bx + ob, by + oc, z(q)) + wa * wd * look(sharp, bx + oa, by + od, z(q)) + wb * wd * look(sharp, bx + ob, by + od, z(q))) / 16.0
+}
+/// Sunlight that arrives: the sharp map round the point of interest, otherwise the one of the whole scene. A surface at a coarser level may lie up to two pixels under the one that cast the shadow.
+fn sunlit(g: At, n: simd<f32, 4>, nl: f32) -> f32 {
+    let k = sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 0.12)
+    let q = on_sharp(g.w + mul(n, texel().w * (1.0 + 0.6 * k) + 2.0 * g.px))
+    let m = max(abs(x(q) - 0.5), abs(y(q) - 0.5))
+    let a: f32 = 0.0
+    if texel().y > 0.0 { a = sat((0.485 - m) * 40.0) }
+    let s: f32 = 0.0
+    if a > 0.0 { s = a * tent(true, v3(x(q), y(q), z(q) - 0.00002), texel().y) }
+    if a < 1.0 {
+        q = on_wide(g.w + mul(n, texel().z * (1.0 + 0.6 * k) + 2.0 * g.px))
+        if max(abs(x(q) - 0.5), abs(y(q) - 0.5)) > 0.495 { s += 1.0 - a } else { s += (1.0 - a) * tent(false, v3(x(q), y(q), z(q) - 0.00003), texel().x) }
+    }
+    s
+}
+/// Light from a surface to the eye. `base`, roughness, metal, strength of the mirror part, normal, light of the surroundings; `wrap`: share of the sun that comes through a leaf.
+pub fn lit(g: At, base: simd<f32, 4>, rough: f32, metal: f32, sp: f32, n: simd<f32, 4>, am: Four, wrap: f32) -> simd<f32, 4> {
+    let v = mul(xyz(eye()) - g.w, 1.0 / g.d)
+    let dx = right3(n)
+    let dy = up3(n)
+    let r = clamp(rough, 0.06, 1.0)
+    let nv = abs(dot(n, v)) + 1e-4
+    let nl = dot(n, xyz(sun()))
+    // normals that turn within a pixel make it rougher
+    let a = r * r
+    a = sqrt(min(a * a + min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.12), 1.0))
+    r = sqrt(a)
+    let f0 = mix3(all3(0.08 * sp), base, metal)
+    let df = mul(base, 1.0 - metal)
+    let o = df * xyz(am)
+    let f90 = sat(dot(f0, all3(16.0)))
+    let w = max(nl, 0.0)
+    if wrap > 0.0 { w = max(w, wrap * max(-nl, 0.0)) }
+    if w > 0.0 {
+        let s = sunlit(g, mul(n, if nl > 0.0 { 1.0 } else { -1.0 }), max(nl, 0.05))
+        if s > 0.0 {
+            let h = normalize(v + xyz(sun()))
+            let nh = max(dot(n, h), 0.0)
+            let vh = max(dot(v, h), 0.0)
+            let a2 = a * a
+            let b = mul(df, 0.31831)
+            if nl > 0.0 { b = b + mul(f0 + mul(all3(f90) - f0, exp2((-5.55473 * vh - 6.98316) * vh)), min(ggx(nh, a2) * smith(w, nv, a2), 60.0)) }
+            o = o + v3(14.99, 12.487, 9.303) * mul(b, w * s)
+        }
+    }
+    // mirror part of the surroundings: the picture of the sky and the ground where the point is open, the light of the neighbours elsewhere
+    let q = four(1.0 - r, 0.0425 - 0.0275 * r, 1.04 - 0.572 * r, 0.022 * r - 0.04)
+    let t = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y
+    let one = q.z - 1.04 * t
+    let two = q.w + 1.04 * t
+    let to = reflect(mul(v, -1.0), n)
+    let ref = 0.5 + 0.5 * z(n)
+    let op = sat(am.w / max(ref, 0.16))
+    let so = sat(pow(nv + op, exp2(-16.0 * a - 1.0)) - 1.0 + op) * smoothstep(-0.02, 0.10, dot(to, normalize(facing())))
+    let l = mix3(xyz(am), sky_around(to, r * 6.0), so)
+    // inside an engine bay the mirror shows the bay: a small picture of the surroundings taken there
+    if bay().w > 0.0 {
+        let d = g.w - xyz(bay())
+        let k = length(d) / bay().w
+        if k < 1.0 {
+            let b = dot(d, to)
+            let h = d + mul(to, sqrt(max(b * b - dot(d, d) + bay().w * bay().w, 0.0)) - b)
+            l = mix3(l, mul(bay_around(h, r * 6.0), clamp(luma(xyz(am)) / max(luma(bay_around(n, 6.0)), 0.002), 0.0, 1.4)), 1.0 - smoothstep(0.7, 1.0, k))
+        }
+    }
+    o + l * (mul(f0, one) + all3(f90 * two)) * (all3(1.0) + mul(f0, 1.0 / (one + two) - 1.0))
+}
+/// The film of the viewer: the curve of core/film.blood with a grade of its own.
+pub fn developed(light: simd<f32, 4>) -> simd<f32, 4> {
+    let c = clamp3(agx_in(mul(light, 0.555)), all3(0.0), all3(1.0))
+    c = v3(graded(x(c)), graded(y(c)), graded(z(c)))
+    c = agx_out(mix3(all3(luma(c)), c, 1.08))
+    v3(srgb(x(c)), srgb(y(c)), srgb(z(c)))
+}
+@inline fn graded(a: f32) -> f32 { if a < 0.45 { 0.45 * pow(a / 0.45, 1.42) } else { 1.0 - 0.55 * pow((1.0 - a) / 0.55, 1.42) } }
+/// Last step of every surface: haze, then the film; or plain light for a picture of the surroundings.
+pub fn finish(g: At, light: simd<f32, 4>, cover: f32) {
+    let c = mix3(light, v3(1.22, 1.40, 1.48), 1.0 - exp(-g.d / 28000.0))
+    if mode().y > 0.5 {
+        put(with(power3(min3(mul(c, 0.125), all3(1.0)), all3(0.41667)), 1.0))
+        return
+    }
+    put(with(developed(mul(c, sun().w)) + all3((cell2(pixel() + all2(mode().z)) - 0.5) / 255.0), cover))
+}

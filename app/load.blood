@@ -19,8 +19,8 @@ pub fn sampler(kind: u32, small: u32, big: u32, wrap_u: u32, wrap_v: u32) needs 
     Js.tex_par(kind, 0x2803, wrap_v)
     if kind != TEX2 { Js.tex_par(kind, 0x8072, wrap_v) }
 }
-priv fn compile(fine: bool, vert: str, frag: str, defs: str) -> u32 needs { Js } {
-    let head = "#version 300 es\n$defs${if fine { "#define FINE\n" } else { "" }}"
+priv fn compile(fine: bool, vert: str, frag: str) -> u32 needs { Js } {
+    let head = "#version 300 es\n#define FINE ${if fine { "true" } else { "false" }}\n"
     let v = "$head$vert"
     let f = "$head$frag"
     Js.prog(v, f)
@@ -32,18 +32,15 @@ pub fn boot(mut a: App) needs { Js } {
     a.gpu = Js.gpu()
     a.scale = 1.0
     let fine = a.small == 0
-    let surf: [str; 7] = [FSTD, FHULL, FSHIELD, FGROUND, FCUT, FPAT, FCUT]
-    for i in 0..7u64 {
-        let f = "$COMMON${surf[i]}"
-        a.prog[i].id = compile(fine, VERT, f, if i == LEAF { "#define INST\n" } else { "" })
-    }
-    a.prog[DEPTH].id = compile(false, VDEPTH, FDEPTH, "")
-    a.prog[DEPTHCUT].id = compile(false, VDEPTH, FDEPTHCUT, "")
-    a.prog[SKY].id = compile(false, VFULL, FSKY, "")
-    a.prog[COPY].id = compile(false, VFULL, FCOPY, "")
-    a.prog[NOISE].id = compile(false, VFULL, FNOISE, "")
-    a.prog[CUBE].id = compile(false, VFULL, FCUBE, "")
-    a.prog[BAY].id = compile(false, VFULL, FCUBE, "#define FROMCUBE\n")
+    let surf: [str; 7] = [GL_SURFACE, GL_HULL, GL_SHIELD, GL_GROUND, GL_GRATING, GL_PATTERN, GL_LEAF]
+    for i in 0..7u64 { a.prog[i].id = compile(fine, if i == LEAF { GL_CORNERS_PLANT } else { GL_CORNERS }, surf[i]) }
+    a.prog[DEPTH].id = compile(false, GL_CORNERS_DEPTH, GL_NOTHING)
+    a.prog[DEPTHCUT].id = compile(false, GL_CORNERS_DEPTH, GL_BARS_DEPTH)
+    a.prog[SKY].id = compile(false, GL_CORNERS_ALL, GL_SKY)
+    a.prog[COPY].id = compile(false, GL_CORNERS_ALL, GL_COPY)
+    a.prog[NOISE].id = compile(false, GL_CORNERS_ALL, GL_SLICE)
+    a.prog[CUBE].id = compile(false, GL_CORNERS_ALL, GL_SIDE_FROM_SKY)
+    a.prog[BAY].id = compile(false, GL_CORNERS_ALL, GL_SIDE_FROM_BAY)
     a.blank = Js.vao()
     for i in 0..PICS.len() {
         a.pic[i].slot = Js.slot()

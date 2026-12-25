@@ -1,0 +1,62 @@
+// Numbers that fill space evenly: the first two dimensions of Sobol's sequence, scrambled after Owen, a fresh pair for every decision of a path.
+namespace sh
+
+@overflow(wrap) pub fn hash(a: u32) -> u32 {
+    let h = a ^ (a >> 16)
+    h *= 0x21f0aaad
+    h ^= h >> 15
+    h *= 0x735a2d97
+    h ^ (h >> 15)
+}
+@overflow(wrap) pub fn hash2(a: u32, b: u32) -> u32 { hash(a * 0x9e3779b9 + hash(b)) }
+/// Owen's scrambling of a number whose bits stand in reverse order (constants after N. Vegdahl).
+@overflow(wrap) @inline pub fn scramble(a: u32, seed: u32) -> u32 {
+    let h = a ^ (a * 0x3d20adea)
+    h += seed
+    h *= (seed >> 16) | 1
+    h ^= h * 0x05526c56
+    h ^ (h * 0x53a22864)
+}
+/// The second dimension of Sobol's sequence, bits in reverse order.
+@inline pub fn pascal(a: u32) -> u32 {
+    let h = a ^ (a >> 16)
+    h ^= (h & 0xff00ff00) >> 8
+    h ^= (h & 0xf0f0f0f0) >> 4
+    h ^= (h & 0xcccccccc) >> 2
+    h ^ ((h & 0xaaaaaaaa) >> 1)
+}
+@inline pub fn unit(a: u32) -> f32 { min(a.to_f32() * 2.3283064e-10, 0.99999994) }
+/// Pair number `dim` of sample `i` in the pixel with this seed.
+@overflow(wrap) pub fn pair(i: u32, seed: u32, dim: u32) -> simd<f32, 2> {
+    let s = hash2(seed, dim)
+    // the order of the samples is shuffled too, so that different pairs do not follow each other
+    let k = reverse(scramble(reverse(i), s))
+    v2(unit(reverse(scramble(k, hash(s ^ 0x5bd1e995)))), unit(reverse(scramble(pascal(k), hash(s ^ 0x2545f491)))))
+}
+
+/// Point in the unit disc, equal areas stay equal.
+pub fn disc(u: simd<f32, 2>) -> simd<f32, 2> {
+    let a = 2.0 * x2(u) - 1.0
+    let b = 2.0 * y2(u) - 1.0
+    if a == 0.0 && b == 0.0 { return v2(0.0, 0.0) }
+    let wide = abs(a) > abs(b)
+    let r = if wide { a } else { b }
+    let t = if wide { 0.78539816 * (b / a) } else { 1.57079633 - 0.78539816 * (a / b) }
+    v2(r * cos(t), r * sin(t))
+}
+/// Two directions square to `n` (Duff et al. 2017).
+pub struct Frame3 { pub t: simd<f32, 4>, pub b: simd<f32, 4> }
+pub fn frame3(n: simd<f32, 4>) -> Frame3 {
+    let s = side(z(n))
+    let a = -1.0 / (s + z(n))
+    let b = x(n) * y(n) * a
+    Frame3 { t: v3(1.0 + s * x(n) * x(n) * a, s * b, -s * x(n)), b: v3(b, s + y(n) * y(n) * a, -y(n)) }
+}
+@inline pub fn from_frame(f: Frame3, n: simd<f32, 4>, d: simd<f32, 4>) -> simd<f32, 4> { mul(f.t, x(d)) + mul(f.b, y(d)) + mul(n, z(d)) }
+/// Direction in a cone round `n`; `h` is one less its cosine at the edge.
+pub fn in_cone(n: simd<f32, 4>, h: f32, u: simd<f32, 2>) -> simd<f32, 4> {
+    let q = x2(u) * h
+    let r = sqrt(max(q * (2.0 - q), 0.0))
+    let p = TAU * y2(u)
+    from_frame(frame3(n), n, v3(r * cos(p), r * sin(p), 1.0 - q))
+}

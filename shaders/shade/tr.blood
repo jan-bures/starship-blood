@@ -1,0 +1,665 @@
+// Turns the shader subset of Blood into GLSL. `blood check` has already accepted the files, so only what a
+// graphics card can't do is refused here; types are followed far enough to declare every variable.
+namespace shade
+
+pub struct Param { pub name: str, pub ty: str, pub change: bool }
+/// A function: where its body starts, and what `//!` says about it.
+pub struct Fun { pub name: str, pub params: Vec<Param>, pub ret: str, pub at: u64, pub note: Vec<str> }
+pub struct Field { pub name: str, pub ty: str, pub init: u64 = 0 }
+pub struct Rec { pub name: str, pub fields: Vec<Field> }
+pub struct Con { pub name: str, pub ty: str, pub at: u64, pub note: Vec<str> }
+/// A finished expression: its text and its type; `lit` marks a whole number without a type of its own.
+pub struct Ex { pub c: str, pub ty: str, pub lit: bool = false }
+/// Where the last value of a block goes.
+pub enum Sink { Drop, Return, Set { to: str } }
+pub struct Var { pub name: str, pub code: str, pub ty: str }
+
+/// Dialect: desktop GLSL 4.60 with ray tracing, or GLSL ES 3.00 for WebGL 2.
+@derive(Copy, Eq) pub enum Out { Desk, Web }
+
+pub struct Tr {
+    pub t: Vec<Tok> = []
+    pub files: Vec<str> = []
+    pub funs: Map<str, Fun> = Map.new()
+    pub recs: Map<str, Rec> = Map.new()
+    pub cons: Map<str, Con> = Map.new()
+    pub to: Out = .Desk
+    p: u64 = 0
+    lines: Vec<str> = []
+    vars: Vec<Var> = []
+    tmp: u64 = 0
+    ret: str = ""
+    done: Set<str> = Set.new()
+    /// Finished declarations in the order they are needed.
+    pub decl: Vec<str> = []
+    /// Buffers in use, by the type of what they hold.
+    pub bufs: Vec<str> = []
+}
+
+const RESERVED: [str; 40] = ["sample", "input", "output", "filter", "common", "half", "fixed", "buffer", "shared", "image", "smooth", "flat", "in", "out", "inout", "uniform", "texture", "varying", "active", "partition", "resource", "patch", "precise", "cast", "superp", "noise", "main", "union", "this", "packed", "goto", "switch", "default", "long", "short", "double", "unsigned", "external", "interface", "far"]
+priv fn safe(n: str) -> str { for r in RESERVED { if r == n { return "${n}_" } }; n.clone() }
+
+fn Tr.bad<T>(t: Tr, why: str) -> T fails { Bad } { fail Bad { why: why.clone(), file: t.t[t.p].file, line: t.t[t.p].line } }
+fn Tr.s(t: Tr) -> view str { t.t[t.p].s }
+fn Tr.is(t: Tr, s: str) -> bool { t.t[t.p].k != .Note && t.t[t.p].s == s }
+fn Tr.eat(mut t: Tr, s: str) fails { Bad } {
+    if !t.is(s) { t.bad<()>("expected `$s`, found `${t.s()}`")? }
+    t.p += 1
+}
+fn Tr.maybe(mut t: Tr, s: str) -> bool { if t.is(s) { t.p += 1; true } else { false } }
+fn Tr.name(mut t: Tr) -> str fails { Bad } {
+    if t.t[t.p].k != .Name { t.bad<()>("expected a name, found `${t.s()}`")? }
+    let s = t.t[t.p].s.clone()
+    t.p += 1
+    s
+}
+fn Tr.ty(mut t: Tr) -> str fails { Bad } {
+    if t.maybe("[") {
+        let e = t.ty()?
+        // `;` only marks the word after it
+        let n = t.t[t.p].s.clone()
+        t.p += 1
+        t.eat("]")?
+        return "[$e;$n]"
+    }
+    if t.maybe("(") { t.eat(")")?; return "" }
+    let s = t.name()?
+    while t.maybe(".") { s = t.name()? }
+    // three numbers travel in a register for four
+    if s == "simd" {
+        t.eat("<")?
+        t.eat("f32")?
+        t.eat(",")?
+        let two = t.maybe("2")
+        if !two { t.eat("4")? }
+        t.eat(">")?
+        return if two { "V2" } else { "V3" }
+    }
+    s
+}
+/// Passes over a bracketed group; `p` is on the opening bracket.
+fn Tr.skip(mut t: Tr) {
+    let d: u64 = 0
+    loop {
+        let q = t.t[t.p].k
+        if q == .End { return }
+        if q == .Op {
+            if t.is("(") || t.is("[") || t.is("{") { d += 1 }
+            if t.is(")") || t.is("]") || t.is("}") { d -= 1 }
+        }
+        t.p += 1
+        if d == 0 { return }
+    }
+}
+
+/// Reads one file and notes what it declares.
+pub fn Tr.add(mut t: Tr, name: str, src: str) fails { Bad } {
+    let f = t.files.len().to_u32()
+    t.files.push(name.clone())
+    t.p = t.t.len()
+    lex(src, f, mut t.t)?
+    let note: Vec<str> = []
+    while t.t[t.p].k != .End {
+        if t.t[t.p].k == .Note { note.push(t.t[t.p].s.clone()); t.p += 1; continue }
+        if t.maybe("namespace") { let _ = t.ty()?; continue }
+        if t.maybe("pub") || t.maybe("priv") { continue }
+        if t.maybe("@") { let _ = t.name()?; if t.is("(") { t.skip() }; continue }
+        if t.maybe("struct") {
+            let n = t.name()?
+            let fs: Vec<Field> = []
+            t.eat("{")?
+            while !t.maybe("}") {
+                let _ = t.maybe("pub")
+                let fnm = t.name()?
+                t.eat(":")?
+                let ty = t.ty()?
+                let init: u64 = 0
+                if t.maybe("=") {
+                    init = t.p
+                    while !t.is(",") && !t.is("}") && !t.t[t.p].nl { if t.is("(") || t.is("[") { t.skip() } else { t.p += 1 } }
+                }
+                let _ = t.maybe(",")
+                fs.push(Field { name: fnm, ty, init })
+            }
+            t.recs.insert(n.clone(), Rec { name: n, fields: fs })
+        } else if t.maybe("const") {
+            let n = t.name()?
+            t.eat(":")?
+            let ty = t.ty()?
+            t.eat("=")?
+            t.cons.insert(n.clone(), Con { name: n, ty, at: t.p, note: std.mem.take(mut note) })
+            t.p += 1
+            while !t.t[t.p].nl { if t.is("(") || t.is("[") || t.is("{") { t.skip() } else { t.p += 1 } }
+        } else if t.maybe("fn") {
+            let n = t.name()?
+            let ps: Vec<Param> = []
+            t.eat("(")?
+            while !t.maybe(")") {
+                let change = t.maybe("mut")
+                let pn = t.name()?
+                t.eat(":")?
+                ps.push(Param { name: pn, ty: t.ty()?, change })
+                let _ = t.maybe(",")
+            }
+            let ret = if t.maybe("->") { t.ty()? } else { "" }
+            t.funs.insert(n.clone(), Fun { name: n, params: ps, ret, at: t.p, note: std.mem.take(mut note) })
+            if !t.is("{") { t.bad<()>("a shader function has only parameters, a result and a body")? }
+            t.skip()
+        } else if t.maybe("type") {
+            t.p += 1
+            while !t.t[t.p].nl { t.p += 1 }
+        } else { t.bad<()>("`${t.s()}` can't stand in a shader file")? }
+        note.clear()
+    }
+}
+
+/// Type as GLSL writes it, with the length of an array behind the name.
+fn Tr.gt(mut t: Tr, ty: str) -> str fails { Bad } {
+    if ty == "f32" { return "float" }
+    if ty == "u32" { return "uint" }
+    if ty == "i32" { return "int" }
+    if ty == "u64" { return "uint64_t" }
+    if ty == "bool" { return "bool" }
+    if ty == "V2" { return "vec2" }
+    if ty == "V3" { return "vec3" }
+    if ty == "Four" { return "vec4" }
+    if ty == "" { return "void" }
+    if ty.starts_with("[") {
+        let (e, n) = parts(ty)
+        return "${t.gt(e)?}[$n]"
+    }
+    if !t.recs.contains(ty) { t.bad<()>("no type `$ty` on the graphics card")? }
+    t.rec(ty)?
+    ty.clone()
+}
+fn parts(ty: str) -> (str, str) {
+    let i = ty.len() - 1
+    while ty.byte(i) != 59 { i -= 1 }
+    (ty[1..i].clone(), ty[i + 1..ty.len() - 1].clone())
+}
+fn Tr.rec(mut t: Tr, n: str) fails { Bad } {
+    if t.done.contains(n) { return }
+    let _ = t.done.insert(n.clone())
+    let fs: Vec<(str, str)> = []
+    let .Some(r) = t.recs.get_view(n) else { return }
+    for f in r.fields { fs.push((f.name.clone(), f.ty.clone())) }
+    let s = "struct $n {"
+    for f in fs { let g = t.gt(f.1)?; s.push(" $g ${safe(f.0)};") }
+    s.push(" };")
+    t.decl.push(s)
+}
+fn Tr.con(mut t: Tr, n: str) fails { Bad } {
+    if t.done.contains(n) { return }
+    let _ = t.done.insert(n.clone())
+    let .Some(c) = t.cons.get_view(n) else { return }
+    let at = c.at
+    let ty = c.ty.clone()
+    let spec = ""
+    for q in c.note { if q.starts_with("choice ") { spec = q[7..q.len()].clone() } }
+    let keep = t.p
+    let hold = std.mem.take(mut t.lines)
+    t.p = at
+    let e = t.expr(0)?
+    e = fit(e, ty)
+    if t.lines.len() > 0 { t.bad<()>("too much for a constant")? }
+    t.lines = hold
+    t.p = keep
+    let g = t.gt(ty)?
+    t.decl.push(if spec != "" { "layout(constant_id = $spec) const $g $n = ${e.c};" } else { "const $g $n = ${e.c};" })
+}
+
+/// Gives a bare whole number the type that is expected.
+fn fit(e: Ex, ty: str) -> Ex {
+    if e.lit && ty == "u32" { return Ex { c: if e.c.ends_with(")") { "uint${e.c}" } else { "${e.c}u" }, ty: ty.clone() } }
+    if e.lit && ty == "f32" { return Ex { c: "${e.c}.0", ty: ty.clone() } }
+    if e.lit { return Ex { c: e.c.clone(), ty: ty.clone() } }
+    Ex { c: e.c.clone(), ty: e.ty.clone() }
+}
+fn Tr.put(mut t: Tr, s: str) { t.lines.push(s.clone()) }
+fn Tr.find(t: Tr, n: str) -> Option<u64> {
+    let i = t.vars.len()
+    while i > 0 { i -= 1; if t.vars[i].name == n { return .Some(i) } }
+    .None
+}
+fn Tr.fresh(mut t: Tr, base: str) -> str { t.tmp += 1; if base.ends_with("_") { "$base${t.tmp}" } else { "${base}_${t.tmp}" } }
+/// Declares a variable. A name that is already taken gets a number.
+fn Tr.var(mut t: Tr, n: str, ty: str) -> str {
+    let c = safe(n)
+    let again = false
+    for v in t.vars { if v.code == c { again = true } }
+    if again || t.funs.contains(c) || t.cons.contains(c) || t.recs.contains(c) { c = t.fresh(n) }
+    t.vars.push(Var { name: n.clone(), code: c.clone(), ty: ty.clone() })
+    c
+}
+
+fn level(s: str) -> u64 {
+    if s == "||" { return 1 }
+    if s == "&&" { return 2 }
+    if s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">=" { return 3 }
+    if s == "|" { return 4 }
+    if s == "^" { return 5 }
+    if s == "&" { return 6 }
+    if s == "<<" || s == ">>" { return 7 }
+    if s == "+" || s == "-" { return 8 }
+    if s == "*" || s == "/" || s == "%" { return 9 }
+    0
+}
+fn Tr.expr(mut t: Tr, min: u64) -> Ex fails { Bad } {
+    let l = t.unary()?
+    loop {
+        let q = t.t[t.p].k
+        if q != .Op { break }
+        let o = t.s().to_owned()
+        let v = level(o)
+        if v == 0 || v <= min { break }
+        if t.t[t.p].nl { t.bad<()>("put `$o` at the end of the line before")? }
+        t.p += 1
+        let n = t.lines.len()
+        let r = t.expr(v)?
+        if v < 3 && t.lines.len() != n { t.bad<()>("the right side of `$o` needs its own `if`")? }
+        if v != 7 {
+            if l.lit && !r.lit { l = fit(l, r.ty) }
+            if r.lit && !l.lit { r = fit(r, l.ty) }
+        } else if r.lit { r = fit(r, "u32") }
+        l = Ex { c: "(${l.c} $o ${r.c})", ty: if v <= 3 { "bool" } else { l.ty.clone() }, lit: l.lit && r.lit && v > 3 }
+        if l.lit && v != 7 { l = Ex { c: l.c.clone(), ty: "i32" } }
+    }
+    l
+}
+fn Tr.unary(mut t: Tr) -> Ex fails { Bad } {
+    if t.maybe("-") { let e = t.unary()?; return Ex { c: "(-${e.c})", ty: e.ty.clone(), lit: false } }
+    if t.maybe("!") { let e = t.unary()?; return Ex { c: "(!${e.c})", ty: e.ty.clone() } }
+    if t.maybe("~") { let e = t.unary()?; return Ex { c: "(~${e.c})", ty: e.ty.clone() } }
+    let e = t.atom()?
+    loop {
+        if t.t[t.p].nl && !t.is(".") { break }
+        if t.maybe("[") {
+            let i = t.expr(0)?
+            t.eat("]")?
+            if !e.ty.starts_with("[") { t.bad<()>("`${e.c}` is no array")? }
+            e = Ex { c: "${e.c}[${i.c}]", ty: parts(e.ty).0 }
+        } else if t.maybe(".") {
+            let m = t.name()?
+            if t.is("(") {
+                let a = t.args()?
+                e = t.method(e, m, a)?
+            } else {
+                let ty = ""
+                if t.recs.get_view(e.ty) is .Some(r) { for f in r.fields { if f.name == m { ty = f.ty.clone() } } }
+                if ty == "" { t.bad<()>("`${e.ty}` has no part `$m`")? }
+                e = Ex { c: "${e.c}.${safe(m)}", ty }
+            }
+        } else { break }
+    }
+    e
+}
+fn Tr.args(mut t: Tr) -> Vec<Ex> fails { Bad } {
+    let a: Vec<Ex> = []
+    t.eat("(")?
+    while !t.maybe(")") {
+        let _ = t.maybe("mut")
+        a.push(t.expr(0)?)
+        let _ = t.maybe(",")
+    }
+    a
+}
+fn Tr.method(mut t: Tr, e: Ex, m: str, a: [Ex]) -> Ex fails { Bad } {
+    if m == "to_f32" { return Ex { c: "float(${e.c})", ty: "f32" } }
+    if m == "to_u32" { return Ex { c: "uint(${e.c})", ty: "u32" } }
+    if m == "to_i32" { return Ex { c: "int(${e.c})", ty: "i32" } }
+    // 64 bits exist only because Blood counts places in arrays with them
+    if m == "to_u64" { return Ex { c: "uint(${e.c})", ty: "u32" } }
+    if (m == "min" || m == "max") && a.len() == 1 { return Ex { c: "$m(${e.c}, ${fit(a[0], e.ty).c})", ty: e.ty.clone() } }
+    if m == "abs" || m == "sqrt" || m == "floor" { return Ex { c: "$m(${e.c})", ty: e.ty.clone() } }
+    t.bad("no `.$m()` on the graphics card")?
+}
+fn Tr.atom(mut t: Tr) -> Ex fails { Bad } {
+    let k = t.t[t.p].k
+    let s = t.s().to_owned()
+    if k == .Num {
+        t.p += 1
+        if s.ends_with("u32") { return Ex { c: "${s[0..s.len() - 3]}u", ty: "u32" } }
+        if s.ends_with("i32") || s.ends_with("f32") { return Ex { c: s[0..s.len() - 3].clone(), ty: if s.ends_with("i32") { "i32" } else { "f32" } } }
+        if s.starts_with("0x") { return Ex { c: "${s}u", ty: "u32" } }
+        let whole = true
+        for i in 0..s.len() { if s.byte(i) == 46 || s.byte(i) == 101 { whole = false } }
+        return Ex { c: s, ty: if whole { "i32" } else { "f32" }, lit: whole }
+    }
+    if t.maybe("(") { let e = t.expr(0)?; t.eat(")")?; return e }
+    if t.is("[") { return t.array()? }
+    if s == "if" { t.p += 1; return t.choose()? }
+    if s == "match" { t.p += 1; return t.choose_match()? }
+    if s == "true" || s == "false" { t.p += 1; return Ex { c: s, ty: "bool" } }
+    let n = t.name()?
+    if t.is("(") && !t.t[t.p].nl { return t.call(n)? }
+    if t.is("{") && t.recs.contains(n) { return t.build(n)? }
+    if t.find(n) is .Some(i) { return Ex { c: t.vars[i].code.clone(), ty: t.vars[i].ty.clone() } }
+    if t.cons.contains(n) {
+        t.con(n)?
+        let .Some(c) = t.cons.get_view(n) else { return Ex { c: "", ty: "" } }
+        return Ex { c: n.clone(), ty: c.ty.clone() }
+    }
+    t.p -= 1
+    t.bad("nothing is called `$n`")?
+}
+fn Tr.array(mut t: Tr) -> Ex fails { Bad } {
+    t.eat("[")?
+    let a: Vec<Ex> = [t.expr(0)?]
+    if t.t[t.p].nl && t.t[t.p].k == .Num {
+        let n = std.num.parse_u64(t.s()) catch { _ => t.bad("the length must be a number")? }
+        t.p += 1
+        t.eat("]")?
+        let g = t.gt(a[0].ty)?
+        let c = "$g[$n]("
+        for i in 0..n { c.push("${if i > 0 { ", " } else { "" }}${a[0].c}") }
+        c.push(")")
+        return Ex { c, ty: "[${a[0].ty};$n]" }
+    }
+    while t.maybe(",") { if t.is("]") { break }; a.push(t.expr(0)?) }
+    t.eat("]")?
+    let g = t.gt(a[0].ty)?
+    let c = "$g[${a.len()}]("
+    for i in 0..a.len() { c.push("${if i > 0 { ", " } else { "" }}${a[i].c}") }
+    c.push(")")
+    Ex { c, ty: "[${a[0].ty};${a.len()}]" }
+}
+fn Tr.build(mut t: Tr, n: str) -> Ex fails { Bad } {
+    let got: Map<str, str> = Map.new()
+    let rest = ""
+    let fs: Vec<(str, str, u64)> = []
+    if t.recs.get_view(n) is .Some(r) { for f in r.fields { fs.push((f.name.clone(), f.ty.clone(), f.init)) } }
+    t.eat("{")?
+    while !t.maybe("}") {
+        if t.maybe("..") { rest = t.expr(0)?.c; continue }
+        let f = t.name()?
+        let e = if t.maybe(":") { t.expr(0)? } else { t.p -= 1; t.atom()? }
+        let ty = ""
+        for q in fs { if q.0 == f { ty = q.1.clone() } }
+        got.insert(f, fit(e, ty).c.clone())
+        let _ = t.maybe(",")
+    }
+    let _ = t.gt(n)?
+    let c = "$n("
+    for i in 0..fs.len() {
+        if i > 0 { c.push(", ") }
+        if got.contains(fs[i].0) { c.push(got.get(fs[i].0) ?? "") }
+        else if rest != "" { c.push("$rest.${safe(fs[i].0)}") }
+        else if fs[i].2 > 0 {
+            let keep = t.p
+            t.p = fs[i].2
+            let e = t.expr(0)?
+            c.push(fit(e, fs[i].1).c)
+            t.p = keep
+        } else { t.bad<()>("`${fs[i].0}` has no value")? }
+    }
+    c.push(")")
+    Ex { c, ty: n.clone() }
+}
+fn Tr.call(mut t: Tr, n: str) -> Ex fails { Bad } {
+    if !t.funs.contains(n) { t.p -= 1; t.bad<()>("no function `$n`")? }
+    let a = t.args()?
+    let ps: Vec<str> = []
+    let ret = ""
+    let note: Vec<str> = []
+    if t.funs.get_view(n) is .Some(f) { ret = f.ret.clone(); for p in f.params { ps.push(p.ty.clone()) }; for q in f.note { note.push(q.clone()) } }
+    if a.len() != ps.len() { t.bad<()>("`$n` takes ${ps.len()} values")? }
+    let list = ""
+    let c: Vec<str> = []
+    for i in 0..a.len() { let e = fit(a[i], ps[i]).c; if i > 0 { list.push(", ") }; list.push(e); c.push(e) }
+    for q in note { if q.starts_with("has ") && t.done.insert(q.clone()) { t.decl.push("${q[4..q.len()]};") } }
+    let web = ""
+    for q in note { if t.to == .Web && q.starts_with("web ") { web = q[4..q.len()].clone() } }
+    if web != "" { return Ex { c: "(${filled(web, c)})", ty: ret } }
+    for r in note {
+        let q = r.clone()
+        if q.starts_with("is ") { return Ex { c: "${q[3..q.len()]}($list)", ty: ret } }
+        if q.starts_with("as ") { return Ex { c: "(${filled(q[3..q.len()].clone(), c)})", ty: ret } }
+        // elements behind an address that the program hands over
+        if q.starts_with("read ") { return Ex { c: "${t.buf(ret)?}(${q[5..q.len()]}).v[${c[0]}]", ty: ret } }
+        if q.starts_with("at ") { return Ex { c: "${t.buf(ret)?}(${q[3..q.len()]}).v[0]", ty: ret } }
+        if q.starts_with("write ") { return Ex { c: "${t.buf(ps[1])?}(${q[6..q.len()]}).v[${c[0]}] = ${c[1]}", ty: "" } }
+    }
+    t.fun(n)?
+    Ex { c: "${safe(n)}($list)", ty: ret }
+}
+fn filled(s: str, c: [str]) -> str {
+    let o = s.clone()
+    for i in 0..c.len() { o = o.replace("#$i", c[i]) }
+    o
+}
+fn Tr.buf(mut t: Tr, ty: str) -> str fails { Bad } {
+    let g = t.gt(ty)?
+    let n = "Buf_$g"
+    if !t.done.contains(n) {
+        let _ = t.done.insert(n.clone())
+        let n8 = if ty == "Shot" || ty == "View" { "8" } else { "4" }
+        t.decl.push("layout(buffer_reference, scalar, buffer_reference_align = $n8) buffer $n { $g v[]; };")
+    }
+    n
+}
+
+/// `if` that has a value. Two plain values become `?:`, everything else a variable that both branches set.
+fn Tr.choose(mut t: Tr) -> Ex fails { Bad } {
+    let c = t.expr(0)?
+    let at = t.lines.len()
+    let v = t.fresh("v")
+    t.put("")
+    t.put("if (${c.c}) {")
+    let a = t.block(.Set { to: v.clone() })?
+    t.put("} else {")
+    t.eat("else")?
+    let b = if t.maybe("if") {
+        let e = t.choose()?
+        t.put("$v = ${e.c};")
+        e
+    } else { t.block(.Set { to: v.clone() })? }
+    t.put("}")
+    if a.lit && !b.lit { a = fit(a, b.ty) }
+    if b.lit && !a.lit { b = fit(b, a.ty) }
+    if t.lines.len() == at + 6 {
+        t.lines.truncate(at)
+        return Ex { c: "(${c.c} ? ${a.c} : ${b.c})", ty: a.ty.clone(), lit: a.lit && b.lit }
+    }
+    let g = t.gt(a.ty)?
+    t.lines[at] = "$g $v;"
+    Ex { c: v, ty: a.ty.clone() }
+}
+/// `match` over whole numbers.
+fn Tr.choose_match(mut t: Tr) -> Ex fails { Bad } {
+    let at = t.lines.len()
+    let v = t.fresh("v")
+    t.put("")
+    let ty = t.arms(.Set { to: v.clone() })?
+    let g = t.gt(ty)?
+    t.lines[at] = "$g $v;"
+    Ex { c: v, ty }
+}
+fn Tr.arms(mut t: Tr, to: Sink) -> str fails { Bad } {
+    let x = t.expr(0)?
+    let ty = ""
+    let first = true
+    t.eat("{")?
+    while !t.maybe("}") {
+        let c = ""
+        if !t.maybe("_") {
+            loop {
+                let e = fit(t.atom()?, x.ty)
+                c = "$c${if c == "" { "" } else { " || " }}${x.c} == ${e.c}"
+                if !t.maybe("|") { break }
+            }
+        }
+        t.eat("=>")?
+        if first { t.put(if c == "" { "{" } else { "if ($c) {" }) } else { t.put(if c == "" { "} else {" } else { "} else if ($c) {" }) }
+        first = false
+        if t.is("{") { let e = t.block(clone_sink(to))?; if !e.lit { ty = e.ty.clone() } } else {
+            let e = t.expr(0)?
+            if !e.lit { ty = e.ty.clone() }
+            t.give(to, e)
+        }
+        let _ = t.maybe(",")
+    }
+    t.put("}")
+    ty
+}
+fn clone_sink(s: Sink) -> Sink { match s { .Drop => .Drop, .Return => .Return, .Set { to } => Sink.Set { to: to.clone() } } }
+fn Tr.give(mut t: Tr, to: Sink, e: Ex) {
+    match to {
+        .Drop => t.put("${e.c};")
+        .Return => { let r = fit(e, t.ret); t.put(if t.ret == "" { "${e.c};" } else { "return ${r.c};" }) }
+        .Set { to } => t.put("$to = ${e.c};")
+    }
+}
+/// Where an `if` with all its `else` ends.
+fn Tr.after_if(mut t: Tr) -> u64 {
+    let keep = t.p
+    loop {
+        while !t.is("{") { if t.is("(") || t.is("[") { t.skip() } else { t.p += 1 } }
+        t.skip()
+        if !t.maybe("else") { break }
+        if t.maybe("if") { continue }
+        t.skip()
+        break
+    }
+    let e = t.p
+    t.p = keep
+    e
+}
+/// `{ ... }`; returns the last value, which has already gone where `to` says.
+fn Tr.block(mut t: Tr, move to: Sink) -> Ex fails { Bad } {
+    t.eat("{")?
+    let nv = t.vars.len()
+    let last = Ex { c: "", ty: "" }
+    while !t.maybe("}") {
+        if t.t[t.p].k == .Note { t.p += 1; continue }
+        let line = t.t[t.p].line
+        if t.maybe("let") {
+            let n = t.name()?
+            let ty = if t.maybe(":") { t.ty()? } else { "" }
+            t.eat("=")?
+            let e = t.expr(0)?
+            if ty != "" { e = fit(e, ty); e.ty = ty.clone() } else if e.lit { t.bad<()>("give `$n` a type")? }
+            if n == "_" { t.put("${e.c};"); continue }
+            let g = t.gt(e.ty)?
+            let c = t.var(n, e.ty)
+            t.put("$g $c = ${e.c};")
+        } else if t.maybe("return") {
+            if t.is("}") || t.t[t.p].nl { t.put("return;") } else { let e = t.expr(0)?; t.put("return ${fit(e, t.ret).c};") }
+        } else if t.is("{") {
+            t.put("{")
+            let _ = t.block(.Drop)?
+            t.put("}")
+        } else if t.maybe("break") { t.put("break;") }
+        else if t.maybe("continue") { t.put("continue;") }
+        else if t.is("if") || t.is("match") {
+            let m = t.is("match")
+            t.p += 1
+            let e = t.after_if()
+            let end = t.t[e].k == .Op && t.t[e].s == "}"
+            let s: Sink = if end { clone_sink(to) } else { .Drop }
+            if m { last = Ex { c: "", ty: t.arms(s)? } } else { last = t.when(s)? }
+        } else if t.maybe("for") {
+            let n = t.name()?
+            t.eat("in")?
+            let a = t.expr(0)?
+            let op = if t.maybe("..=") { "<=" } else { t.eat("..")?; "<" }
+            let b = t.expr(0)?
+            if a.lit { a = fit(a, if b.lit { "u32" } else { b.ty }) }
+            if b.lit { b = fit(b, a.ty) }
+            let g = t.gt(a.ty)?
+            let c = t.var(n, a.ty)
+            t.put("for ($g $c = ${a.c}; $c $op ${b.c}; $c++) {")
+            let _ = t.block(.Drop)?
+            t.put("}")
+            t.vars.truncate(t.vars.len() - 1)
+        } else if t.maybe("while") {
+            let at = t.lines.len()
+            t.put("while (true) {")
+            let c = t.expr(0)?
+            if t.lines.len() == at + 1 { t.lines[at] = "while (${c.c}) {" } else { t.put("if (!${c.c}) break;") }
+            let _ = t.block(.Drop)?
+            t.put("}")
+        } else if t.maybe("loop") {
+            t.put("while (true) {")
+            let _ = t.block(.Drop)?
+            t.put("}")
+        } else {
+            let e = t.expr(0)?
+            let o = t.s().to_owned()
+            if o == "=" || o == "+=" || o == "-=" || o == "*=" || o == "/=" || o == "%=" || o == "|=" || o == "&=" || o == "^=" || o == "<<=" || o == ">>=" {
+                t.p += 1
+                let r = t.expr(0)?
+                t.put("${e.c} $o ${fit(r, e.ty).c};")
+            } else if t.is("}") {
+                t.give(to, e)
+                last = e
+            } else { t.put("${e.c};") }
+        }
+        if t.t[t.p].line == line && !t.t[t.p].nl && !t.is("}") { t.bad<()>("`${t.s()}` was not expected here")? }
+    }
+    t.vars.truncate(nv)
+    last
+}
+fn Tr.when(mut t: Tr, move to: Sink) -> Ex fails { Bad } {
+    let c = t.expr(0)?
+    t.put("if (${c.c}) {")
+    let r = t.block(clone_sink(to))?
+    if t.maybe("else") {
+        t.put("} else {")
+        if t.maybe("if") { let q = t.when(move to)?; if r.lit { r = q } } else { let q = t.block(move to)?; if r.lit { r = q } }
+    }
+    t.put("}")
+    r
+}
+
+/// Writes a function and, before it, everything it calls.
+pub fn Tr.fun(mut t: Tr, n: str) fails { Bad } {
+    if t.done.contains(n) { return }
+    let _ = t.done.insert(n.clone())
+    let ps: Vec<(str, str, bool)> = []
+    let at: u64 = 0
+    let ret = ""
+    let raw = ""
+    let uses: Vec<str> = []
+    let note = false
+    let .Some(f) = t.funs.get_view(n) else { fail Bad { why: "no function `$n`", file: 0, line: 0 } }
+    at = f.at
+    ret = f.ret.clone()
+    for p in f.params { ps.push((p.name.clone(), p.ty.clone(), p.change)) }
+    for q in f.note { if q.starts_with("has ") && t.done.insert(q.clone()) { t.decl.push("${q[4..q.len()]};") } }
+    for q in f.note { if q.starts_with("raw ") { raw.push(q[4..q.len()]); raw.push("\n"); note = true } else { if q.starts_with("uses ") { uses.push(q[5..q.len()].trim()) } } }
+    let keep = t.p
+    let kr = std.mem.replace(mut t.ret, ret.clone())
+    let kt = t.tmp
+    let hold = std.mem.take(mut t.lines)
+    let kv = std.mem.take(mut t.vars)
+    let g = t.gt(ret)?
+    let head = "$g ${safe(n)}("
+    for i in 0..ps.len() {
+        let q = t.gt(ps[i].1)?
+        let c = t.var(ps[i].0, ps[i].1)
+        head.push("${if i > 0 { ", " } else { "" }}${if ps[i].2 { "inout " } else { "" }}$q $c")
+    }
+    for u in uses { t.fun(u)? }
+    if note { t.decl.push("$head) {\n$raw}") } else {
+        t.p = at
+        let _ = t.block(if ret == "" { Sink.Drop } else { Sink.Return })?
+        let s = "$head) {\n"
+        let d: u64 = 1
+        for l in t.lines {
+            if l.starts_with("}") { d -= 1 }
+            for _ in 0..d { s.push("  ") }
+            s.push(l)
+            s.push("\n")
+            if l.ends_with("{") { d += 1 }
+        }
+        s.push("}")
+        t.decl.push(s)
+    }
+    t.lines = hold
+    t.vars = kv
+    t.tmp = kt
+    t.ret = kr
+    t.p = keep
+}
+/// Declares the buffer for records of one type even if no function reads it.
+pub fn Tr.needs(mut t: Tr, ty: str) fails { Bad } { let _ = t.buf(ty)? }

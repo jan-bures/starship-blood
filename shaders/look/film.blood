@@ -1,0 +1,28 @@
+// The curve of the film, for pictures of the path tracer and of the web viewer alike.
+namespace sh
+
+/// Three numbers through a matrix that is given by its columns.
+@inline pub fn three(c: simd<f32, 4>, a: simd<f32, 4>, b: simd<f32, 4>, d: simd<f32, 4>) -> simd<f32, 4> { mul(a, x(c)) + mul(b, y(c)) + mul(d, z(c)) }
+/// AgX after Troy Sobotka, with the curve by Benjamin Wrensch: from light to the flat picture of the film.
+pub fn agx_in(light: simd<f32, 4>) -> simd<f32, 4> {
+    let c = three(light, v3(0.6274, 0.0691, 0.0164), v3(0.3293, 0.9195, 0.0880), v3(0.0433, 0.0113, 0.8956))
+    c = three(c, v3(0.856627153, 0.137318973, 0.111898213), v3(0.0951212405, 0.761241991, 0.0767994186), v3(0.0482516061, 0.101439036, 0.811302368))
+    c = v3(log2(max(x(c), 1e-10)), log2(max(y(c), 1e-10)), log2(max(z(c), 1e-10)))
+    c = clamp3(mul(c + all3(12.47393), 1.0 / 16.5), all3(0.0), all3(1.0))
+    let q = c * c
+    let f = q * q
+    mul(f * q, 15.5) - mul(f * c, 40.14) + mul(f, 31.96) - mul(q * c, 6.868) + mul(q, 0.4298) + mul(c, 0.1191) - all3(0.00232)
+}
+/// From the graded picture of the film to light on a screen, 0 to 1.
+pub fn agx_out(graded: simd<f32, 4>) -> simd<f32, 4> {
+    let c = three(graded, v3(1.12710058, -0.141329763, -0.141329763), v3(-0.110606643, 1.15782370, -0.110606643), v3(-0.0164939387, -0.0164939387, 1.25193641))
+    c = power3(max3(c, all3(0.0)), all3(2.2))
+    clamp3(three(c, v3(1.6605, -0.1246, -0.0182), v3(-0.5876, 1.1329, -0.1006), v3(-0.0728, -0.0083, 1.1187)), all3(0.0), all3(1.0))
+}
+/// The film's own grade: more colour and more contrast.
+pub fn agx(light: simd<f32, 4>, more: f32, contrast: f32) -> simd<f32, 4> {
+    let c = agx_in(light)
+    let l = luma(c)
+    agx_out(max3(all3(0.0), all3(l) + mul(power3(max3(c, all3(0.0)), all3(contrast)) - all3(l), more)))
+}
+@inline pub fn srgb(a: f32) -> f32 { if a < 0.0031308 { 12.92 * a } else { 1.055 * pow(a, 1.0 / 2.4) - 0.055 } }

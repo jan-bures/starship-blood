@@ -1,0 +1,114 @@
+// Pictures that the page makes for itself: sky, noise, the surroundings for mirrors.
+namespace sh
+
+/// The sky behind everything, a photograph of the dome.
+pub fn sky() {
+    let a = from_screen(four(x2(spot()) * 2.0 - 1.0, y2(spot()) * 2.0 - 1.0, 1.0, 1.0))
+    let n = normalize(mul(xyz(a), 1.0 / a.w) - xyz(eye()))
+    if mode().y > 0.5 {
+        put(with(power3(min3(mul(sky_around(n, 0.0), 0.125), all3(1.0)), all3(0.41667)), 1.0))
+        return
+    }
+    let c = dome(v2(0.5 - atan2(y(n), x(n)) / TAU, min((0.5 - asin(clamp(z(n), -1.0, 1.0)) / PI) * 1.838420, 0.999)), 0.0)
+    put(with(all3(1.0) - power3(all3(1.0) - c, all3(mode().x)) + all3((cell2(pixel() + all2(mode().z)) - 0.5) / 255.0), 1.0))
+}
+/// Copies a picture, or adds it to the average.
+pub fn copy() { put(with(picture(spot()) + all3(mode().x * (cell2(pixel()) - 0.5) / 255.0), 1.0)) }
+
+fn corner_of(p: simd<f32, 4>, a: f32, b: f32, c: f32, n: f32) -> f32 { cell3(mod3(p + v3(a, b, c), n) + all3(n * 7.0)) }
+/// Smooth noise that repeats after `n`, with its slope: value in w.
+fn waves(p: simd<f32, 4>, n: f32) -> Four {
+    let i = floor3(p)
+    let w = p - i
+    let u = w * w * w * (w * (mul(w, 6.0) - all3(15.0)) + all3(10.0))
+    let du = mul(w * w * (w * (w - all3(2.0)) + all3(1.0)), 30.0)
+    let a = corner_of(i, 0.0, 0.0, 0.0, n)
+    let b = corner_of(i, 1.0, 0.0, 0.0, n)
+    let c = corner_of(i, 0.0, 1.0, 0.0, n)
+    let d = corner_of(i, 1.0, 1.0, 0.0, n)
+    let e = corner_of(i, 0.0, 0.0, 1.0, n)
+    let f = corner_of(i, 1.0, 0.0, 1.0, n)
+    let g = corner_of(i, 0.0, 1.0, 1.0, n)
+    let h = corner_of(i, 1.0, 1.0, 1.0, n)
+    let k4 = a - b - c + d
+    let k5 = a - c - e + g
+    let k6 = a - b - e + f
+    let k7 = -a + b + c - d + e - f - g + h
+    let s = du * v3(b - a + k4 * y(u) + k6 * z(u) + k7 * y(u) * z(u), c - a + k5 * z(u) + k4 * x(u) + k7 * z(u) * x(u), e - a + k6 * x(u) + k5 * y(u) + k7 * x(u) * y(u))
+    with(s, a + (b - a) * x(u) + (c - a) * y(u) + (e - a) * z(u) + k4 * x(u) * y(u) + k5 * y(u) * z(u) + k6 * z(u) * x(u) + k7 * x(u) * y(u) * z(u))
+}
+fn four_octaves(p: simd<f32, 4>, s: f32) -> f32 {
+    let q = p
+    let r: f32 = 0.0
+    let a: f32 = 0.5
+    let n: f32 = 8.0
+    for i in 0..4u32 {
+        r += a * waves(q + all3(s * (i.to_f32() + 1.0)), n).w
+        q = mul(q, 2.0)
+        n *= 2.0
+        a *= 0.55
+    }
+    r / 0.915
+}
+/// One slice of the noise that all surfaces read: three times four octaves, once two; it repeats after eight units. Or the slope of one octave.
+pub fn slice() {
+    let p = mul(v3(x2(spot()), y2(spot()), mode().x), 8.0)
+    if mode().y > 0.5 {
+        let v = waves(p, 8.0)
+        put(four(v.x * 0.25 + 0.5, v.y * 0.25 + 0.5, v.z * 0.25 + 0.5, v.w))
+        return
+    }
+    put(four(four_octaves(p, 1.37), four_octaves(p + all3(3.1), 2.71), four_octaves(p + all3(5.7), 4.19), waves(p + all3(1.9), 8.0).w * 0.62 + waves(mul(p, 2.0) + all3(4.3), 16.0).w * 0.38))
+}
+
+fn look_from(cube: bool, d: simd<f32, 4>, l: f32) -> simd<f32, 4> {
+    if cube { return mul(power3(bay_around(d, l), all3(2.4)), 8.0) }
+    mul(power3(dome(v2(0.5 - atan2(y(d), x(d)) / TAU, 0.5 - asin(clamp(z(d), -1.0, 1.0)) / PI), l), all3(2.4)), 8.0)
+}
+fn turned_bits(a: u32) -> f32 {
+    let b = a << 16 | a >> 16
+    b = (b & 0x55555555) << 1 | (b & 0xAAAAAAAA) >> 1
+    b = (b & 0x33333333) << 2 | (b & 0xCCCCCCCC) >> 2
+    b = (b & 0x0F0F0F0F) << 4 | (b & 0xF0F0F0F0) >> 4
+    b = (b & 0x00FF00FF) << 8 | (b & 0xFF00FF00) >> 8
+    b.to_f32() * 2.3283064365386963e-10
+}
+/// One side of a cube with the surroundings, blurred for one roughness. `part` is the size of a texel of the source as an angle.
+fn side_of(cube: bool, part: f32) {
+    let u = x2(spot()) * 2.0 - 1.0
+    let v = y2(spot()) * 2.0 - 1.0
+    let f = mode().x.to_i32()
+    let n = v3(-u, -v, -1.0)
+    if f == 0 { n = v3(1.0, -v, -u) }
+    if f == 1 { n = v3(-1.0, -v, u) }
+    if f == 2 { n = v3(u, 1.0, v) }
+    if f == 3 { n = v3(u, -1.0, -v) }
+    if f == 4 { n = v3(u, -v, 1.0) }
+    n = normalize(n)
+    let a = mode().y * mode().y
+    if mode().y < 0.01 {
+        put(with(look_from(cube, n, 0.0), 1.0))
+        return
+    }
+    let bx = normalize(if abs(z(n)) < 0.9 { cross(n, v3(0.0, 0.0, 1.0)) } else { cross(n, v3(1.0, 0.0, 0.0)) })
+    let by = cross(n, bx)
+    let s = all3(0.0)
+    let w: f32 = 0.0
+    for i in 0..96u32 {
+        let e = (i.to_f32() + 0.5) / 96.0
+        let t = turned_bits(i) * TAU
+        let c = sqrt((1.0 - e) / (1.0 + (a * a - 1.0) * e))
+        let k = sqrt(1.0 - c * c)
+        let h = mul(bx, k * cos(t)) + mul(by, k * sin(t)) + mul(n, c)
+        let l = mul(h, 2.0 * dot(n, h)) - n
+        let nl = dot(n, l)
+        if nl > 0.0 {
+            let d = ggx(c, a * a)
+            s = s + mul(look_from(cube, l, max(0.5 * log2(4.0 / (96.0 * d + 1e-4) / part) + 1.0, 0.0)), nl)
+            w += nl
+        }
+    }
+    put(with(mul(s, 1.0 / w), 1.0))
+}
+pub fn side_from_sky() { side_of(false, 12.566 / 32768.0) }
+pub fn side_from_bay() { side_of(true, 12.566 / 98304.0) }

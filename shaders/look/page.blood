@@ -1,0 +1,238 @@
+// What only a page in the browser has: values that come with every corner, pictures, slopes on the screen. The lines `//!` tell shade/ what to write.
+namespace sh
+
+//! as #0.xyz
+@inline pub fn xyz(a: Four) -> simd<f32, 4> { v3(a.x, a.y, a.z) }
+//! as #0.xy
+@inline pub fn xy(a: simd<f32, 4>) -> simd<f32, 2> { v2(x(a), y(a)) }
+//! is dot
+@inline pub fn dot4(a: Four, b: Four) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+//! is vec4
+@inline pub fn with(a: simd<f32, 4>, w: f32) -> Four { four(x(a), y(a), z(a), w) }
+//! is max
+@inline pub fn max2(a: simd<f32, 2>, b: simd<f32, 2>) -> simd<f32, 2> { v2(max(x2(a), x2(b)), max(y2(a), y2(b))) }
+//! is abs
+@inline pub fn abs2(a: simd<f32, 2>) -> simd<f32, 2> { v2(abs(x2(a)), abs(y2(a))) }
+//! is fract
+@inline pub fn fract2(a: simd<f32, 2>) -> simd<f32, 2> { a - floor2(a) }
+//! is sign
+@inline pub fn sign(a: f32) -> f32 { if a > 0.0 { 1.0 } else { if a < 0.0 { -1.0 } else { 0.0 } } }
+
+// ---- slopes over neighbouring pixels
+//! is dFdx
+pub fn right(a: f32) -> f32 { 0.0 }
+//! is dFdy
+pub fn up(a: f32) -> f32 { 0.0 }
+//! is dFdx
+pub fn right3(a: simd<f32, 4>) -> simd<f32, 4> { all3(0.0) }
+//! is dFdy
+pub fn up3(a: simd<f32, 4>) -> simd<f32, 4> { all3(0.0) }
+//! is fwidth
+pub fn wide(a: f32) -> f32 { 0.0 }
+
+// ---- numbers of the picture
+//! has uniform vec4 uEye
+//! as uEye
+/// Place of the eye; `w` is the size of a pixel one metre away.
+pub fn eye() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform vec4 uSun
+//! as uSun
+/// Direction to the sun and the exposure.
+pub fn sun() -> Four { four(0.0, 0.0, 1.0, 1.0) }
+//! has uniform vec4 uMode
+//! as uMode
+pub fn mode() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform vec4 uSt
+//! as uSt
+/// Size of a texel of the two shadow maps: on the map (x, y), in metres (z, w).
+pub fn texel() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform vec4 uPr
+//! as uPr
+/// Middle and reach of the engine bay that has its own surroundings.
+pub fn bay() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform vec4 uM[3]
+//! as uM[#0]
+/// Row of the matrix that puts the part into the world.
+pub fn row(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform vec4 uOrg
+//! as uOrg
+pub fn origin() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform vec4 uStep
+//! as uStep
+pub fn steps() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform mat4 uVP
+//! as uVP * vec4(#0, 1.)
+pub fn on_screen(p: simd<f32, 4>) -> Four { four(0.0, 0.0, 0.0, 1.0) }
+//! has uniform mat4 uInv
+//! as uInv * #0
+pub fn from_screen(p: Four) -> Four { p }
+//! has uniform mat4 uS0
+//! as (uS0 * vec4(#0, 1.)).xyz
+pub fn on_wide(p: simd<f32, 4>) -> simd<f32, 4> { p }
+//! has uniform mat4 uS1
+//! as (uS1 * vec4(#0, 1.)).xyz
+pub fn on_sharp(p: simd<f32, 4>) -> simd<f32, 4> { p }
+//! as FINE
+/// Set when the program is made: four more looks at the shadow map.
+pub fn fine() -> bool { true }
+
+// ---- pictures
+//! has uniform sampler2DShadow tS0
+//! as texture(tS0, #0)
+pub fn shade_wide(q: simd<f32, 4>) -> f32 { 1.0 }
+//! has uniform sampler2DShadow tS1
+//! as texture(tS1, #0)
+pub fn shade_sharp(q: simd<f32, 4>) -> f32 { 1.0 }
+//! has uniform samplerCube tEnv
+//! as textureLod(tEnv, #0, #1).rgb
+pub fn sky_around(d: simd<f32, 4>, l: f32) -> simd<f32, 4> { all3(0.0) }
+//! has uniform samplerCube tPr
+//! as textureLod(tPr, #0, #1).rgb
+pub fn bay_around(d: simd<f32, 4>, l: f32) -> simd<f32, 4> { all3(0.0) }
+//! has uniform sampler3D tNz
+//! as textureLod(tNz, #0, #1)
+pub fn noise_at(q: simd<f32, 4>, l: f32) -> Four { four(0.5, 0.5, 0.5, 0.5) }
+//! has uniform sampler3D tNg
+//! as textureLod(tNg, #0, #1).rgb
+pub fn waves_at(q: simd<f32, 4>, l: f32) -> simd<f32, 4> { all3(0.5) }
+//! has uniform sampler2D tCol
+//! as texture(tCol, #0).rgb
+pub fn painted(u: simd<f32, 2>) -> simd<f32, 4> { all3(0.5) }
+//! has uniform sampler2D tOrm
+//! as texture(tOrm, #0).rgb
+/// Height, roughness, metal.
+pub fn painted_more(u: simd<f32, 2>) -> simd<f32, 4> { all3(0.5) }
+//! has uniform sampler2D tNear
+//! as texture(tNear, #0).rgb
+pub fn from_air(u: simd<f32, 2>) -> simd<f32, 4> { all3(0.5) }
+//! has uniform sampler2D tFar
+//! as texture(tFar, #0).rgb
+pub fn from_high(u: simd<f32, 2>) -> simd<f32, 4> { all3(0.5) }
+//! has uniform highp sampler2D tRow
+//! as texelFetch(tRow, ivec2(#0, #1), 0)
+/// Table of the tile rows: line 0 first row and rows per metre, width of a tile; line 1 where the band begins and ends.
+pub fn tile_row(i: i32, line: i32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has uniform sampler2D tSky
+//! as textureLod(tSky, #0, #1).rgb
+pub fn dome(u: simd<f32, 2>, l: f32) -> simd<f32, 4> { all3(0.5) }
+//! has uniform sampler2D tSky
+//! as texture(tSky, #0).rgb
+pub fn picture(u: simd<f32, 2>) -> simd<f32, 4> { all3(0.5) }
+
+// ---- what comes in with a corner
+//! has layout(location=0) in uvec4 aP
+//! as vec3(aP.xyz)
+pub fn a_place() -> simd<f32, 4> { all3(0.0) }
+//! has layout(location=0) in uvec4 aP
+//! as float(aP.w)
+pub fn a_layer() -> f32 { 3.0 }
+//! has layout(location=1) in vec2 aN
+//! as aN
+pub fn a_normal() -> simd<f32, 2> { v2(0.0, 0.0) }
+//! has layout(location=2) in uvec4 aT
+//! as vec3(aT.xyz)
+pub fn a_tint() -> simd<f32, 4> { all3(0.0) }
+//! has layout(location=2) in uvec4 aT
+//! as aT.w
+pub fn a_material() -> u32 { 0 }
+//! has layout(location=3) in vec2 aU
+//! as aU
+pub fn a_uv() -> simd<f32, 2> { v2(0.0, 0.0) }
+//! has layout(location=4) in vec4 aL
+//! as aL
+pub fn a_light() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has layout(location=5) in vec4 aI0
+//! as aI0
+pub fn a_row0() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has layout(location=6) in vec4 aI1
+//! as aI1
+pub fn a_row1() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has layout(location=7) in vec4 aI2
+//! as aI2
+pub fn a_row2() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has layout(std140) uniform Mats { vec4 uMat[955]; }
+//! as uMat[#0]
+pub fn record(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! as gl_VertexID
+pub fn corner() -> i32 { 0 }
+
+// ---- from the corners to the pixels. None of the values is `flat`, although the ones of the material are the same at all three corners: Metal and Direct3D take
+// a flat value from another corner than OpenGL, and the browser would rewrite the list of triangles for every single call.
+//! as gl_Position = #0
+pub fn put_place(p: Four) { }
+//! has out highp vec3 vW
+//! as vW = #0
+pub fn put_world(p: simd<f32, 4>) { }
+//! has out highp vec3 vL
+//! as vL = #0
+pub fn put_own(p: simd<f32, 4>) { }
+//! has out vec3 vN
+//! as vN = #0
+pub fn put_normal(p: simd<f32, 4>) { }
+//! has out vec3 vT
+//! as vT = #0
+pub fn put_tint(p: simd<f32, 4>) { }
+//! has out vec4 vA
+//! as vA = #0
+pub fn put_light(p: Four) { }
+//! has out highp vec2 vU
+//! as vU = #0
+pub fn put_uv(p: simd<f32, 2>) { }
+//! has out vec4 m0
+//! as m0 = #0
+pub fn put_m0(p: Four) { }
+//! has out vec4 m1
+//! as m1 = #0
+pub fn put_m1(p: Four) { }
+//! has out vec4 m2
+//! as m2 = #0
+pub fn put_m2(p: Four) { }
+//! has out vec4 m3
+//! as m3 = #0
+pub fn put_m3(p: Four) { }
+//! has out vec2 vS
+//! as vS = #0
+pub fn put_spot(p: simd<f32, 2>) { }
+//! has in highp vec3 vW
+//! as vW
+pub fn world() -> simd<f32, 4> { all3(0.0) }
+//! has in highp vec3 vL
+//! as vL
+pub fn own() -> simd<f32, 4> { all3(0.0) }
+//! has in vec3 vN
+//! as vN
+pub fn facing() -> simd<f32, 4> { v3(0.0, 0.0, 1.0) }
+//! has in vec3 vT
+//! as vT
+pub fn tint() -> simd<f32, 4> { all3(1.0) }
+//! has in vec4 vA
+//! as vA
+/// Light of the surroundings, and the share of the sky that is open.
+pub fn ambient() -> Four { four(1.0, 1.0, 1.0, 1.0) }
+//! has in highp vec2 vU
+//! as vU
+pub fn uv() -> simd<f32, 2> { v2(0.0, 0.0) }
+//! has in vec4 m0
+//! as m0
+pub fn m0() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has in vec4 m1
+//! as m1
+pub fn m1() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has in vec4 m2
+//! as m2
+pub fn m2() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has in vec4 m3
+//! as m3
+pub fn m3() -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! has in vec2 vS
+//! as vS
+pub fn spot() -> simd<f32, 2> { v2(0.0, 0.0) }
+//! as gl_FrontFacing
+pub fn front() -> bool { true }
+//! as gl_FragCoord.xy
+pub fn pixel() -> simd<f32, 2> { v2(0.0, 0.0) }
+//! has out vec4 oC
+//! as oC = #0
+pub fn put(c: Four) { }
+//! raw if (a < .5) discard;
+pub fn keep_if(a: f32) { }

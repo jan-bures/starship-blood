@@ -14,12 +14,13 @@ Unofficial model built from public photographs. Some hidden parts are estimated.
 | `tools/` | Native program that prepares the scene (hidden surfaces, light, coarser versions, packing) and builds the page |
 | `codec/` | Compact mesh format, used by both sides |
 | `app/` | The program in the page: unpacking, choice of detail, drawing, camera, controls |
+| `shaders/` | The programs for the graphics card, also in Blood: `look/` holds the functions, `shade/` translates them into the language of WebGL. Part of `look/` is shared with the path tracer that renders the flight film. |
 | `page/` | HTML, style, the link preview card and `glue.js`, the only JavaScript apart from one line in the head. It hands WebGL 2, the pictures and the browser's events to the program. |
 | `assets/` | Pictures, typeface, the start pictures shown while the model loads and the link preview |
 | `prebuilt/` | The finished scene, so that the page can be built without the long light bake |
 | `ref/` | Scripts for building and testing |
 
-The shaders are GLSL inside `app/glsl.blood`, because WebGL accepts nothing else.
+WebGL accepts only GLSL, so `ref/shaders.sh` translates `shaders/look/` and writes the result to `app/glsl.blood`. Run it after changes there.
 
 ## Building
 

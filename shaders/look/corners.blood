@@ -1,0 +1,80 @@
+// The corners of the triangles: whole numbers to metres, record of the material, light.
+namespace sh
+
+fn unfolded(a: simd<f32, 2>) -> simd<f32, 4> {
+    let z = 1.0 - abs(x2(a)) - abs(y2(a))
+    if z < 0.0 { return v3((1.0 - abs(y2(a))) * side(x2(a)), (1.0 - abs(x2(a))) * side(y2(a)), z) }
+    v3(x2(a), y2(a), z)
+}
+/// `p` and `n` in the part, `u` place on the picture, `own` what the pixel calls its place.
+fn corner_out(p: simd<f32, 4>, n: simd<f32, 4>, u: simd<f32, 2>) {
+    let k = a_material() * 5
+    put_m0(record(k))
+    put_m1(record(k + 1))
+    put_m2(record(k + 2))
+    put_m3(record(k + 3))
+    let l = a_light()
+    put_own(p)
+    put_tint(mul(a_tint(), 2.0 / 255.0))
+    put_uv(u)
+    put_light(four(l.x * l.x * origin().w, l.y * l.y * origin().w, l.z * l.z * origin().w, l.w))
+    let q = with(p, 1.0)
+    let w = v3(dot4(row(0), q), dot4(row(1), q), dot4(row(2), q))
+    put_world(w)
+    put_normal(normalize(turned(n)))
+    let o = on_screen(w)
+    // thin layers lie closer together than coarse triangles are true: each one counts as a little nearer than the one below it, and stays where it is on the screen
+    let b = a_layer() - 3.0
+    if b != 0.0 {
+        let v = xyz(eye()) - w
+        let d = length(v)
+        let near = on_screen(w + mul(v, b * (steps().w + 1.2 * eye().w * d) * 1.4 / d))
+        if near.w > 0.1 { o = four(o.x, o.y, near.z / near.w * o.w, o.w) }
+    }
+    put_place(o)
+}
+pub fn corners() {
+    let r = record(a_material() * 5 + 4)
+    corner_out(xyz(origin()) + a_place() * xyz(steps()), unfolded(a_normal()), v2(r.x, r.y) + a_uv() * v2(r.z, r.w))
+}
+/// Plants stand in many places; they shrink away before they become finer than a pixel.
+pub fn corners_plant() {
+    let at = v3(a_row0().w, a_row1().w, a_row2().w)
+    let p = mul(xyz(origin()) + a_place() * xyz(steps()), sat((1.0 - length(xyz(eye()) - at) / steps().w) * 2.5))
+    let q = with(p, 1.0)
+    let n = unfolded(a_normal())
+    let to = v3(dot4(a_row0(), q), dot4(a_row1(), q), dot4(a_row2(), q))
+    let k = a_material() * 5
+    put_m0(record(k))
+    put_m1(record(k + 1))
+    put_m2(record(k + 2))
+    put_m3(record(k + 3))
+    let l = a_light()
+    put_own(to)
+    put_tint(mul(a_tint(), 2.0 / 255.0))
+    put_uv(all2(fract(dot(at, v3(12.9898, 78.233, 37.719)) * 0.013)))
+    put_light(four(l.x * l.x * origin().w, l.y * l.y * origin().w, l.z * l.z * origin().w, l.w))
+    let e = with(to, 1.0)
+    let w = v3(dot4(row(0), e), dot4(row(1), e), dot4(row(2), e))
+    put_world(w)
+    put_normal(normalize(turned(v3(dot(xyz(a_row0()), n), dot(xyz(a_row1()), n), dot(xyz(a_row2()), n)))))
+    put_place(on_screen(w))
+}
+/// Only the depth, for the shadow maps.
+pub fn corners_depth() {
+    let p = xyz(origin()) + a_place() * xyz(steps())
+    put_own(p)
+    let q = with(p, 1.0)
+    let o = on_screen(v3(dot4(row(0), q), dot4(row(1), q), dot4(row(2), q)))
+    put_place(four(o.x, o.y, max(o.z, -o.w), o.w))
+}
+pub fn nothing() { }
+/// Gratings throw the shadow of their bars.
+pub fn bars_depth() { keep_if(max(step(fract(x(own()) * 30.0), 0.3), step(fract(y(own()) * 10.0), 0.16))) }
+/// One triangle over the whole picture.
+pub fn corners_all() {
+    let u: f32 = if corner() == 1 { 3.0 } else { -1.0 }
+    let v: f32 = if corner() == 2 { 3.0 } else { -1.0 }
+    put_spot(v2(u * 0.5 + 0.5, v * 0.5 + 0.5))
+    put_place(four(u, v, 1.0, 1.0))
+}

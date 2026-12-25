@@ -1,0 +1,349 @@
+// The surfaces of rocket, tower and ground: what they are made of, how they are worn.
+namespace sh
+
+/// The normal of the hull: far away it is perfectly round, whatever the triangles say; `lean` for the nose.
+fn rounded(n: simd<f32, 4>, lean: bool, from: f32, to: f32, share: f32) -> simd<f32, 4> {
+    let r = max(length2(xy(own())), 1e-3)
+    let c = turned(v3(x(own()) / r, y(own()) / r, 0.0))
+    if lean {
+        let axis = turned(v3(0.0, 0.0, 1.0))
+        let h = dot(n, axis)
+        c = mul(c, sqrt(max(1.0 - h * h, 0.0))) + mul(axis, h)
+    }
+    normalize(mix3(n, c, smoothstep(from, to, dot(n, c)) * share))
+}
+@inline fn scaled(c: simd<f32, 4>, r: f32, g: f32, b: f32) -> simd<f32, 4> { c * v3(r, g, b) }
+@inline fn own_by(a: f32, b: f32, c: f32) -> simd<f32, 4> { own() * v3(a, b, c) }
+
+/// Plain and weathered surfaces; m1.y is the pattern of the wear.
+pub fn surface() {
+    let g = here()
+    let k = (m1().y + 0.5).to_i32()
+    let n = normalize(facing())
+    let c = xyz(m0()) * tint()
+    let r = m0().w
+    let am = ambient()
+    let ns = m2().z
+    if m2().x + m2().y > 0.0 {
+        let q = rg(n4(g, mul(own(), ns) + all3(3.7), ns).w, 0.3, 0.7, 0.0, 1.0)
+        c = mul(c, 1.0 - m2().x * q)
+        r += mix(-m2().y, m2().y, q)
+    }
+    let o = c
+    if k == 1 {
+        let f = rg(n1(g, 1.1).x, 0.5, 0.72, 0.0, 1.0) * rg(n4(g, own_by(4.2, 4.2, 8.4), 8.4).y, 0.46, 0.7, 0.0, 1.0)
+        let e = rg(n1(g, 38.0).w, 0.6, 0.78, 0.0, 0.22)
+        c = mix3(c, v3(0.46, 0.47, 0.50), f * 0.015 + e * 0.025)
+        r += f * 0.04
+        let w = smoothstep(0.007, 0.032, g.px)
+        c = mix3(c, v3(0.016, 0.0185, 0.024), w)
+        r = mix(r, 0.32, w)
+        if m2().z > 2.5 {
+            let t = cross(right3(world()), up3(world()))
+            n = normalize(mix3(mul(t, 1.0 / max(length(t), 1e-12)), n, w))
+            let d = mix(0.6, 1.0, w)
+            am = four(am.x * d, am.y * d, am.z * d, am.w * d)
+        }
+    } else if k == 2 {
+        let w = smoothstep(0.005, 0.02, g.px)
+        c = mix3(mul(c, 0.4 + 0.2 * n1(g, 3.0).w), v3(0.016, 0.0185, 0.024), w)
+        r = mix(r, 0.32, w)
+        let d = mix(0.4, 1.0, w)
+        am = four(am.x * d, am.y * d, am.z * d, am.w * d)
+    } else if k == 3 {
+        let a = n4(g, own_by(21.6, 21.6, 1.2), 21.6).x
+        let f = rg(a, 0.47, 0.7, 0.0, 1.0) * rg(n1(g, 1.4).y, 0.35, 0.6, 0.2, 1.0)
+        c = mix3(c, v3(0.27, 0.23, 0.185), f * 0.6)
+        r += rg(a, 0.35, 0.7, -0.05, 0.14)
+    } else if k == 4 {
+        let a = n4(g, own_by(1.54, 1.54, 0.126), 1.54).x
+        let b = n1(g, 0.7).y
+        let f = rg(a, 0.48, 0.74, 0.0, 1.0) * rg(b, 0.35, 0.65, 0.15, 1.0)
+        let e = rg(n1(g, 3.1).z, 0.56, 0.72, 0.0, 1.0)
+        let d = scaled(c, 0.42, 0.33, 0.25) + v3(0.02, 0.012, 0.008)
+        c = mix3(mix3(c, d, f * m1().w), scaled(c, 0.6, 0.55, 0.5), e * m1().w * 0.4)
+        r += rg(b, 0.3, 0.7, -0.08, 0.1)
+    } else if k == 5 {
+        let s = m1().w
+        let a = n1(g, 0.33).x
+        let b = n4(g, own_by(2.21, 2.21, 0.143), 2.21).y
+        let e = n4(g, own_by(0.72, 0.72, 0.24), 0.72).z
+        let d = n1(g, 2.3).x
+        c = mix3(c, scaled(o, 0.66, 0.665, 0.68), rg(a, 0.4, 0.66, 0.0, 1.0) * s * 0.55)
+        c = mix3(c, scaled(o, 0.50, 0.42, 0.33), rg(b, 0.5, 0.7, 0.0, 1.0) * rg(e, 0.4, 0.6, 0.1, 1.0) * s * 0.8)
+        c = mix3(c, mul(o, 1.21) + all3(0.02), rg(d, 0.60, 0.78, 0.0, s * 0.34))
+        c = mix3(c, scaled(o, 0.55, 0.50, 0.44), rg(d, 0.42, 0.26, 0.0, s * 0.24))
+        r += rg(a, 0.3, 0.7, -0.05, 0.08)
+    } else if k == 6 {
+        let a = n1(g, 0.55).x
+        let d = n1(g, 3.1).y
+        let e = n1(g, 14.0).w
+        c = mul(o, 0.78 + 0.30 * a + 0.10 * (d - 0.5) + 0.12 * (e - 0.5))
+        c = mix3(c, scaled(o, 0.58, 0.54, 0.48), rg(n4(g, own_by(0.9, 0.9, 0.12), 0.9).z, 0.48, 0.76, 0.0, 0.42))
+        r += rg(d, 0.3, 0.7, -0.05, 0.08)
+    } else if k == 7 {
+        let f = rg(n1(g, 1.3).x, 0.46, 0.72, 0.0, 0.34) * rg(z(n), -0.1, 0.8, 0.25, 1.0)
+        c = mix3(c, v3(0.21, 0.175, 0.13), f)
+        r += f * 0.6
+    } else if k == 8 {
+        let q = n1(g, 5.0).x
+        c = mix3(c, v3(0.11, 0.075, 0.055), rg(q, 0.54, 0.8, 0.0, 0.7))
+        r += rg(q, 0.4, 0.7, -0.05, 0.14)
+    } else if k == 18 {
+        let w = sat(g.px * 160.0 - 0.3)
+        c = mix3(c, v3(0.016, 0.0185, 0.024), w)
+        r = mix(r, 0.3, w)
+    }
+    let near = 0.0
+    if m3().w > 0.0 { near = sat(1.5 - g.px * m3().w * 3.0) }
+    let h: f32 = 0.0
+    if near > 0.0 { h = n1(g, m3().w).w * m2().w * near }
+    let l = lit(g, c, r, m1().x, m1().z, bump(n, h), am, 0.0)
+    if k == 9 { l = l + xyz(m3()) }
+    finish(g, l, 1.0)
+}
+
+/// Painted and welded steel of the hulls, from the painted maps.
+pub fn hull() {
+    let g = here()
+    let n = rounded(normalize(facing()), m1().y > 0.5, 0.975, 0.99, sat(g.px * 60.0 - 0.3))
+    let u = v2(x2(uv()), 1.0 - y2(uv()))
+    let b = painted_more(u)
+    let l = log2(max(g.px * 8.0, 1e-3))
+    // soft dents of the thin steel
+    let d = turned(mul(waves_at(mul(own(), 0.06875), l - 0.8624965) - all3(0.5), 0.03) + mul(waves_at(mul(own(), 0.2625), l + 1.07) - all3(0.5), 0.024))
+    n = bump(normalize(n - d + mul(n, dot(d, n))), x(b) * 0.0045)
+    finish(g, lit(g, painted(u) * tint(), y(b), z(b), 0.5, n, ambient(), 0.0), 1.0)
+}
+
+/// The heat shield: hexagon tiles, gaps with felt, rounded edges, pins, drawn on a smooth skin. The table gives rows and columns for every height; on the flat faces of the flaps the grid is even.
+pub fn shield() {
+    let g = here()
+    let n = normalize(facing())
+    let even = m1().y > 0.5
+    // the ship is round: across the axis the direction is known better than the triangles tell
+    if !even { n = rounded(n, true, 0.95, 0.98, 1.0) }
+    let h = y2(uv())
+    let i = clamp_i((h * 64.0).to_i32(), 0, 3455)
+    let s = tile_row(i, 1)
+    // an entry of the table is taller than the gap between two bands: next to a border the band on this side counts
+    let by: i32 = 0
+    if h < s.x { by = -1 } else if h > s.y { by = 1 }
+    if by != 0 {
+        i += by
+        s = tile_row(i, 1)
+    }
+    let t = tile_row(i, 0)
+    if even {
+        t = four(0.0, 4.901165, 0.2356, 0.0)
+        s = four(-99.0, 99.0, 0.0, 0.0)
+    }
+    // the nearer of the two rows
+    let v = t.x + t.y * h
+    let u = x2(uv()) / t.z
+    let best: f32 = 9.0
+    let id = v2(0.0, 0.0)
+    let at = v2(0.0, 0.0)
+    for k in 0..2u32 {
+        let r = floor(v) + k.to_f32()
+        let o = mod(r, 2.0) * 0.5
+        let cu = floor(u - o + 0.5) + o
+        let q = v2((u - cu) * 1.7320508, (v - r) * 1.5)
+        let d = max(abs(x2(q)), abs(x2(q)) * 0.5 + abs(y2(q)) * 0.8660254)
+        if d < best {
+            best = d
+            id = v2(cu, r)
+            at = q
+        }
+    }
+    let size = 1.0 / (1.5 * t.y)
+    let border = min(h - s.x, s.y - h)
+    let e = min((0.8660254 - best) * size, border)
+    let h1 = cell2(id + all2(17.3))
+    let h2 = cell2(mul2(id, 1.7) + all2(71.9))
+    let h3 = cell2(v2(y2(id), x2(id)) + all2(5.1))
+    let gap: f32 = 0.0048
+    let w = g.px * 1.2
+    // tone of each tile, wear, and the light felt between them
+    let k = 0.78 + 0.44 * h1
+    let tone = v3(k, k, k * 1.04)
+    if h2 < 0.02 { tone = all3(k * 0.6) } else if h2 < 0.07 { tone = mul(v3(1.4, 1.36, 1.3), k) }
+    let c = xyz(m0()) * tone
+    let q = rg(n1(g, 1.6).w, 0.3, 0.7, 0.0, 1.0)
+    c = mul(c, 1.0 - 0.08 * q)
+    let f = rg(n1(g, 1.1).x, 0.5, 0.72, 0.0, 1.0) * rg(n4(g, own_by(4.2, 4.2, 8.4), 8.4).y, 0.46, 0.7, 0.0, 1.0)
+    c = mix3(c, v3(0.46, 0.47, 0.50), f * 0.010 + rg(n1(g, 38.0).w, 0.6, 0.78, 0.0, 0.22) * 0.02)
+    let r = m0().w + mix(-0.02, 0.02, q) + f * 0.03
+    let cover = mix(sat((e - gap) / w + 0.5), 1.0 - 2.0 * gap / (0.8660254 * size), smoothstep(0.5, 3.0, w / (size * 0.3)))
+    // every tile sits a little differently: height and tilt, and its edge is rounded
+    let ax = v3(-y(n) + 1e-5, x(n), 0.0)
+    if even { ax = mul(right3(world()), up(y2(uv()))) - mul(up3(world()), right(y2(uv()))) }
+    ax = normalize(ax + v3(1e-9, 0.0, 0.0))
+    let ay = cross(n, ax)
+    let near = sat(1.6 - g.px * 90.0)
+    n = normalize(n + mul(mul(ax, h1 - 0.5) + mul(ay, h3 - 0.5), 0.016 * sat(1.4 - g.px * 18.0)))
+    let to = v2(sign(x2(at)) * 0.5, sign(y2(at)) * 0.8660254)
+    if abs(x2(at)) > abs(x2(at)) * 0.5 + abs(y2(at)) * 0.8660254 { to = v2(sign(x2(at)), 0.0) }
+    if border == e { to = v2(0.0, if h - s.x < s.y - h { -1.0 } else { 1.0 }) }
+    n = normalize(n + mul(mul(ax, x2(to)) + mul(ay, y2(to)), smoothstep(gap + 0.0035, gap, e) * near * 0.75))
+    let px = abs(x2(at)) * size
+    let py = y2(at) * size
+    let pin = min(min(length2(v2(px, py - size * 0.965 + 0.012)), length2(v2(px - size * 0.42, py - size * 0.24))), length2(v2(px, py + size * 0.48)))
+    let ps = sat((0.0052 - pin) / max(g.px, 0.0006) + 0.5) * sat(1.3 - g.px * 160.0) * step(size, 0.15) * step(0.10, size)
+    c = mix3(c, v3(0.48, 0.47, 0.45), ps * 0.8)
+    r = mix(r, 0.7, ps)
+    let felt = mul(v3(1.0, 0.97, 0.92), 0.19 * (0.55 + 0.75 * n4(g, v3(x2(uv()) / 21.0, h / 2.1, 4.0), 1.0).w) * mix(0.60, 0.50, smoothstep(0.007, 0.032, g.px)))
+    c = mix3(mul(felt, 0.35 + 0.65 * sat(e / gap)), c, cover) * tint()
+    finish(g, lit(g, c, mix(0.95, r, cover), 0.0, m1().z * cover, n, ambient(), 0.0), 1.0)
+}
+
+/// The ground: colours of the aerial photograph with grain, concrete near the pad.
+pub fn ground() {
+    let g = here()
+    let p = own() - v3(0.0, 0.0, 1.95)
+    let n2 = n4(g, mul(p, 0.4), 0.4).x
+    let n3 = n4(g, mul(p, 0.011), 0.011).y
+    let na = n4(g, mul(p, 1.9), 1.9).z
+    let n5 = n4(g, mul(p, 0.12), 0.12).x
+    let nb = n4(g, mul(p, 0.05) + all3(11.0), 0.05).z
+    let nz = n4(g, mul(p, 0.13), 0.13).y
+    let near = sat(1.5 - g.px * 9.0)
+    let grit = mix(0.5, n4(g, mul(p, 9.0), 9.0).w, near)
+    let jx = abs(fract(x2(uv()) / 6.0) - 0.5)
+    let jy = abs(fract(y2(uv()) / 6.0) - 0.5)
+    let joint = max(step(jx, 0.004), step(jy, 0.004)) * sat(1.3 - wide(x2(uv())) * 3.0)
+    let zone = rg(length2(xy(p)) + (nb - 0.5) * 90.0, 44.0, 58.0, 0.0, 1.0)
+    let conc = mul(mix3(v3(0.344, 0.315, 0.262), v3(0.279, 0.249, 0.200), rg(n2, 0.36, 0.64, 0.0, 1.0)), 0.93 + 0.14 * grit)
+    let cal = mul(mix3(v3(0.345, 0.271, 0.195), v3(0.251, 0.181, 0.109), rg(nz, 0.38, 0.62, 0.0, 1.0)), 0.88 + 0.24 * grit)
+    // tracks of wheels in two directions
+    let t1 = n4(g, v3((0.9135 * x(p) - 0.4067 * y(p)) * 0.027, (0.4067 * x(p) + 0.9135 * y(p)) * 0.93, 0.0), 0.93).x
+    let t2 = n4(g, v3((0.5299 * x(p) + 0.8480 * y(p)) * 0.023, (-0.8480 * x(p) + 0.5299 * y(p)) * 0.81, 5.0), 0.81).y
+    let track = max(rg(t1, 0.55, 0.68, 0.0, 1.0), rg(t2, 0.55, 0.68, 0.0, 1.0)) * rg(nb, 0.40, 0.55, 1.0, 0.25)
+    let cc = mix3(conc, cal, zone)
+    cc = mix3(cc, v3(0.11, 0.09, 0.07), joint * 0.75 * (1.0 - zone))
+    cc = mix3(cc, v3(0.43, 0.395, 0.34), rg(nb, 0.57, 0.66, 0.0, 0.62))
+    cc = mix3(cc, v3(0.165, 0.118, 0.075), rg(nz, 0.57, 0.74, 0.0, 0.58))
+    cc = mix3(cc, v3(0.155, 0.120, 0.085), track * 0.42)
+    // two aerial pictures, the nearer one fades out at its edge
+    let u = v2(y(p) / 3072.0 + 0.5, x(p) / 3072.0 + 0.5)
+    let edge = min(min(x2(u), y2(u)), min(1.0 - x2(u), 1.0 - y2(u)))
+    let air = mix3(from_high(v2(y(p) / 16384.0 + 0.5, x(p) / 16384.0 + 0.5)), from_air(u), smoothstep(0.0, 0.1, edge))
+    air = mul(power3(air, all3(1.15)), 0.74)
+    let green = rg(dot(air, v3(0.3, 0.6, 0.1)), 0.20, 0.10, 0.0, 1.0) * sat(1.3 - g.px * 16.0)
+    let tuft = rg(na * 0.5 + n5 * 0.3 + grit * 0.2, 0.42, 0.58, 0.0, 1.0)
+    let c = mul(air, (0.80 + 0.40 * grit) * mix(1.0, mix(1.32, 0.56, tuft), green) * (0.80 + 0.40 * n2) * (0.90 + 0.20 * na))
+    c = mix3(c, cc, x(tint()))
+    c = mix3(c, scaled(c, 0.74, 0.71, 0.66), rg(n3, 0.35, 0.65, 0.0, 0.25) * x(tint()))
+    finish(g, lit(g, c, m0().w, 0.0, 0.5, bump(normalize(facing()), (na * 0.06 + grit * 0.010) * near), ambient(), 0.0), 1.0)
+}
+
+/// Share of a pixel, `f` wide, that bars of width `l` cover.
+fn barred(a: f32, f: f32, l: f32) -> f32 {
+    let p = a - f * 0.5
+    let q = a + f * 0.5
+    sat((floor(q) * l + min(fract(q), l) - floor(p) * l - min(fract(p), l)) / f)
+}
+/// Gratings let the light through. The share of the pixel that the bars cover is exact at every distance; the bars are as deep as the gaps are wide, so that a grating closes when seen from the side.
+pub fn grating() {
+    let g = here()
+    let n = mul(normalize(facing()), if front() { 1.0 } else { -1.0 })
+    let u = x(own()) * 30.0
+    let v = y(own()) * 10.0
+    let a = 1.0 - (1.0 - barred(u, max(wide(u), 1e-4), 0.3)) * (1.0 - barred(v, max(wide(v), 1e-4), 0.16)) * smoothstep(0.04, 0.8, abs(dot(n, mul(xyz(eye()) - g.w, 1.0 / g.d))))
+    finish(g, lit(g, xyz(m0()) * tint(), m0().w, m1().x, m1().z, n, ambient(), 0.0), a)
+}
+pub fn leaf() {
+    let g = here()
+    let n = mul(normalize(facing()), if front() { 1.0 } else { -1.0 })
+    finish(g, lit(g, mix3(xyz(m0()), xyz(m3()), x2(uv())) * tint(), m0().w, m1().x, m1().z, n, ambient(), 0.55), 1.0)
+}
+
+/// Crumpled foil: every cell of a grid of random points is a small flat face with a direction of its own.
+fn facet(p: simd<f32, 4>) -> simd<f32, 4> {
+    let i = floor3(p)
+    let f = p - i
+    let id = i
+    let far = all3(0.0)
+    let best: f32 = 9.0
+    for a in 0..3u32 { for b in 0..3u32 { for c in 0..3u32 {
+        let o = v3(a.to_f32() - 1.0, b.to_f32() - 1.0, c.to_f32() - 1.0)
+        let q = i + o
+        let r = o + v3(cell3(q), cell3(q + all3(31.7)), cell3(q + all3(71.3))) - f
+        let d = dot(r, r)
+        if d < best {
+            best = d
+            id = q
+            far = r
+        }
+    } } }
+    mul(v3(cell3(id + all3(5.1)), cell3(id + all3(47.9)), cell3(id + all3(91.7))) - all3(0.5), 0.7) + far
+}
+/// Surfaces with patterns along their own coordinates.
+pub fn pattern() {
+    let g = here()
+    let k = (m1().y + 0.5).to_i32()
+    let n = normalize(facing())
+    let c = xyz(m0()) * tint()
+    let o = c
+    let r = m0().w
+    let h: f32 = 0.0
+    let u = x2(uv())
+    let v = y2(uv())
+    let fx = wide(u)
+    if k == 10 {
+        // panels with joints and rust
+        let e = u * 20.0 + 0.5
+        let tone = fract(sin(floor(e) * 12.98 + step(v, 0.40) * 7.7) * 43758.5)
+        let joint = rg(abs(fract(e) - 0.5), 0.455, 0.5, 0.0, 0.55)
+        let b = n4(g, own_by(2.7, 2.7, 1.08), 2.7).x
+        let heat = 0.4 * sat(rg(n1(g, 0.95).y, 0.48, 0.68, 0.0, 0.62) * rg(b, 0.34, 0.62, 0.3, 1.0) + joint * rg(b, 0.3, 0.6, 0.2, 1.0))
+        c = mix3(mul(c, 0.84 + 0.28 * tone), v3(0.42, 0.355, 0.285), heat)
+        r += 0.05 - 0.10 * tone + heat * 0.10
+    } else if k == 11 { h = sin(v * 10.05) * 0.004 }
+    else if k == 12 {
+        let e = min((0.5 - abs(u - 0.5)) * 3.6, (0.5 - abs(v - 0.5)) * 1.2)
+        let b = n1(g, 0.55).y
+        let rust = rg(e + (n1(g, 3.4).x - 0.5) * 0.55, -0.02, 0.27, 1.0, 0.0) * rg(b, 0.3, 0.6, 0.45, 1.0)
+        let drip = rg(n4(g, own_by(3.9, 3.9, 0.33), 3.9).z, 0.54, 0.74, 0.0, 0.55) * rg(v, 0.1, 1.0, 0.25, 1.0)
+        c = mix3(c, scaled(o, 0.66, 0.645, 0.63), rg(b, 0.40, 0.66, 0.0, 0.6))
+        c = mix3(c, scaled(o, 0.74, 0.55, 0.36), drip)
+        c = mix3(c, mul(o, 1.28), rg(n4(g, own_by(0.99, 0.99, 0.55) + all3(7.0), 0.99).x, 0.52, 0.68, 0.0, 0.55))
+        c = mix3(c, v3(0.33, 0.20, 0.105), rust * 0.85)
+        h = n1(g, 14.0).w * 0.002 * sat(1.5 - g.px * 42.0)
+    } else if k == 13 {
+        // engine bell: cooling channels and colours of heat
+        let groove = rg(abs(fract(u * m2().w) - 0.5), 0.30, 0.46, 0.0, 1.0) * sat(1.6 - fx * m2().w * 2.0)
+        let w = v / m3().w + (n1(g, 1.7).x - 0.5) * 0.22
+        let st = rg(n4(g, v3(u * 46.0, v * 0.8, 1.0), 6.0).y, 0.42, 0.72, 0.0, 1.0)
+        c = mix3(c, scaled(o, 0.62, 0.55, 0.60), rg(w, 0.12, 0.42, 0.0, 1.0))
+        c = mix3(c, v3(0.10, 0.076, 0.088), rg(w, 0.44, 0.6, 0.0, 0.75))
+        c = mix3(c, v3(0.055, 0.05, 0.056), rg(w, 0.62, 0.8, 0.0, 0.85))
+        c = mix3(c, mul(o, 0.34), st * 0.2)
+        c = mix3(c, v3(0.42, 0.39, 0.36), rg(v, 0.045, 0.02, 0.0, 0.7))
+        c = mix3(c, v3(0.02, 0.017, 0.015), groove * 0.24)
+        r += st * 0.1
+    } else if k == 14 {
+        // brushed metal
+        let q = n4(g, v3(u * 420.0, v * 1.2, 1.0), 60.0).w
+        let f = sat(1.4 - fx * 420.0 * 1.2)
+        r += rg(q, 0.3, 0.7, -0.08, 0.08) * f
+        h = q * 0.0009 * f
+    } else if k == 15 {
+        c = mix3(c, v3(0.09, 0.06, 0.04), step(abs(fract(u * 132.0) - 0.5), 0.07) * step(abs(fract(v * 34.0) - 0.5), 0.112) * sat(2.0 - fx * 132.0 * 4.0))
+    } else if k == 17 {
+        let q = mul(own(), 14.0)
+        c = mix3(c, v3(0.34, 0.32, 0.28), step(0.86, cell3(floor3(q))) * step(length(fract3(q) - all3(0.5)), 0.2) * 0.8 * sat(1.6 - g.px * 40.0))
+    }
+    if m2().x + m2().y > 0.0 {
+        let q = rg(n4(g, mul(own(), m2().z) + all3(3.7), m2().z).w, 0.3, 0.7, 0.0, 1.0)
+        c = mul(c, 1.0 - m2().x * q)
+        r += mix(-m2().y, m2().y, q)
+    }
+    n = bump(n, h)
+    if k == 16 {
+        let s = m1().w
+        let f = sat(1.6 - g.px * s * 2.5)
+        if f > 0.0 { n = normalize(n + turned(mul(facet(mul(own(), s) + mul(xyz(n4(g, mul(own(), s * 0.55), s)) - all3(0.5), 1.1)), m2().w * f))) }
+    }
+    finish(g, lit(g, c, r, m1().x, m1().z, n, ambient(), 0.0), 1.0)
+}

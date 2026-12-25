@@ -1,0 +1,1 @@
+Package { name: "shade", entry: "shade.main" }
