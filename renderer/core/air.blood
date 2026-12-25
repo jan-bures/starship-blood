@@ -1,0 +1,558 @@
+// The air, the Earth below and the sky above. Lengths in kilometres where nothing else is said.
+namespace sh
+
+pub const Re_: f32 = 6371.0
+pub const Rt_: f32 = 6471.0
+pub const PI_: f32 = 3.14159265
+@inline pub fn bR_() -> simd<f32, 4> { v3(5.802e-3, 13.558e-3, 33.1e-3) }
+@inline pub fn aO_() -> simd<f32, 4> { v3(0.650e-3, 1.881e-3, 0.085e-3) }
+pub const gM_: f32 = 0.80
+
+pub fn dith(j: f32, k: f32) -> f32 {
+    fract(j + (k * 0.7548776662))
+}
+pub fn air_at(h: f32, mut r: simd<f32, 4>, mut ms: f32, mut ext: simd<f32, 4>) {
+    let m = exp((-h) / 1.2) * air().mie
+    r = mul(bR_(), exp((-h) / 8.0))
+    ms = 3.996e-3 * m
+    ext = (r + all3(4.40e-3 * m)) + mul(aO_(), max(0.0, 1.0 - (abs(h - 25.0) / 15.0)))
+}
+pub fn way_uv(h: f32, mu: f32) -> simd<f32, 2> {
+    let h_ = h
+    h_ = max(h_, 0.0)
+    let r = Re_ + h_
+    let H = sqrt((Rt_ - Re_) * (Rt_ + Re_))
+    let rho = sqrt(h_ * ((2.0 * Re_) + h_))
+    let d = max(0.0, ((-r) * mu) + sqrt(max(0.0, (((r * r) * mu) * mu) + ((Rt_ - r) * (Rt_ + r)))))
+    let a = Rt_ - r
+    let b = rho + H
+    v2((d - a) / (b - a), rho / H)
+}
+pub fn horizon(h: f32) -> f32 {
+    let r = Re_ + max(h, 0.0)
+    (-sqrt(max(0.0, h * ((2.0 * Re_) + h)))) / r
+}
+pub fn ray_phase(c: f32) -> f32 {
+    0.0596831 * (1.0 + (c * c))
+}
+pub fn mie_phase(c: f32) -> f32 {
+    let g = gM_
+    let k = ((((1.5 * (1.0 - (g * g))) / (2.0 + (g * g))) / 6.2831853) * 0.5) * 2.0
+    ((k * 0.5) * (1.0 + (c * c))) / pow(max(1e-4, (1.0 + (g * g)) - ((2.0 * g) * c)), 1.5)
+}
+pub fn to_ground(h: f32, mu: f32) -> f32 {
+    let b = (Re_ + h) * mu
+    let c = h * ((2.0 * Re_) + h)
+    let q = (b * b) - c
+    if (mu >= 0.0) || (q < 0.0) {
+        return -1.0
+    }
+    c / ((-b) + sqrt(q))
+}
+pub fn to_top(h: f32, mu: f32) -> f32 {
+    let r = Re_ + h
+    let b = r * mu
+    let q = (b * b) + ((Rt_ - r) * (Rt_ + r))
+    if (q < 0.0) { -1.0 } else { ((-b) + sqrt(q)) }
+}
+pub fn sun_at(h: f32, mu: f32) -> simd<f32, 4> {
+    let z_ = horizon(h)
+    let vis = smoothstep(z_ - 0.0048, z_ + 0.0048, mu)
+    if vis <= 0.0 {
+        return all3(0.0)
+    }
+    if h > 100.0 {
+        let r = Re_ + h
+        let q = (((r * r) * mu) * mu) + ((Rt_ - r) * (Rt_ + r))
+        if (mu > 0.0) || (q < 0.0) {
+            return all3(1.0)
+        }
+        let t = ((-r) * mu) - sqrt(q)
+        let r2 = Rt_
+        let m2 = ((r * mu) + t) / r2
+        return mul(four_xyz(look(shot().pics, way_uv(99.9, m2), 0.0)), vis)
+    }
+    mul(four_xyz(look(shot().pics, way_uv(h, max(mu, z_ + 0.0006)), 0.0)), vis)
+}
+pub fn msc(h: f32, mu: f32) -> simd<f32, 4> {
+    four_xyz(look(shot().pics + 1, v2((mu * 0.5) + 0.5, clamp(h / 100.0, 0.0, 1.0)), 0.0))
+}
+pub fn sky_on(mu: f32) -> simd<f32, 4> {
+    mul(four_xyz(look(shot().pics + 2, v2((mu * 0.5) + 0.5, 0.5), 0.0)), air().power)
+}
+pub fn march(h: f32, up: simd<f32, 4>, d: simd<f32, 4>, s: simd<f32, 4>, t0: f32, t1: f32, N: u32, jit: f32, mut Tr: simd<f32, 4>) -> simd<f32, 4> {
+    let r0 = Re_ + h
+    let mu = dot(up, d)
+    let c = dot(d, s)
+    let pr = ray_phase(c)
+    let pm = mie_phase(c)
+    let us = dot(up, s)
+    let L = all3(0.0)
+    Tr = all3(1.0)
+    let k = if (h < 12.0) { 1.8 } else { 1.0 }
+    let a0: f32 = 0.0
+    for i in 0..N {
+        let a1 = pow((i + 1).to_f32() / N.to_f32(), k)
+        let dt = (a1 - a0) * (t1 - t0)
+        let t = t0 + ((t1 - t0) * mix(a0, a1, jit))
+        a0 = a1
+        let q = ((t * t) + (((2.0 * r0) * t) * mu)) + (h * ((2.0 * Re_) + h))
+        let r = sqrt(max((Re_ * Re_) + q, 1.0))
+        let hh = max(0.0, q / (r + Re_))
+        let ms = ((r0 * us) + (t * c)) / r
+        let R = all3(0.0)
+        let X = all3(0.0)
+        let M: f32 = 0.0
+        air_at(hh, mut R, mut M, mut X)
+        let S = ((mul(R, pr) + all3(M * pm)) * sun_at(hh, ms)) + ((R + all3(M)) * msc(hh, ms))
+        let E = exp3(mul(mul(X, -1.0), dt))
+        L = L + (((Tr * S) * (all3(1.0) - E)) / max3(X, all3(1e-9)))
+        Tr = Tr * E
+    }
+    mul(L, air().power)
+}
+pub fn h13(p: simd<f32, 4>) -> f32 {
+    let p_ = p
+    p_ = fract3(mul(p_, 0.1031))
+    p_ = p_ + all3(dot(p_, zyx(p_) + all3(31.32)))
+    fract((x(p_) + y(p_)) * z(p_))
+}
+/// Corner `o` of the cell `i`. The rounding is for the compiler: it would work out the same corner in another way for every cell, and where its number is close to 0 or 1 the neighbours then disagree, which gives an edge in the clouds.
+@inline fn corner(i: simd<f32, 4>, o: simd<f32, 4>) -> f32 { h13(floor3((i + o) + all3(0.5))) }
+pub fn grain(x_: simd<f32, 4>) -> f32 {
+    let i = floor3(x_)
+    let w = fract3(x_)
+    let u = (w * w) * (all3(3.0) - mul(w, 2.0))
+    mix(mix(mix(corner(i, all3(0.0)), corner(i, v3(1.0, 0.0, 0.0)), x(u)), mix(corner(i, v3(0.0, 1.0, 0.0)), corner(i, v3(1.0, 1.0, 0.0)), x(u)), y(u)), mix(mix(corner(i, v3(0.0, 0.0, 1.0)), corner(i, v3(1.0, 0.0, 1.0)), x(u)), mix(corner(i, v3(0.0, 1.0, 1.0)), corner(i, all3(1.0)), x(u)), y(u)), z(u))
+}
+pub fn crate(ro: simd<f32, 4>, rd: simd<f32, 4>, lo: simd<f32, 4>, hi: simd<f32, 4>) -> simd<f32, 2> {
+    let a = (lo - ro) / rd
+    let b = (hi - ro) / rd
+    let m = min3(a, b)
+    let n = max3(a, b)
+    v2(max(max(x(m), y(m)), z(m)), min(min(x(n), y(n)), z(n)))
+}
+pub fn near_land(r: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>, mut dt: f32) -> simd<f32, 4> {
+    let N = region_size()
+    let x_ = r * N
+    let px = max(length2(dx * N), length2(dy * N))
+    let mg = smoothstep(0.75, 0.22, px)
+    dt = 0.0
+    let s = four_xyz(look_wide(shot().pics + 7, r, dx, dy))
+    if mg <= 0.0 {
+        return s
+    }
+    let w = all2(0.0)
+    let a: f32 = 0.62
+    let f: f32 = 0.55
+    let n: f32 = 0.0
+    for i in 0..5u32 {
+        let k = smoothstep(0.55, 0.25, px * f)
+        w = w + mul2(v2(grain(v3(x2(mul2(x_, f)), y2(mul2(x_, f)), 3.1)), grain(v3(x2(mul2(x_, f) + all2(57.3)), y2(mul2(x_, f) + all2(57.3)), 8.7))) - all2(0.5), k * a)
+        if i > 0 {
+            n += (k * a) * (grain(v3(x2(mul2(mul2(x_, f), 1.3) + all2(19.7)), y2(mul2(mul2(x_, f), 1.3) + all2(19.7)), 5.5)) - 0.5)
+        }
+        a = a * 0.60
+        f = f * 2.07
+    }
+    x_ = x_ + mul2(w, 1.9)
+    dt = n * mg
+    x_ = x_ - all2(0.5)
+    let i = floor2(x_)
+    let g = x_ - i
+    let g2 = g * g
+    let g3 = g2 * g
+    let w0 = mul2(((all2(1.0) - mul2(g, 3.0)) + mul2(g2, 3.0)) - g3, 1.0 / 6.0)
+    let w1 = mul2((all2(4.0) - mul2(g2, 6.0)) + mul2(g3, 3.0), 1.0 / 6.0)
+    let w3 = mul2(g3, 1.0 / 6.0)
+    let w2 = ((all2(1.0) - w0) - w1) - w3
+    let a0 = w0 + w1
+    let a1 = w2 + w3
+    let p0 = ((i - all2(0.5)) + (w1 / a0)) / N
+    let p1 = ((i + all2(1.5)) + (w3 / a1)) / N
+    let b = mul(mul(four_xyz(look(shot().pics + 7, p0, 0.0)), x2(a0)) + mul(four_xyz(look(shot().pics + 7, v2(x2(p1), y2(p0)), 0.0)), x2(a1)), y2(a0)) + mul(mul(four_xyz(look(shot().pics + 7, v2(x2(p0), y2(p1)), 0.0)), x2(a0)) + mul(four_xyz(look(shot().pics + 7, p1, 0.0)), x2(a1)), y2(a1))
+    mix3(s, mul(b, 1.0 - (0.5 * dt)), mg)
+}
+pub fn places(e: simd<f32, 4>, gx: simd<f32, 4>, gy: simd<f32, 4>) -> Four {
+    let c = max((x(e) * x(e)) + (y(e) * y(e)), 1e-6)
+    let k = 57.2957795 / 6371000.0
+    let a = v3(dot(air().gx, gx), dot(air().gy, gx), dot(air().gz, gx))
+    let b = v3(dot(air().gx, gy), dot(air().gy, gy), dot(air().gz, gy))
+    four((((x(e) * y(a)) - (y(e) * x(a))) / c) * k, (z(a) / sqrt(c)) * k, (((x(e) * y(b)) - (y(e) * x(b))) / c) * k, (z(b) / sqrt(c)) * k)
+}
+pub fn ground(P: simd<f32, 4>, q0: simd<f32, 2>, gx: simd<f32, 4>, gy: simd<f32, 4>) -> Four {
+    let q = q0
+    let e = v3(dot(air().gx, P), dot(air().gy, P), dot(air().gz, P))
+    let lat = asin(clamp(z(e), -1.0, 1.0)) * 57.2957795
+    let lon = atan2(y(e), x(e)) * 57.2957795
+    let g = v2((lon / 360.0) + 0.5, (lat / 180.0) + 0.5)
+    let r = v2((lon - air().reg_b.z) / (air().reg_b.w - air().reg_b.z), (lat - air().reg_b.x) / (air().reg_b.y - air().reg_b.x))
+    let pl = places(e, gx, gy)
+    let rs = v2(air().reg_b.w - air().reg_b.z, air().reg_b.y - air().reg_b.x)
+    let mx = v2(y(gx), -x(gx))
+    let my = v2(y(gy), -x(gy))
+    let c = four_xyz(look_wide(shot().pics + 3, g, four_xy(pl) / v2(360.0, 180.0), four_zw(pl) / v2(360.0, 180.0)))
+    let sea = smoothstep(0.0, 0.035, z(c) - x(c)) * smoothstep(0.30, 0.16, x(c))
+    let a = mix3(mul(c, 0.9), v3(0.004, 0.011, 0.021), sea)
+    if air().gk.y > 0.0 {
+        let m = min2(r, all2(1.0) - r)
+        let w = smoothstep(0.0, 0.04, min(x2(m), y2(m))) * air().gk.y
+        if w > 0.0 {
+            let dt: f32 = 0.0
+            let s = near_land(r, four_xy(pl) / rs, four_zw(pl) / rs, mut dt)
+            let lm = dot(s, v3(0.3, 0.6, 0.1))
+            let wh = smoothstep(0.20 + (dt * 0.22), 0.48 + (dt * 0.10), lm - (0.9 * (max(x(s), max(y(s), z(s))) - min(x(s), min(y(s), z(s))))))
+            let hz = mul(mul(air().reg_k, 0.8), 1.0 - (0.6 * wh))
+            s = max3(s - hz, all3(0.0)) / (all3(1.0) - hz)
+            s = mix3(s, mul(mul(v3(0.90, 1.0, 1.17), lm), 1.25), wh * 0.9)
+            {
+                let ld = smoothstep(0.0, 0.035, x(s) - y(s)) * (1.0 - wh)
+                s = mix3(s, mix3(all3(dot(s, v3(0.3, 0.6, 0.1))), v3(x(s), max(y(s), x(s) * 0.52), min(z(s), y(s) * 0.72)), 0.80), ld)
+            }
+            let sb = smoothstep(0.010, 0.035, z(s) - x(s)) * smoothstep(0.16, 0.07, x(s))
+            a = mix3(a, mul(s, mix(1.0, 0.55, sb)), w)
+            sea = mix(sea, sb, w)
+        }
+    }
+    if air().gk.x > 1.5 {
+        q = v2((25.99664 - lat) * 111000.0, (lon + 97.15718) * 99930.0)
+    }
+    if air().gk.x > 0.0 {
+        let f = mul2(v2(y2(q), -x2(q)), 1.0 / 131072.0) + all2(0.5)
+        let m = mul2(v2(y2(q), -x2(q)), 1.0 / 16384.0) + all2(0.5)
+        let n = mul2(v2(y2(q), -x2(q)), 1.0 / 3072.0) + all2(0.5)
+        let k = min2(f, all2(1.0) - f)
+        let w = smoothstep(0.0, if (air().gk.y > 0.0) { 0.42 } else { 0.08 }, min(x2(k), y2(k)))
+        if w > 0.0 {
+            let s = four_xyz(look_wide(shot().pics + 6, f, mul2(mx, 1.0 / 131072.0), mul2(my, 1.0 / 131072.0)))
+            let sb = smoothstep(0.0, 0.03, z(s) - (x(s) * 0.95)) * smoothstep(0.17, 0.10, x(s))
+            {
+                let ge = smoothstep(2500.0, 9000.0, y2(q))
+                let sm = mix3(v3(0.010, 0.085, 0.100), v3(0.0046, 0.026, 0.062), smoothstep(5000.0, 34000.0, y2(q)))
+                s = mix3(s, sm, ge * 0.88)
+                sb = max(sb, ge)
+            }
+            s = mul(power3(s, all3(1.15)), 0.74)
+            k = min2(m, all2(1.0) - m)
+            let v = smoothstep(0.0, 0.1, min(x2(k), y2(k)))
+            let s2 = four_xyz(look_wide(shot().pics + 5, m, mul2(mx, 1.0 / 16384.0), mul2(my, 1.0 / 16384.0)))
+            let b2 = smoothstep(0.0, 0.03, z(s2) - (x(s2) * 0.95)) * smoothstep(0.17, 0.10, x(s2))
+            s = mix3(s, mul(power3(s2, all3(1.15)), 0.74), v)
+            sb = mix(sb, b2, v)
+            k = min2(n, all2(1.0) - n)
+            v = smoothstep(0.0, 0.1, min(x2(k), y2(k)))
+            let s3 = four_xyz(look_wide(shot().pics + 4, n, mul2(mx, 1.0 / 3072.0), mul2(my, 1.0 / 3072.0)))
+            s = mix3(s, mul(power3(s3, all3(1.15)), 0.74), v)
+            let tq = smoothstep(0.0, 0.05, min(y(s), z(s)) - x(s))
+            s = s * mix3(all3(1.0), v3(0.50, 0.52, 0.70), tq)
+            a = mix3(a, s, w)
+            sea = mix(sea, sb, w)
+        }
+    }
+    four(x(a), y(a), z(a), sea)
+}
+pub fn wisps(p: simd<f32, 2>) -> f32 {
+    let p_ = p
+    let s: f32 = 0.0
+    let a: f32 = 0.5
+    for i in 0..6u32 {
+        s += a * grain(v3(x2(p_), y2(p_), 3.7 * i.to_f32()))
+        p_ = v2((1.6 * x2(p_)) - (1.2 * y2(p_)), (1.2 * x2(p_)) + (1.6 * y2(p_))) + all2(3.1)
+        a = a * 0.52
+    }
+    s
+}
+pub fn cirrus(d: simd<f32, 4>, mu: f32, cs: f32) -> Four {
+    if ((air().cir <= 0.0) || (air().height > 9.0)) || (mu < 0.01) {
+        return four(0.0, 0.0, 0.0, 0.0)
+    }
+    let t = 9.5 - air().height
+    let r0 = Re_ + air().height
+    let b = r0 * mu
+    let c = (-t) * ((2.0 * r0) + t)
+    t = (-b) + sqrt((b * b) - c)
+    let q = mul2(air().q, 0.001) + mul2(xy(d), t)
+    let w = mul2(v2(wisps(mul2(q, 0.06)), wisps(mul2(q, 0.06) + all2(40.0))), 9.0)
+    let e = v2(dot2(q, v2(0.35, 0.94)), dot2(q, v2(-0.94, 0.35)))
+    let n = wisps(v2(x2(e) * 0.05, y2(e) * 0.30) + mul2(w, 0.16))
+    let cov = smoothstep(0.30, 0.72, wisps(mul2(q, 0.025) + all2(7.0)))
+    let a = (smoothstep(0.46, 0.92, n) * cov) * air().cir
+    a = a * exp((-t) / 140.0)
+    let Ls = mul(sun_at(9.5, dot(air().up, air().sun)), air().power)
+    let l = mul(Ls, (0.10 + (0.9 * mie_phase(cs))) + 0.06) + mul(sky_on(dot(air().up, air().sun)), 0.22)
+    four(x(l), y(l), z(l), a)
+}
+pub fn stars(d: simd<f32, 4>) -> simd<f32, 4> {
+    let c = all3(0.0)
+    for k in 0..2u32 {
+        let p = mul(d, if (k == 0) { 190.0 } else { 420.0 })
+        let i = floor3(p)
+        let h = h13(i + all3(k.to_f32() * 71.0))
+        if h > 0.986 {
+            let f = (fract3(p) - all3(0.5)) - mul(v3(h13(i + all3(3.0)), h13(i + all3(7.0)), h13(i + all3(13.0))) - all3(0.5), 0.5)
+            let m = (pow(h13(i + all3(23.0)), 7.0) * 1.6) + 0.05
+            c = c + mul(mix3(v3(1.0, 0.82, 0.62), v3(0.72, 0.84, 1.0), h13(i + all3(31.0))), m * exp((-dot(f, f)) * 60.0))
+        }
+    }
+    mul(c, air().star)
+}
+pub fn heaven(d: simd<f32, 4>, mu: f32, jit: f32, N: u32) -> simd<f32, 4> {
+    let t1 = to_top(air().height, mu)
+    let t0: f32 = 0.0
+    if air().height > 100.0 {
+        let r = Re_ + air().height
+        let q = (((r * r) * mu) * mu) + ((Rt_ - r) * (Rt_ + r))
+        if (mu > 0.0) || (q < 0.0) {
+            t1 = -1.0
+        } else {
+            t0 = ((-r) * mu) - sqrt(q)
+        }
+    }
+    let Tr = all3(1.0)
+    let L = all3(0.0)
+    if t1 > t0 {
+        L = march(air().height, air().up, d, air().sun, t0, t1, N, jit, mut Tr)
+    }
+    let cs = dot(d, air().sun)
+    let ci = cirrus(d, mu, cs)
+    L = mix3(L, four_xyz(ci), ci.w)
+    let ang = acos(clamp(cs, -1.0, 1.0))
+    if air().disc > 0.0 {
+        let D = smoothstep(0.00475, 0.00445, ang)
+        L = L + mul(mul(mul(mul(mul(Tr, D), air().disc), 2200.0), 0.55 + (0.45 * sqrt(max(0.0, 1.0 - ((ang * ang) / 2.25e-5))))), 1.0 - (ci.w * 0.7))
+    }
+    if air().star > 0.0 {
+        L = L + (stars(d) * Tr)
+        if (air().height > 60.0) && (mu < 0.0) {
+            let ht = ((Re_ + air().height) * sqrt(1.0 - (mu * mu))) - Re_
+            L = L + mul(mul(mul(v3(0.10, 0.26, 0.12), exp(-pow((ht - 93.0) / 5.5, 2.0))) + mul(mul(v3(0.05, 0.09, 0.06), exp((-max(ht - 20.0, 0.0)) / 26.0)), smoothstep(0.0, 20.0, ht)), air().star), 0.22)
+        }
+    }
+    L
+}
+pub fn cloudShade(q: simd<f32, 2>, ms: f32) -> f32 {
+    if (air().sm_on < 0.5) || (length2(q) > 6000.0) {
+        return 1.0
+    }
+    let e = (v3(x2(q), y2(q), 0.0) - air().sm_lo) / air().sm_sz
+    let d = air().sun / air().sm_sz
+    let a = mul(e, -1.0) / d
+    let b = (all3(1.0) - e) / d
+    let m = min3(a, b)
+    let n = max3(a, b)
+    let t0 = max(max(max(x(m), y(m)), z(m)), 0.0)
+    let t1 = min(min(x(n), y(n)), z(n))
+    if t1 < t0 {
+        return 1.0
+    }
+    let od = vol(shot().shade, clamp3(e + mul(d, t0), all3(0.004), all3(0.996)) * air().sm_k).x
+    max(exp(-od), 0.16 / (1.0 + 0.1 * od))
+}
+pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32, 4>) -> simd<f32, 4> {
+    let r0 = Re_ + air().height
+    let P = normalize(mul(air().up, r0) + mul(d, t))
+    let fl = 1000.0 * t
+    let dn = min(dot(d, P), -1e-4)
+    let gx = mul(ddx - mul(d, dot(ddx, P) / dn), fl)
+    let gy = mul(ddy - mul(d, dot(ddy, P) / dn), fl)
+    let q = air().q + mul2(mul2(xy(d), t), 1000.0)
+    let a = ground(P, q, gx, gy)
+    let ms = dot(P, air().sun)
+    let Es = mul(mul(mul(sun_at(0.0, ms), air().power), max(0.0, ms)), cloudShade(q, ms))
+    let Ek = sky_on(ms)
+    let c = mul(four_xyz(a), 1.0 / PI_) * (Es + Ek)
+    if a.w > 0.0 {
+        let nv = max(0.001, dot(P, mul(d, -1.0)))
+        let H = normalize(air().sun - d)
+        let nh = max(0.0, dot(P, H))
+        let rg: f32 = 0.024
+        let D = rg / (PI_ * pow(((nh * nh) * (rg - 1.0)) + 1.0, 2.0))
+        let F0: f32 = 0.02
+        let F = F0 + (((1.0 - F0) * pow(1.0 - nv, 5.0)) * 0.8)
+        let Fh = F0 + ((1.0 - F0) * pow(1.0 - max(0.0, dot(H, mul(d, -1.0))), 5.0))
+        let rd = reflect(d, P)
+        rd = normalize(rd + mul(P, 0.10))
+        let rz = max(0.02, dot(rd, air().up))
+        let az = (atan2(y(rd), x(rd)) / 6.2831853) + 0.5
+        let sk = all3(0.0)
+        // waves lean every way: the sky comes smeared, widest to the sides
+        for k in 0..14u32 {
+            let fk = k.to_f32() * 0.5
+            sk = sk + sky_low(v2(az + ((mod(k.to_f32() * 5.0, 14.0) - 6.5) * 0.014), (asin(min(0.98, (rz * (0.7 + (0.1 * fk))) + (0.045 * fk))) / PI_) + 0.5))
+        }
+        sk = mul(sk, 1.0 / 14.0)
+        c = mix3(c, (mul(c, 1.0 - F) + mul(sk, F)) + mul(mul(mul(mul(mul(mul(mul(Es, 1.0 / max(ms, 0.02)), step(0.0, ms)), D), Fh), 0.25), 1.0 / max(nv, 0.06)), min(1.0, nv * 12.0)), a.w)
+    }
+    if air().gk.z > 0.0 {
+        let e = v3(dot(air().gx, P), dot(air().gy, P), dot(air().gz, P))
+        let r = v2(((atan2(y(e), x(e)) * 57.29578) - air().reg_b.z) / (air().reg_b.w - air().reg_b.z), ((asin(z(e)) * 57.29578) - air().reg_b.x) / (air().reg_b.y - air().reg_b.x))
+        let nl = places(e, gx, gy)
+        let n = four_xyz(look_wide(shot().pics + 8, r, four_xy(nl) / v2(air().reg_b.w - air().reg_b.z, air().reg_b.y - air().reg_b.x), four_zw(nl) / v2(air().reg_b.w - air().reg_b.z, air().reg_b.y - air().reg_b.x)))
+        c = c + mul(mul(power3(max3(n - all3(0.03), all3(0.0)), all3(1.5)) * v3(1.0, 0.80, 0.54), air().gk.z), smoothstep(0.02, -0.10, ms))
+    }
+    c
+}
+pub fn haze(d: simd<f32, 4>, D: f32, j: f32, mut Tr: simd<f32, 4>) -> simd<f32, 4> {
+    Tr = all3(1.0)
+    if air().height >= 60.0 {
+        return all3(0.0)
+    }
+    march(air().height, air().up, d, air().sun, 0.0, D * 0.001, 4, j, mut Tr)
+}
+pub fn beyond(d: simd<f32, 4>, ddx: simd<f32, 4>, ddy: simd<f32, 4>, j: f32) -> simd<f32, 4> {
+    let mu = dot(air().up, d)
+    let Tr = all3(0.0)
+    let L = all3(0.0)
+    let c = all3(0.0)
+    {
+        let t = to_ground(air().height, mu)
+        if t > 0.0 {
+            let t0: f32 = 0.0
+            if air().height > 100.0 {
+                let r = Re_ + air().height
+                t0 = max(0.0, ((-r) * mu) - sqrt(max(0.0, (((r * r) * mu) * mu) + ((Rt_ - r) * (Rt_ + r)))))
+            }
+            c = earth(d, mu, t, ddx, ddy)
+            L = march(air().height, air().up, d, air().sun, t0, t, 16, j, mut Tr)
+            let dn = smoothstep(0.10, 0.55, -mu) * max(air().clr, smoothstep(100.0, 200.0, air().height))
+            c = (c * mix3(Tr, sqrt3(Tr), dn)) + mul(L, mix(1.0, 0.50, dn))
+        } else {
+            c = heaven(d, mu, j, 24)
+        }
+    }
+    min3(c, all3(6e4))
+}
+pub fn table_way(uv: simd<f32, 2>) -> Four {
+    let H = sqrt((Rt_ - Re_) * (Rt_ + Re_))
+    let rho = H * y2(uv)
+    let r = sqrt((rho * rho) + (Re_ * Re_))
+    let h = (rho * rho) / (r + Re_)
+    let a = Rt_ - r
+    let b = rho + H
+    let d = a + (x2(uv) * (b - a))
+    let mu = if (d < 1e-4) { 1.0 } else { clamp((((H * H) - (rho * rho)) - (d * d)) / ((2.0 * r) * d), -1.0, 1.0) }
+    let s = all3(0.0)
+    let N: u32 = 80
+    let dt = d / N.to_f32()
+    for i in 0..N {
+        let t = (i.to_f32() + 0.5) * dt
+        let q = ((t * t) + (((2.0 * r) * t) * mu)) + (h * ((2.0 * Re_) + h))
+        let rr = sqrt(max(1.0, (Re_ * Re_) + q))
+        let R = all3(0.0)
+        let X = all3(0.0)
+        let M: f32 = 0.0
+        air_at(max(0.0, q / (rr + Re_)), mut R, mut M, mut X)
+        s = s + mul(X, dt)
+    }
+    four(x(exp3(mul(s, -1.0))), y(exp3(mul(s, -1.0))), z(exp3(mul(s, -1.0))), 1.0)
+}
+pub fn table_many(uv: simd<f32, 2>) -> Four {
+    let h = max(0.002, (((y2(uv) * 32.0) - 0.5) / 31.0) * 100.0)
+    let ms = ((((x2(uv) * 32.0) - 0.5) / 31.0) * 2.0) - 1.0
+    let up = v3(0.0, 0.0, 1.0)
+    let s = v3(sqrt(max(0.0, 1.0 - (ms * ms))), 0.0, ms)
+    let L2 = all3(0.0)
+    let F = all3(0.0)
+    let N: u32 = 64
+    for i in 0..N {
+        let z_ = 1.0 - ((2.0 * (i.to_f32() + 0.5)) / N.to_f32())
+        let p = 2.399963 * i.to_f32()
+        let q = sqrt(1.0 - (z_ * z_))
+        let d = v3(q * cos(p), q * sin(p), z_)
+        let g = to_ground(h, z_)
+        let t1 = if (g > 0.0) { g } else { to_top(h, z_) }
+        let dt = t1 / 24.0
+        let r0 = Re_ + h
+        let T = all3(1.0)
+        let l = all3(0.0)
+        let f = all3(0.0)
+        for k in 0..24u32 {
+            let t = (k.to_f32() + 0.5) * dt
+            let w = ((t * t) + (((2.0 * r0) * t) * z_)) + (h * ((2.0 * Re_) + h))
+            let r = sqrt(max(1.0, (Re_ * Re_) + w))
+            let hh = max(0.0, w / (r + Re_))
+            let m = ((r0 * ms) + (t * dot(d, s))) / r
+            let R = all3(0.0)
+            let X = all3(0.0)
+            let M: f32 = 0.0
+            air_at(hh, mut R, mut M, mut X)
+            let S = R + all3(M)
+            let E = exp3(mul(mul(X, -1.0), dt))
+            let I = (all3(1.0) - E) / max3(X, all3(1e-9))
+            l = l + ((mul(T * S, 0.0795775) * sun_at(hh, m)) * I)
+            f = f + ((T * S) * I)
+            T = T * E
+        }
+        if g > 0.0 {
+            let m = ((r0 * ms) + (g * dot(d, s))) / Re_
+            l = l + mul(mul(mul(T * sun_at(0.0, m), max(0.0, m)), 0.15), 1.0 / PI_)
+        }
+        L2 = L2 + l
+        F = F + f
+    }
+    L2 = mul(L2, 1.0 / N.to_f32())
+    F = mul(F, 1.0 / N.to_f32())
+    four(x(L2 / (all3(1.0) - min3(F, all3(0.97)))), y(L2 / (all3(1.0) - min3(F, all3(0.97)))), z(L2 / (all3(1.0) - min3(F, all3(0.97)))), 1.0)
+}
+pub fn table_sky(uv: simd<f32, 2>) -> Four {
+    let ms = (x2(uv) * 2.0) - 1.0
+    let up = v3(0.0, 0.0, 1.0)
+    let s = v3(sqrt(max(0.0, 1.0 - (ms * ms))), 0.0, ms)
+    let E = all3(0.0)
+    let N: u32 = 96
+    for i in 0..N {
+        let z_ = sqrt((i.to_f32() + 0.5) / N.to_f32())
+        let p = 2.399963 * i.to_f32()
+        let q = sqrt(1.0 - (z_ * z_))
+        let d = v3(q * cos(p), q * sin(p), z_)
+        let Tr = all3(0.0)
+        E = E + mul(mul(march(0.01, up, d, s, 0.0, to_top(0.01, z_), 24, 0.5, mut Tr), PI_), 1.0 / N.to_f32())
+    }
+    four(x(mul(E, 1.0 / air().power)), y(mul(E, 1.0 / air().power)), z(mul(E, 1.0 / air().power)), 1.0)
+}
+pub fn hash_tile(p: simd<f32, 4>, n: f32, s: f32) -> f32 {
+    let p_ = p
+    p_ = mod3(p_, n)
+    h13(p_ + all3(s))
+}
+pub fn hash3_tile(p: simd<f32, 4>, n: f32) -> simd<f32, 4> {
+    v3(hash_tile(p, n, 3.1), hash_tile(p, n, 17.7), hash_tile(p, n, 41.3))
+}
+pub fn puffy(x_: simd<f32, 4>, n: f32) -> f32 {
+    let x__ = x_
+    x__ = mul(x__, n)
+    let i = floor3(x__)
+    let f = fract3(x__)
+    let d: f32 = 9.0
+    for a in 0..3u32 {
+        for b in 0..3u32 {
+            for c in 0..3u32 {
+                let o = v3(a.to_f32(), b.to_f32(), c.to_f32()) - all3(1.0)
+                let r = (o + hash3_tile(i + o, n)) - f
+                d = min(d, dot(r, r))
+            }
+        }
+    }
+    clamp(1.0 - (d * 1.15), 0.0, 1.0)
+}
+pub fn waves(x_: simd<f32, 4>, n: f32) -> f32 {
+    let x__ = x_
+    x__ = mul(x__, n)
+    let i = floor3(x__)
+    let f = fract3(x__)
+    let u = ((f * f) * f) * ((f * (mul(f, 6.0) - all3(15.0))) + all3(10.0))
+    let r: f32 = 0.0
+    for k in 0..8u32 {
+        let o = v3((k % 2).to_f32(), ((k / 2) % 2).to_f32(), (k / 4).to_f32())
+        let g = mul(hash3_tile(i + o, n), 2.0) - all3(1.0)
+        let w = blend3(all3(1.0) - u, u, o)
+        r += ((x(w) * y(w)) * z(w)) * dot(g, f - o)
+    }
+    r
+}
+pub fn billows(p: simd<f32, 4>) -> Four {
+    let a = ((puffy(p, 4.0) * 0.6) + (puffy(p, 8.0) * 0.28)) + (puffy(p, 16.0) * 0.12)
+    let b = ((puffy(p, 8.0) * 0.5) + (puffy(p, 16.0) * 0.32)) + (puffy(p, 32.0) * 0.18)
+    let c = (((waves(p, 4.0) * 0.5) + (waves(p, 8.0) * 0.3)) + (waves(p, 16.0) * 0.2)) + (waves(p, 32.0) * 0.12)
+    four(a, b, (c * 0.9) + 0.5, (puffy(p, 16.0) * 0.6) + (puffy(p, 32.0) * 0.4))
+}

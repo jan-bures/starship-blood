@@ -1,0 +1,136 @@
+// Surfaces: a metal and a plastic, each complete in itself, mixed by `metal`. GGX microfacets with the light
+// that bounces between them put back (Turquin 2019), sampled by the normals that are visible (Eto and Tokuyoshi 2023).
+namespace sh
+
+/// A surface point as the light sees it. `a` and `b`: the mirror part reflects f0 * a + b of the light from this side.
+pub struct Surf {
+    /// Normal for the mirror part, and `m` for scattering; `g` is the normal without bumps.
+    pub n: simd<f32, 4>
+    pub m: simd<f32, 4>
+    pub g: simd<f32, 4>
+    pub v: simd<f32, 4>
+    pub base: simd<f32, 4>
+    pub alpha: f32
+    pub metal: f32
+    pub a: f32
+    pub b: f32
+    pub nv: f32
+    /// Mirror of the plain part straight on, 0.04 for most things.
+    pub f0: f32
+}
+/// A direction with the light it lets through (over its density) and the density.
+pub struct Go { pub d: simd<f32, 4>, pub w: simd<f32, 4>, pub pdf: f32 }
+
+@inline pub fn fifth(c: f32) -> f32 { let m = sat(1.0 - c); let q = m * m; q * q * m }
+@inline pub fn ggx(nh: f32, a2: f32) -> f32 { let d = (nh * a2 - nh) * nh + 1.0; a2 / (PI * d * d) }
+/// Shadowing of both directions, already divided by 4 nl nv.
+@inline pub fn smith(nl: f32, nv: f32, a2: f32) -> f32 {
+    0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-9)
+}
+/// Share of the mirror sampling among all samples.
+pub fn mirror_share(s: Surf) -> f32 {
+    let spec = s.metal * (luma(s.base) * s.a + s.b) + (1.0 - s.metal) * (s.f0 * s.a + s.b)
+    let soft = (1.0 - s.metal) * luma(s.base)
+    if soft <= 0.0 { return 1.0 }
+    clamp(spec / (spec + soft), 0.1, 0.9)
+}
+/// Density of `reflect_ggx`. `vt` is the view in the frame of the surface, `nh` the cosine of the half vector.
+pub fn ggx_pdf(vt: simd<f32, 4>, nh: f32, alpha: f32) -> f32 {
+    let r2 = alpha * alpha * (x(vt) * x(vt) + y(vt) * y(vt))
+    let t = sqrt(r2 + z(vt) * z(vt))
+    let s = 1.0 + sqrt(x(vt) * x(vt) + y(vt) * y(vt))
+    let a2 = alpha * alpha
+    let k = (1.0 - a2) * s * s / (s * s + a2 * z(vt) * z(vt))
+    ggx(nh, a2) / max(2.0 * (k * z(vt) + t), 1e-9)
+}
+pub fn reflect_ggx(vt: simd<f32, 4>, alpha: f32, u: simd<f32, 2>) -> simd<f32, 4> {
+    let i = normalize(v3(x(vt) * alpha, y(vt) * alpha, z(vt)))
+    let s = 1.0 + sqrt(x(vt) * x(vt) + y(vt) * y(vt))
+    let a2 = alpha * alpha
+    let k = (1.0 - a2) * s * s / (s * s + a2 * z(vt) * z(vt))
+    let b = k * z(i)
+    let c = (1.0 - x2(u)) * (1.0 + b) - b
+    let r = sqrt(max(1.0 - c * c, 0.0))
+    let p = TAU * y2(u)
+    let m = i + v3(r * cos(p), r * sin(p), c)
+    let h = normalize(v3(x(m) * alpha, y(m) * alpha, z(m)))
+    mul(h, 2.0 * dot(vt, h)) - vt
+}
+/// Turns a bumped normal back so far that the mirrored view stays above the surface with normal `g`.
+pub fn upright(n: simd<f32, 4>, g: simd<f32, 4>, v: simd<f32, 4>) -> simd<f32, 4> {
+    let z = max(dot(v, g), 1e-4)
+    let low = min(0.9 * z, 0.01)
+    if 2.0 * dot(n, v) * dot(n, g) - z >= low { return n }
+    let t = n - mul(g, dot(n, g))
+    if dot(t, t) < 1e-10 { return g }
+    let a = normalize(t)
+    let i = dot(v, a)
+    let q = i * i + z * z
+    let b = 2.0 * (q + z * low)
+    let c = low + z
+    let r = sqrt(max(b * b - 4.0 * q * c * c, 0.0))
+    let h = min(0.25 * (if i < 0.0 { b + r } else { b - r }) / q, 1.0)
+    mul(a, sqrt(1.0 - h)) + mul(g, sqrt(h))
+}
+/// Shadows that bumps throw on each other: a rough surface as tilted as the bump, seen from the light (Estevez, Lecocq and Stein 2019). `g`: normal without bumps.
+@inline pub fn dusk(g: simd<f32, 4>, n: simd<f32, 4>, l: simd<f32, 4>) -> f32 {
+    let q = dot(g, n)
+    let c = min(dot(g, l), 1.0)
+    if q <= 0.0 || c <= 1e-6 { return 0.0 }
+    let a = sat(0.125 * (1.0 / min(q * q, 1.0) - 1.0))
+    2.0 / (1.0 + sqrt(1.0 + a * (1.0 / (c * c) - 1.0)))
+}
+/// Light towards the viewer for light from `l`, times the cosine; `share` from `mirror_share`. The density goes to `pdf`.
+pub fn shine(s: Surf, l: simd<f32, 4>, share: f32, mut pdf: f32) -> simd<f32, 4> {
+    let nl = max(dot(s.n, l), 0.0)
+    let ml = max(dot(s.m, l), 0.0)
+    pdf = 0.0
+    if nl + ml <= 0.0 { return v3(0.0, 0.0, 0.0) }
+    let e = s.a + s.b
+    let more = 1.0 / max(e, 0.05) - 1.0
+    let r = mul(s.base, ml * IPI * dusk(s.g, s.m, l) * (1.0 - s.metal) * (1.0 - (s.f0 * s.a + s.b) * (1.0 + s.f0 * more) * sat(s.f0 * 100.0)))
+    pdf = (1.0 - share) * ml * IPI
+    if nl > 0.0 {
+        let h = normalize(l + s.v)
+        let nh = sat(dot(s.n, h))
+        let f = fifth(dot(l, h))
+        let metal = mul((s.base + mul(all3(1.0) - s.base, f)) * (all3(1.0) + mul(s.base, more)), s.metal)
+        let plain = (s.f0 + (1.0 - s.f0) * f) * (1.0 + s.f0 * more) * (1.0 - s.metal) * sat(s.f0 * 100.0)
+        r = r + mul(metal + all3(plain), ggx(nh, s.alpha * s.alpha) * smith(nl, s.nv, s.alpha * s.alpha) * nl)
+        // only length and height of the view count for the density
+        pdf += share * ggx_pdf(v3(sqrt(max(1.0 - s.nv * s.nv, 0.0)), 0.0, s.nv), nh, s.alpha)
+    }
+    r
+}
+/// Chooses the way on. `pick` decides between mirror and scattering.
+pub fn onward(s: Surf, share: f32, pick: f32, u: simd<f32, 2>) -> Go {
+    let d = s.n
+    if pick < share {
+        let f = frame3(s.n)
+        d = from_frame(f, s.n, reflect_ggx(v3(dot(f.t, s.v), dot(f.b, s.v), s.nv), s.alpha, u))
+    } else {
+        let q = disc(u)
+        d = from_frame(frame3(s.m), s.m, v3(x2(q), y2(q), sqrt(max(1.0 - dot2(q, q), 0.0))))
+    }
+    d = normalize(d)
+    let pdf: f32 = 0.0
+    let w = shine(s, d, share, mut pdf)
+    if pdf <= 0.0 { return Go { d, w: v3(0.0, 0.0, 0.0), pdf: 0.0 } }
+    Go { d, w: mul(w, 1.0 / pdf), pdf }
+}
+/// How much a rough mirror reflects: f0 * first + second. For the table that `Surf.a` and `Surf.b` come from.
+pub fn mirror_sum(nv: f32, alpha: f32, count: u32) -> simd<f32, 2> {
+    let v = v3(sqrt(max(1.0 - nv * nv, 0.0)), 0.0, nv)
+    let r = v2(0.0, 0.0)
+    for i in 0..count {
+        let l = reflect_ggx(v, alpha, pair(i, 7, 3))
+        if z(l) > 0.0 {
+            let h = normalize(l + v)
+            let p = ggx_pdf(v, z(h), alpha)
+            let g = ggx(z(h), alpha * alpha) * smith(z(l), nv, alpha * alpha) * z(l) / p
+            let f = fifth(dot(v, h))
+            r = r + v2(g * (1.0 - f), g * f)
+        }
+    }
+    mul2(r, 1.0 / count.to_f32())
+}

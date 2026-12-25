@@ -1,0 +1,16 @@
+// nodes.js - node trees of the flight scene, shared by the film renderer (worker.js) and the Cycles scene (src/bl_film.js); MOVE lists the nodes that keep their own transform
+import { M, Node, Geo } from '../../src/kernel.js'; import { buildBooster, boosterEngines } from '../../src/booster.js'; import { buildShip, shipEngines } from '../../src/ship.js'; import { buildPad, PAD } from '../../src/mount.js'; import { buildTower, buildChopsticks, buildQD } from '../../src/tower.js'; import { buildSite, scatterAll, setRoad, shrub } from '../../src/site.js';
+import { buildBay, SATS } from './payload.js';
+const all = (...k) => { const n = new Node('all'); n.add(...k); return n; }, noEngines = n => { n.kids = n.kids.filter(k => !/_Engines$/.test(k.name)); return n; };
+/* the flaps are one mesh each in the model; here the fairings and links that stay on the hull are taken out of the swinging part */
+const subset = (g, a, b, name) => { const n = new Geo(name); Object.assign(n, { P: g.P, mats: g.mats, VC: g.VC, FV: [], FS: [], FM: [], UV: [], FC: [] }); let o = 0; for (let f = 0; f < g.FS.length; f++) { const k = g.FS[f]; if (f >= a && f < b) { for (let i = 0; i < k; i++) { n.FV.push(g.FV[o + i]); n.UV.push(g.UV[2 * (o + i)], g.UV[2 * (o + i) + 1]); } n.FS.push(k); n.FM.push(g.FM[f]); n.FC.push(g.FC[f]); } o += k; } return n; };
+const splitFlaps = n => { for (const k of n.kids.slice()) if (k.geo && k.geo.fixedFrom) { const g = k.geo; k.geo = subset(g, 0, g.fixedFrom, g.name); n.add(new Node(k.name + '_Fixed', subset(g, g.fixedFrom, g.FS.length, g.name + '_Fixed'), k.m)); } return n; };
+const GIM = Array.from({ length: 13 }, (_, i) => 'Raptor3_E' + String(i + 1).padStart(2, '0'));
+const TVC = ids => ids.flatMap(i => ['A', 'B'].flatMap(k => [`TVC_${i}_${k}`, `TVC_${i}_${k}_Rod`])), TVB = TVC(Array.from({ length: 13 }, (_, i) => 'E' + String(i + 1).padStart(2, '0'))), TVS = TVC(['S1', 'S2', 'S3']);
+export const MOVE = { booster: ['Grid_Fin_0', 'Grid_Fin_90', 'Grid_Fin_270', ...TVB], ship: ['Ship_ForwardFlap_A', 'Ship_ForwardFlap_B', 'Ship_AftFlap_A', 'Ship_AftFlap_B', ...TVS], boosterEngines: GIM, shipEngines: ['SL0', 'SL1', 'SL2'], pad: ['Booster_QD_A', 'Booster_QD_B'], tower: ['Chopstick_Assembly', 'Chopstick_A', 'Chopstick_B', 'Hoist_Cables', 'Ship_QD_Arm'], bay: [...SATS, 'Bay_Door'], site: [] };
+export const NODES = {
+  booster: q => noEngines(buildBooster(q)), ship: q => splitFlaps(noEngines(buildShip(q))), boosterEngines: q => boosterEngines(q), shipEngines: q => shipEngines(q, i => i < 3 ? 'SL' + i : 'V' + (i - 3)),
+  pad: () => buildPad(), tower: () => all(buildTower(), buildChopsticks(), buildQD()), bay: () => buildBay(),
+  // course of the highway as in the aerial photograph
+  site: q => { setRoad([[270, -1229], [163, -922], [37, -614], [-117, -307], [-163, -215], [-180, -92], [-176, 0], [-163, 60], [-148, 120], [-130, 178], [-113, 280], [-70, 451], [-30, 640]]); const s = new Node('Site', null, M.t(0, 0, PAD.ground)); s.add(buildSite(q)); for (let i = 0; i < 3; i++) { const g = shrub(300 + i, { dry: i === 1 }); for (const t of scatterAll({ seed: 97 + i, count: 3600, near: 70, far: 640, pow: .7, s0: .55, s1: 1.55, clump: 34, th: .43 })) s.add(new Node('t', g, M.chain(M.t(t[0], t[1], t[2]), M.rz(t[4]), M.s(t[3])))); } return s; },
+};

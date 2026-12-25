@@ -1,0 +1,328 @@
+// Air, clouds, exhaust and lens around the traced surfaces: reads SHOT.air as tools/media.mjs writes it and gives the programs of core/draw.blood their orders.
+namespace film
+
+/// Number `i` of a file's head.
+fn head(b: [u8], i: u64) -> u32 { std.f32.from_bits(u(b, i * 4)).to_u32() }
+fn half(x: u32) -> u32 { (x + 1) / 2 }
+extern service Floats { fn put(to: u64, @ptr from: [f32], n: u64) -> u64 = "memcpy"; }
+const PROGRAMS: [str; 22] = ["draw_air", "draw_steam", "draw_exhaust", "draw_jet", "draw_puffs", "draw_glow", "draw_all", "fill_way", "fill_many", "fill_sky", "fill_noise", "fill_cells", "fill_crowd", "fill_lit", "draw_less", "draw_more", "draw_film", "spray_cells", "spray_body", "spray_none", "spray_paint", "spray_lay"]
+/// Drops of the water deluge at one moment.
+const DROPS: u32 = 3200000
+/// One effect of a frame: which program, its place in the table of bodies, its files and where its numbers lie for the start and the end of the exposure.
+struct Part { kind: u32, slot: u32, names: Vec<str>, n: u64, open: u64, shut: u64 }
+pub struct Effects {
+    b: Vec<u8>
+    sim: str
+    frames: u64
+    progs: Vec<vk.Prog>
+    pics: u32
+    /// Numbers, orders, files on their way, what programs write for pictures.
+    nums: vk.Buf
+    shots: vk.Buf
+    send: vk.Buf
+    work: vk.Buf
+    veils: vk.Buf
+    /// The finished light and its smaller copies, then the picture for the screen.
+    pub light: vk.Buf
+    small: vk.Buf
+    pub out: vk.Buf
+    /// Sums of the drops, only there when a shot has water.
+    wet: vk.Buf
+    seen: str = ""
+    mie: f32 = -1.0
+    /// Milliseconds on the card for bodies, air, every kind of effect, putting together, lens, water.
+    pub ms: [f64; 10] = [0.0; 10]
+    pub read_ms: f64 = 0.0
+}
+fn u(b: [u8], i: u64) -> u32 { std.bytes.load_u32_le(b, i) }
+fn text(b: [u8], i: u64, n: u64) -> str { let k: u64 = 0; while k < n && b[i + k] != 0 { k += 1 }; std.text.from_utf8_lossy(b[i..i + k]) }
+fn Effects.at(e: Effects, i: u64) -> u64 { std.bytes.load_u64_le(e.b, 392 + i * 8) }
+
+/// Rows of the film's pictures run upwards.
+fn earth(mut d: vk.Dev, path: str) -> u32 needs { std.Unsafe, std.sys.Fs, vk.Sys, vk.Call } fails { vk.Error, image.Error, std.sys.IoError } {
+    let p = image.decode(std.sys.Fs.read(path)?, image.Caps { max_pixels: 100_000_000 })?
+    let row = p.w.to_u64() * 4
+    let o = std.bytes.Bytes.with_capacity(p.pixels.len())
+    for y in 0..p.h.to_u64() { o.push_bytes(p.pixels[(p.h.to_u64() - 1 - y) * row..(p.h.to_u64() - y) * row]) }
+    picture(mut d, p.w, p.h, 43, std.bytes.Bytes.into_vec(move o), true, 2)?
+}
+pub fn Effects.new(mut s: Stage, move b: Vec<u8>, folder: str) -> Effects needs { std.Unsafe, std.sys.Fs, vk.Sys, vk.Call, Lay } fails { vk.Error, image.Error, std.sys.IoError } {
+    let progs: Vec<vk.Prog> = []
+    for n in PROGRAMS { progs.push(s.d.compute(std.sys.Fs.read("gen/$n.spv")?, [])?) }
+    let none: Vec<u8> = Vec.filled(256 * 64 * 16, 0)
+    let pics = picture(mut s.d, 256, 64, 109, none, false, 2)?
+    let _ = picture(mut s.d, 32, 32, 109, none, false, 2)?
+    let _ = picture(mut s.d, 128, 1, 109, none, false, 2)?
+    for k in 0..6u64 {
+        let n = text(b, 8 + k * 64, 64)
+        let _ = if n == "" { picture(mut s.d, 1, 1, 43, none, false, 2)? } else { earth(mut s.d, "$folder/data/$n.jpg")? }
+    }
+    let px = s.wide.to_u64() * s.high.to_u64()
+    let e = Effects {
+        frames: u(b, 4).to_u64(), b, sim: "$folder/sim", progs, pics
+        nums: s.d.buf(1 << 21, .Send)?, shots: s.d.buf(512 * 512, .Send)?, send: s.d.buf(1 << 24, .Send)?, work: s.d.buf(1 << 25, .Card)?
+        veils: s.d.buf(px * 96, .Card)?, light: s.d.buf(px * 16, .Card)?, small: s.d.buf(px * 16, .Card)?, out: s.d.buf(px * 4, .Card)?, wet: s.d.buf(16, .Card)?
+    }
+    // the noise in which all clouds and flames find their detail
+    s.d.solid(0, 96, 96, 96, 37, true)?
+    s.d.begin()?
+    e.order(mut s, 0, 10, sh.Shot { wide: 96, high: 96 * 96, spare: 96, deep: 96, dst: e.work.at, ..sh.shot() })
+    s.d.barrier()
+    s.d.pour(0, e.work, 0)
+    s.d.finish()?
+    e
+}
+/// Orders program `p` for every place of `q.wide` by `q.high`; `i` counts the orders of one list.
+fn Effects.order(e: Effects, mut s: Stage, i: u64, p: u64, q: sh.Shot) needs { std.Unsafe, vk.Sys, vk.Call, Lay } {
+    let at = i * 512
+    let _ = Lay.shots(e.shots.map + at, [q], std.mem.size_of<sh.Shot>())
+    let a = e.shots.at + at
+    s.d.run(e.progs[p], [(a & 0xffffffff).to_u32(), (a >> 32).to_u32()], q.wide, q.high)
+}
+fn Effects.parts(e: Effects, f: u64) -> Vec<Part> {
+    let r: Vec<Part> = []
+    let i = f + 16 + 16 + 64 + u(e.b, f + 12).to_u64() * 8
+    for _ in 0..u(e.b, f + 4) {
+        let n = u(e.b, i + 8).to_u64()
+        let names: Vec<str> = []
+        for k in 0..4u64 { names.push(text(e.b, i + 16 + k * 32, 32)) }
+        r.push(Part { kind: u(e.b, i), slot: u(e.b, i + 4), names, n, open: i + 144, shut: i + 144 + n * 4 })
+        i += 144 + n * 8
+    }
+    r
+}
+/// Numbers between those of the start and of the end of the exposure, written to `to` in the shared buffer.
+fn Effects.between(e: Effects, open: u64, shut: u64, n: u64, t: f32, to: u64) needs { std.Unsafe, Floats } {
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { let a = std.f32.from_bits(u(e.b, open + i * 4)); let b = std.f32.from_bits(u(e.b, shut + i * 4)); v.push(a + (b - a) * t) }
+    let _ = Floats.put(e.nums.map + to, v, n * 4)
+}
+/// A cloud as the solver left it becomes: head, density, burnt gas and heat at half the size, motion with four numbers.
+fn cloud(z: [u8]) -> Vec<u8> {
+    let b = std.compress.gzip.decompress(z, 1 << 30) catch { _ => return [] }
+    let (nx, ny, nz) = (head(b, 0).to_u64(), head(b, 1).to_u64(), head(b, 2).to_u64())
+    let m = nx * ny * nz
+    let o = std.bytes.Bytes.with_capacity(64 + m + m / 4 + 64)
+    o.push_bytes(b[0..64 + m])
+    for z in 0..nz / 2 { for y in 0..ny / 2 {
+        let k = (2 * z * ny + 2 * y) * nx
+        for _ in 0..nx / 2 { o.push_byte(b[64 + m + k]); o.push_byte(b[64 + 2 * m + k]); k += 2 }
+    } }
+    while o.len() % 4 != 0 { o.push_byte(0) }
+    let n = head(b, 9).to_u64() * head(b, 10).to_u64() * head(b, 11).to_u64()
+    if n == 0 { o.push_u32_le(0x808080) }
+    for k in 0..n { let p = 64 + 3 * m + k * 3; o.push_byte(b[p]); o.push_byte(b[p + 1]); o.push_byte(b[p + 2]); o.push_byte(0) }
+    std.bytes.Bytes.into_vec(move o)
+}
+fn plain(z: [u8]) -> Vec<u8> { std.compress.gzip.decompress(z, 1 << 30) catch { _ => [] } }
+
+/// Brings the clouds and flames of frame `i` onto the card and works out how the sun and the sky light them. Before the surfaces are traced: clouds shade them.
+pub fn Effects.set(mut e: Effects, mut s: Stage, i: u64) needs { std.Unsafe, std.sys.Fs, std.tasks.Tasks, vk.Sys, vk.Call, Lay, Floats } fails { vk.Error, std.sys.IoError } {
+    let f = e.at(i)
+    let na = u(e.b, f + 12).to_u64()
+    e.between(f + 96, f + 96 + na * 4, na, 0.5, 0)
+    s.air = e.nums.at
+    s.shade = u(e.b, f + 8)
+    let ps = e.parts(f)
+    e.ms = [0.0; 10]
+    let mie = std.f32.from_bits(u(e.b, f + 96))
+    if mie != e.mie {
+        e.mie = mie
+        for (k, w, h) in [(0u32, 256u32, 64u32), (1, 32, 32), (2, 128, 1)] {
+            s.d.begin()?
+            e.order(mut s, 0, 7 + k.to_u64(), sh.Shot { wide: w, high: h, pics: e.pics, air: e.nums.at, dst: e.work.at, ..sh.shot() })
+            s.d.barrier()
+            s.d.repaint(e.pics + k, e.work)
+            s.d.finish()?
+        }
+    }
+    let t0 = std.perf.now_ns()
+    let files: Vec<Vec<u8>> = []
+    let key = ""
+    for p in ps { for n in p.names { key.push(n); key.push(" "); if p.kind == 0 && n != "" { files.push(std.sys.Fs.read("${e.sim}/$n.gz")?) } } }
+    let flames: Vec<Vec<u8>> = []
+    for p in ps { for n in p.names { if p.kind == 2 && n != "" { flames.push(std.sys.Fs.read("${e.sim}/$n.gz")?) } } }
+    let clouds = std.tasks.par_map_dynamic(files, 1, { z => cloud(z) })
+    let fires = std.tasks.par_map_dynamic(flames, 1, { z => plain(z) })
+    e.read_ms = (std.perf.now_ns() - t0).to_f64() / 1e6
+    let need: u64 = 0
+    for c in clouds { need += c.len() + 16 }
+    for c in fires { need += c.len() + 16 }
+    if need > e.send.size { s.d.drop(e.send); e.send = s.d.buf(need + need / 2, .Send)? }
+    // sizes first, then one list with all orders
+    let (c, r) = (0u64, 0u64)
+    let fill: Vec<(u32, u64)> = []
+    let at: u64 = 0
+    for p in ps {
+        if p.kind == 0 {
+            let q: [u8] = clouds[c]
+            c += 1
+            if q.len() < 64 { fail vk.Error { what: "a cloud can't be read: ${p.names[0]}", code: 0 } }
+            let (nx, ny, nz) = (head(q, 0), head(q, 1), head(q, 2))
+            let m = nx.to_u64() * ny.to_u64() * nz.to_u64()
+            s.d.solid(p.slot, nx, ny, nz, 9, false)?
+            s.d.solid(p.slot + 1, nx / 2, ny / 2, nz / 2, 16, false)?
+            let still = head(q, 9) == 0
+            s.d.solid(p.slot + 2, if still { 1 } else { head(q, 9) }, if still { 1 } else { head(q, 10) }, if still { 1 } else { head(q, 11) }, 37, false)?
+            s.d.solid(p.slot + 3, half(half(nx)), half(half(ny)), half(half(nz)), 97, false)?
+            s.d.solid(p.slot + 4, half(nx), half(ny), half(nz), 97, false)?
+            let _ = vk.Sys.put8(e.send.map + at, q[64..q.len()], q.len() - 64)
+            let coarse = (nx / 2).to_u64() * (ny / 2).to_u64() * (nz / 2).to_u64() * 2
+            fill.push((p.slot, at))
+            fill.push((p.slot + 1, at + m))
+            fill.push((p.slot + 2, at + (64 + m + coarse + 3) / 4 * 4 - 64))
+            at += (q.len() + 15) / 16 * 16
+        }
+        if p.kind == 2 {
+            for k in 0..4u64 {
+                if p.names[k] == "" { continue }
+                let q: [u8] = fires[r]
+                r += 1
+                if q.len() < 64 { fail vk.Error { what: "a flame can't be read: ${p.names[k]}", code: 0 } }
+                s.d.solid(p.slot + k.to_u32(), head(q, 0), head(q, 1), head(q, 2), 37, false)?
+                let _ = vk.Sys.put8(e.send.map + at, q[64..q.len()], q.len() - 64)
+                fill.push((p.slot + k.to_u32(), at))
+                at += (q.len() + 15) / 16 * 16
+            }
+        }
+        if p.kind == 5 {
+            s.d.solid(31, 80, 80, 20, 97, false)?
+            let n = s.wide.to_u64() * s.high.to_u64() * 60
+            if e.wet.size < n { s.d.drop(e.wet); e.wet = s.d.buf(n, .Card)? }
+        }
+        if p.kind == 1 { s.d.solid(p.slot, 96, 96, if p.slot == 21 { 192 } else { 160 }, 97, false)? }
+    }
+    s.d.begin()?
+    let a = s.d.mark()
+    for (k, o) in fill { s.d.pour(k, e.send, o) }
+    let n: u64 = 0
+    let nums = (na * 4 + 255) / 256 * 256
+    c = 0
+    for p in ps {
+        if p.kind > 1 && p.kind != 5 { continue }
+        e.between(p.open, p.shut, p.n, 0.5, nums)
+        let q = sh.Shot { pics: e.pics, air: e.nums.at, part: e.nums.at + nums, dst: e.work.at, v0: p.slot, v1: p.slot + 1, v2: p.slot + 2, v3: p.slot + 3, v4: p.slot + 4, ..sh.shot() }
+        nums += (p.n * 4 + 255) / 256 * 256
+        if p.kind == 5 {
+            s.d.fill(e.work, 0)
+            s.d.barrier()
+            e.order(mut s, n, 17, sh.Shot { wide: 1024, high: (DROPS / 4 + 1023) / 1024, deep: DROPS, ..q })
+            s.d.barrier()
+            e.order(mut s, n + 1, 18, sh.Shot { wide: 80, high: 1600, veils: e.work.at, dst: e.work.at + 1024000, ..q })
+            s.d.barrier()
+            s.d.pour(31, e.work, 1024000)
+            s.d.barrier()
+            n += 2
+            continue
+        }
+        if p.kind == 0 {
+            let z: [u8] = clouds[c]
+            c += 1
+            let (x, y, d) = (half(half(head(z, 0))), half(half(head(z, 1))), half(half(head(z, 2))))
+            e.order(mut s, n, 12, sh.Shot { wide: x, high: y * d, spare: y, deep: d, ..q })
+            s.d.barrier()
+            s.d.pour(p.slot + 3, e.work, 0)
+            s.d.barrier()
+            let (x2, y2, d2) = (half(head(z, 0)), half(head(z, 1)), half(head(z, 2)))
+            e.order(mut s, n + 1, 13, sh.Shot { wide: x2, high: y2 * d2, spare: y2, deep: d2, ..q })
+            s.d.barrier()
+            s.d.pour(p.slot + 4, e.work, 0)
+            s.d.barrier()
+            n += 2
+        } else {
+            let d: u32 = if p.slot == 21 { 192 } else { 160 }
+            e.order(mut s, n, 11, sh.Shot { wide: 96, high: 96 * d, spare: 96, deep: d, ..q })
+            s.d.barrier()
+            s.d.pour(p.slot, e.work, 0)
+            s.d.barrier()
+            n += 1
+        }
+    }
+    let b = s.d.mark()
+    s.d.finish()?
+    e.ms[0] = s.d.between(a, b)
+}
+/// `clean`: light of the surfaces without noise, or 0. Draws everything that is no surface before and behind the surfaces, in `rounds` rounds over the exposure; `count` paths per pixel were traced.
+pub fn Effects.draw(mut e: Effects, mut s: Stage, i: u64, rounds: u32, count: u32, clean: u64) needs { std.Unsafe, vk.Sys, vk.Call, Lay, Floats } fails { vk.Error } {
+    let f = e.at(i)
+    let na = u(e.b, f + 12).to_u64()
+    let ps = e.parts(f)
+    let jit = std.f32.from_bits(u(e.b, f + 16))
+    for r in 0..rounds {
+        // the moment of the camera that this round looks through: a ship passes 150 m within one exposure
+        let t = if s.nviews > 1 { ((r * s.nviews / rounds).to_f32() + 0.5) / s.nviews.to_f32() } else { (r.to_f32() + 0.5) / rounds.to_f32() }
+        e.between(f + 96, f + 96 + na * 4, na, t, 0)
+        let nums = (na * 4 + 255) / 256 * 256
+        let q = sh.Shot { pics: e.pics, air: e.nums.at, layers: s.layers.at, veils: e.veils.at, dst: e.light.at, deep: count, round: r, rounds, jit: jit + r.to_f32(), ..s.shot_of(0, count) }
+        s.d.begin()?
+        let m0 = s.d.mark()
+        e.order(mut s, 0, 0, q)
+        s.d.barrier()
+        let marks: Vec<(u64, u32, u32)> = [(1, m0, s.d.mark())]
+        let n: u64 = 1
+        for p in ps {
+            e.between(p.open, p.shut, p.n, t, nums)
+            let a = s.d.mark()
+            if p.kind == 5 {
+                let w = sh.Shot { part: e.nums.at + nums, v0: 31, dst: e.wet.at, ..q }
+                e.order(mut s, n, 19, w)
+                s.d.barrier()
+                e.order(mut s, n + 1, 20, sh.Shot { wide: 2048, high: (DROPS + 2047) / 2048, deep: DROPS, v1: s.wide, v2: s.high, ..w })
+                s.d.barrier()
+                e.order(mut s, n + 2, 21, w)
+                s.d.barrier()
+                marks.push((9, a, s.d.mark()))
+                nums += (p.n * 4 + 255) / 256 * 256
+                n += 3
+                continue
+            }
+            e.order(mut s, n, 1 + p.kind.to_u64(), sh.Shot { part: e.nums.at + nums, v0: p.slot, v1: p.slot + 1, v2: p.slot + 2, v3: p.slot + 3, v4: p.slot + 4, ..q })
+            s.d.barrier()
+            marks.push((2 + p.kind.to_u64(), a, s.d.mark()))
+            nums += (p.n * 4 + 255) / 256 * 256
+            n += 1
+        }
+        let a = s.d.mark()
+        e.order(mut s, n, 6, sh.Shot { sums: clean, spare: if clean == 0 { 0 } else { 1 }, ..q })
+        s.d.barrier()
+        marks.push((7, a, s.d.mark()))
+        s.d.finish()?
+        for (k, x, y) in marks { e.ms[k] += s.d.between(x, y) }
+    }
+}
+/// Exposure, glow and film response: the light in `e.light` becomes a picture of 4 bytes for each pixel, first row on top.
+pub fn Effects.develop(mut e: Effects, mut s: Stage, i: u64) -> Vec<u8> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let f = e.at(i)
+    let _ = vk.Sys.put8(e.nums.map, e.b[f + 32..f + 96], 64)
+    // seven halvings; on the way back every picture lies behind its finer one
+    let sizes: Vec<(u32, u32, u64)> = [(s.wide, s.high, 0)]
+    let o: u64 = 0
+    for _ in 0..7 { let (w, h, _) = sizes[sizes.len() - 1]; let q = (std.num.max(w / 2, 2u32), std.num.max(h / 2, 2u32), o); o += q.0.to_u64() * q.1.to_u64() * 16; sizes.push(q) }
+    let up = o
+    let base = sh.Shot { part: e.nums.at, ..sh.shot() }
+    s.d.begin()?
+    let a = s.d.mark()
+    let n: u64 = 0
+    for k in 1..8u64 {
+        let (w, h, at) = sizes[k]
+        let (pw, ph, from) = sizes[k - 1]
+        e.order(mut s, n, 14, sh.Shot { wide: w, high: h, v0: pw, v1: ph, v2: if k == 1 { 1 } else { 0 }, layers: if k == 1 { e.light.at } else { e.small.at + from }, dst: e.small.at + at, ..base })
+        s.d.barrier()
+        n += 1
+    }
+    for q in 0..6u64 {
+        let k = 6 - q
+        let (w, h, at) = sizes[k]
+        let (cw, ch, from) = sizes[k + 1]
+        e.order(mut s, n, 15, sh.Shot { wide: w, high: h, v0: cw, v1: ch, layers: e.small.at + from + (if k == 6 { 0 } else { up }), veils: e.small.at + at, dst: e.small.at + up + at, ..base })
+        s.d.barrier()
+        n += 1
+    }
+    let (w, h, _) = sizes[1]
+    e.order(mut s, n, 16, sh.Shot { wide: s.wide, high: s.high, v0: w, v1: h, layers: e.light.at, veils: e.small.at + up, dst: e.out.at, ..base })
+    s.d.barrier()
+    let b = s.d.mark()
+    s.d.finish()?
+    e.ms[8] = s.d.between(a, b)
+    s.raw(e.out, 4)?
+}

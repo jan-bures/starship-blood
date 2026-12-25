@@ -1,0 +1,167 @@
+// Numbers that an effect of the film is drawn with, as tools/media.mjs writes them: that program reads this file, the names of the film stand behind `//`.
+namespace sh
+
+pub struct Air {
+    pub mie: f32 // uMie
+    pub power: f32 // uE
+    pub sun: simd<f32, 4> // uSun
+    pub height: f32 // uH
+    pub up: simd<f32, 4> // uUp
+    pub q: simd<f32, 2> // uQ
+    pub gx: simd<f32, 4> // uGx
+    pub gy: simd<f32, 4> // uGy
+    pub gz: simd<f32, 4> // uGz
+    pub reg_b: Four // uRegB
+    pub reg_k: simd<f32, 4> // uRegK
+    pub gk: Four // uGk
+    pub cir: f32 // uCir
+    pub star: f32 // uStar
+    pub disc: f32 // uDisc
+    pub clr: f32 // uClr
+    pub sm_lo: simd<f32, 4> // uSmLo
+    pub sm_sz: simd<f32, 4> // uSmSz
+    pub sm_k: simd<f32, 4> // uSmK
+    pub sm_on: f32 // uSmOn
+    pub o: simd<f32, 4> // uO
+}
+//! at pc.F.v[0].air
+pub fn air() -> Air { Air { mie: 0.0, power: 0.0, sun: all3(0.0), height: 0.0, up: all3(0.0), q: all2(0.0), gx: all3(0.0), gy: all3(0.0), gz: all3(0.0), reg_b: four(0.0, 0.0, 0.0, 0.0), reg_k: all3(0.0), gk: four(0.0, 0.0, 0.0, 0.0), cir: 0.0, star: 0.0, disc: 0.0, clr: 0.0, sm_lo: all3(0.0), sm_sz: all3(0.0), sm_k: all3(0.0), sm_on: 0.0, o: all3(0.0) } }
+pub struct Plume {
+    pub mx: Four // uMx
+    pub my: Four // uMy
+    pub mz: Four // uMz
+    pub ig: Four // uIg
+    pub af: Four // uAf
+    pub io: simd<f32, 2> // uIo
+    pub ao: simd<f32, 2> // uAo
+    pub ic: f32 // uIc
+    pub ak: f32 // uAk
+    pub len: f32 // uLen
+    pub sp: f32 // uSp
+    pub tt: f32 // uTt
+    pub rich: f32 // uRich
+    pub gain: f32 // uGain
+    pub p: f32 // uP
+    pub flow: f32 // uFlow
+    pub alt: f32 // uAlt
+    pub wob: f32 // uWob
+    pub tur: f32 // uTur
+    pub tl: f32 // uTl
+    pub hz: f32 // uHz
+    pub new: f32 // uNew
+    pub box: simd<f32, 4> // uBox
+    pub fd: simd<f32, 4> // uFd
+    pub sl: simd<f32, 4> // uSl
+    pub far: Four // uFar
+    pub hs: Four // uHs
+    pub vap: Four // uVap
+    pub spl: Four // uSpl
+    pub thru: f32 // uThru
+    pub vz: simd<f32, 2> // uVz
+    pub gs: Four // uGs
+    pub ga: simd<f32, 4> // uGa
+    pub gw: simd<f32, 4> // uGw
+    pub gt: f32 // uGt
+    pub cel: f32 // uCel
+    pub shr: f32 // uShr
+    pub exg: f32 // uExg
+    pub exs: f32 // uExs
+    pub en: [Four; 33] // uEn
+    pub ed: [Four; 33] // uEd
+    pub eg: [Four; 33] // uEg
+    pub eh: [Four; 33] // uEh
+}
+//! at pc.F.v[0].part
+pub fn pl() -> Plume { Plume { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), ig: four(0.0, 0.0, 0.0, 0.0), af: four(0.0, 0.0, 0.0, 0.0), io: all2(0.0), ao: all2(0.0), ic: 0.0, ak: 0.0, len: 0.0, sp: 0.0, tt: 0.0, rich: 0.0, gain: 0.0, p: 0.0, flow: 0.0, alt: 0.0, wob: 0.0, tur: 0.0, tl: 0.0, hz: 0.0, new: 0.0, box: all3(0.0), fd: all3(0.0), sl: all3(0.0), far: four(0.0, 0.0, 0.0, 0.0), hs: four(0.0, 0.0, 0.0, 0.0), vap: four(0.0, 0.0, 0.0, 0.0), spl: four(0.0, 0.0, 0.0, 0.0), thru: 0.0, vz: all2(0.0), gs: four(0.0, 0.0, 0.0, 0.0), ga: all3(0.0), gw: all3(0.0), gt: 0.0, cel: 0.0, shr: 0.0, exg: 0.0, exs: 0.0, en: [four(0.0, 0.0, 0.0, 0.0); 33], ed: [four(0.0, 0.0, 0.0, 0.0); 33], eg: [four(0.0, 0.0, 0.0, 0.0); 33], eh: [four(0.0, 0.0, 0.0, 0.0); 33] } }
+pub struct Flow {
+    pub mx: Four // uMx
+    pub my: Four // uMy
+    pub mz: Four // uMz
+    pub tone: Four // uTone
+    pub w: simd<f32, 2> // uW
+    pub tt: f32 // uTt
+    pub gn: f32 // uGn
+    pub thru: f32 // uThru
+    pub exg: f32 // uExg
+    pub cut: f32 // uCut
+    pub ne: f32 // uNe
+    pub co: f32 // uCo
+    pub de: f32 // uDe
+    pub bl: f32 // uBl
+    pub a: [Four; 2] // uA
+    pub b: [Four; 2] // uB
+    pub c: [Four; 2] // uC
+    pub en: [Four; 33] // uEn
+    pub ed: [Four; 33] // uEd
+}
+//! at pc.F.v[0].part
+pub fn fl() -> Flow { Flow { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), tone: four(0.0, 0.0, 0.0, 0.0), w: all2(0.0), tt: 0.0, gn: 0.0, thru: 0.0, exg: 0.0, cut: 0.0, ne: 0.0, co: 0.0, de: 0.0, bl: 0.0, a: [four(0.0, 0.0, 0.0, 0.0); 2], b: [four(0.0, 0.0, 0.0, 0.0); 2], c: [four(0.0, 0.0, 0.0, 0.0); 2], en: [four(0.0, 0.0, 0.0, 0.0); 33], ed: [four(0.0, 0.0, 0.0, 0.0); 33] } }
+pub struct Smoke {
+    pub lo: simd<f32, 4> // uLo
+    pub sz: simd<f32, 4> // uSz
+    pub kq: simd<f32, 4> // uKq
+    pub kl: simd<f32, 4> // uKl
+    pub nc: simd<f32, 4> // uNc
+    pub hc: f32 // uHc
+    pub vm: f32 // uVm
+    pub ext: f32 // uExt
+    pub age: f32 // uAge
+    pub vl: f32 // uVl
+    pub fire: f32 // uFire
+    pub gain: f32 // uGain
+    pub pa: simd<f32, 4> // uPa
+    pub pb: simd<f32, 4> // uPb
+    pub dust: simd<f32, 4> // uDust
+    pub det: Four // uDet
+    pub ss: f32 // uSs
+    pub fl: f32 // uFl
+    pub top: f32 // uTop
+    pub st: [Four; 2] // uSt
+    pub gp: [Four; 3] // uGp
+    pub gc: [simd<f32, 4>; 3] // uGc
+}
+//! at pc.F.v[0].part
+pub fn sm() -> Smoke { Smoke { lo: all3(0.0), sz: all3(0.0), kq: all3(0.0), kl: all3(0.0), nc: all3(0.0), hc: 0.0, vm: 0.0, ext: 0.0, age: 0.0, vl: 0.0, fire: 0.0, gain: 0.0, pa: all3(0.0), pb: all3(0.0), dust: all3(0.0), det: four(0.0, 0.0, 0.0, 0.0), ss: 0.0, fl: 0.0, top: 0.0, st: [four(0.0, 0.0, 0.0, 0.0); 2], gp: [four(0.0, 0.0, 0.0, 0.0); 3], gc: [all3(0.0); 3] } }
+pub struct Jets {
+    pub nj: f32 // uNj
+    pub tt: f32 // uTt
+    pub jp: [Four; 24] // uJp
+    pub jd: [Four; 24] // uJd
+    pub jk: [Four; 24] // uJk
+    pub je: [Four; 24] // uJe
+}
+//! at pc.F.v[0].part
+pub fn je() -> Jets { Jets { nj: 0.0, tt: 0.0, jp: [four(0.0, 0.0, 0.0, 0.0); 24], jd: [four(0.0, 0.0, 0.0, 0.0); 24], jk: [four(0.0, 0.0, 0.0, 0.0); 24], je: [four(0.0, 0.0, 0.0, 0.0); 24] } }
+pub struct Plasma {
+    pub mx: Four // uMx
+    pub my: Four // uMy
+    pub mz: Four // uMz
+    pub pl: Four // uPl
+    pub tt: f32 // uTt
+    pub sh: f32 // uSh
+    pub sk: f32 // uSk
+    pub b3: f32 // uB3
+    pub fa: Four // uFa
+    pub ed: Four // uEd
+    pub q: simd<f32, 2> // uQ
+}
+//! at pc.F.v[0].part
+pub fn pa() -> Plasma { Plasma { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), pl: four(0.0, 0.0, 0.0, 0.0), tt: 0.0, sh: 0.0, sk: 0.0, b3: 0.0, fa: four(0.0, 0.0, 0.0, 0.0), ed: four(0.0, 0.0, 0.0, 0.0), q: all2(0.0) } }
+//! as #0.xy
+@inline pub fn four_xy(v: Four) -> simd<f32, 2> { v2(v.x, v.y) }
+//! as #0.xyz
+@inline pub fn four_xyz(v: Four) -> simd<f32, 4> { v3(v.x, v.y, v.z) }
+//! as #0.yzx
+@inline pub fn four_yzx(v: Four) -> simd<f32, 4> { v3(v.y, v.z, v.x) }
+//! as #0.zw
+@inline pub fn four_zw(v: Four) -> simd<f32, 2> { v2(v.z, v.w) }
+//! as #0.zxy
+@inline pub fn four_zxy(v: Four) -> simd<f32, 4> { v3(v.z, v.x, v.y) }
+//! as #0.xy
+@inline pub fn xy(v: simd<f32, 4>) -> simd<f32, 2> { v2(x(v), y(v)) }
+//! as #0.yz
+@inline pub fn yz(v: simd<f32, 4>) -> simd<f32, 2> { v2(y(v), z(v)) }
+//! as #0.zxy
+@inline pub fn zxy(v: simd<f32, 4>) -> simd<f32, 4> { v3(z(v), x(v), y(v)) }
+//! as #0.zyx
+@inline pub fn zyx(v: simd<f32, 4>) -> simd<f32, 4> { v3(z(v), y(v), x(v)) }

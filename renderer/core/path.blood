@@ -1,0 +1,418 @@
+// The path tracer. One loop per pixel: when a path ends, the next one starts in the same round, so that neighbours on the card rarely wait for each other.
+namespace sh
+
+/// The point that a ray met.
+pub struct Spot {
+    pub p: simd<f32, 4>
+    /// True normal of the triangle and the smooth one, both towards the viewer.
+    pub g: simd<f32, 4>
+    pub n: simd<f32, 4>
+    /// The smooth normal without bumps.
+    pub f: simd<f32, 4>
+    pub base: simd<f32, 4>
+    pub rough: f32
+    pub metal: f32
+    pub glow: simd<f32, 4>
+    pub spec: f32
+    pub through: bool
+}
+/// Looks up everything about a hit. `wide` is the width of the ray there; `near`: 4 for a point that stands for many, 3 only the shape, 2 with all the small detail, 1 without bumps, 0 the average over the triangle.
+pub fn spot(h: Hit, d: simd<f32, 4>, wide: f32, now: u32, dice: u32, near: u32) -> Spot {
+    let b = body_at(h.body, now)
+    let t = tri(b.first + h.prim)
+    let v0 = vert(t.a)
+    let v1 = vert(t.b)
+    let v2_ = vert(t.c)
+    let m = mat(t.m)
+    let k = 1.0 - h.u - h.v
+    let p0 = v3(v0.px, v0.py, v0.pz)
+    let e1 = v3(v1.px, v1.py, v1.pz) - p0
+    let e2 = v3(v2_.px, v2_.py, v2_.pz) - p0
+    let o = p0 + mul(e1, h.u) + mul(e2, h.v)
+    let c = cross(e1, e2)
+    let g = normalize(turn(b, c))
+    let no = mul(unpack_normal(v0.n), k) + mul(unpack_normal(v1.n), h.u) + mul(unpack_normal(v2_.n), h.v)
+    let n = normalize(turn(b, no))
+    if dot(g, n) < 0.0 { g = mul(g, -1.0) }
+    // seen from behind
+    let back = dot(g, d) > 0.0
+    if back { g = mul(g, -1.0); n = mul(n, -1.0) }
+    let r = Spot { p: put(b, o), g, n, f: n, base: v3(m.r, m.g, m.b), rough: m.rough, metal: m.metal, glow: v3(m.er, m.eg, m.eb), spec: 0.5, through: false }
+    let tint = mul(unpack_tint(v0.c), k) + mul(unpack_tint(v1.c), h.u) + mul(unpack_tint(v2_.c), h.v)
+    let u = v2(v0.u * k + v1.u * h.u + v2_.u * h.v, v0.v * k + v1.v * h.u + v2_.v * h.v)
+    let fine = sqrt(abs((v1.u - v0.u) * (v2_.v - v0.v) - (v2_.u - v0.u) * (v1.v - v0.v)) / max(length(c), 1e-12))
+    if m.fam == 0 {
+        if (m.tc | m.to) != 0 {
+            let size = max(wide / max(abs(dot(g, d)), 0.2), 1e-6) * fine
+            if m.tc != 0 { r.base = r.base * pick(m.tc, u, log2(max(size * width(m.tc), 1.0))) }
+            if m.to != 0 { let q = pick(m.to, u, log2(max(size * width(m.to), 1.0))); r.rough = r.rough * y(q); r.metal = r.metal * z(q) }
+        }
+        r.base = r.base * tint
+    } else { if near != 3 {
+        let none = v3(0.0, 0.0, 0.0)
+        let through: f32 = 0.0
+        if near == 0 {
+            let l = skin_at(b.first + h.prim)
+            r.base = unpack_light(l.base)
+            r.rough = (l.kind & 255).to_f32() / 255.0
+            r.metal = ((l.kind >> 8) & 255).to_f32() / 255.0
+            r.spec = ((l.kind >> 16) & 255).to_f32() / 255.0
+            r.glow = unpack_light(l.glow)
+            through = less(unit(hash2(dice, 77)) * 255.0, (l.kind >> 24).to_f32())
+        } else {
+            let l = ask(m.fam, Ask { body: h.body, prim: h.prim, u: h.u, v: h.v, size: wide, now, dice, near: if near == 4 { 2 } else { near - 1 }, at: m.at, base: none, n: normalize(if back { mul(no, -1.0) } else { no }), glow: none, rough: 0.0, metal: 0.0, spec: 0.0, through: 0.0 })
+            r.base = max3(l.base, v3(0.0, 0.0, 0.0))
+            r.rough = l.rough
+            r.metal = l.metal
+            r.glow = l.glow
+            r.spec = l.spec
+            through = l.through
+            if near == 2 || near == 4 { r.n = normalize(turn(b, l.n)) }
+        }
+        if through > 0.5 {
+            // light comes from the other side only: the surface is turned over
+            r.through = true
+            r.g = mul(r.g, -1.0)
+            r.n = mul(r.n, -1.0)
+            r.f = mul(r.f, -1.0)
+        }
+    } }
+    r
+}
+/// The pattern of a surface at one point: which material, and what the pattern gives there. `n` is how far bumps turn the normal.
+@derive(Copy) pub struct Paint { pub m: u32, pub fine: bool, pub base: simd<f32, 4>, pub n: simd<f32, 4>, pub glow: simd<f32, 4>, pub rough: f32, pub metal: f32, pub spec: f32, pub through: f32 }
+/// The pattern `old` on the shape of `s`, another point of the same surface in the same pixel.
+pub fn painted(s: Spot, old: Paint) -> Spot {
+    let k = old.through
+    let f = mul(s.f, k)
+    Spot { p: s.p, g: mul(s.g, k), n: normalize(f + old.n), f, base: old.base, rough: old.rough, metal: old.metal, glow: old.glow, spec: old.spec, through: k < 0.0 }
+}
+const PAINTS: u32 = 4
+pub fn surf_of(s: Spot, v: simd<f32, 4>) -> Surf {
+    let n = upright(s.n, s.g, v)
+    let nv = clamp(dot(n, v), 0.01, 1.0)
+    let t = mirror_table(nv, s.rough)
+    Surf { n, m: s.n, g: s.f, v, base: s.base, alpha: max(s.rough * s.rough, 0.001), metal: s.metal, a: x2(t), b: y2(t), nv, f0: s.spec * 0.08 }
+}
+@inline pub fn sun_dir() -> simd<f32, 4> { v3(shot().sx, shot().sy, shot().sz) }
+/// Weight of the first of two ways that could have found the same light.
+@inline pub fn fair(a: f32, b: f32) -> f32 { let r = b / max(a, 1e-20); 1.0 / (1.0 + r * r) }
+
+/// How likely lamp `i` is chosen from `p`, times `total`.
+@inline pub fn lamp_pull(i: u32, now: u32, p: simd<f32, 4>) -> f32 { let l = lamp_at(i, now); let d = v3(l.x, l.y, l.z) - p; l.pull / max(dot(d, d), l.rad * l.rad) }
+pub fn lamp_total(now: u32, p: simd<f32, 4>) -> f32 { let s: f32 = 0.0; for i in 0..shot().nlamps { s += lamp_pull(i, now, p) }; s }
+/// One less the cosine of the angle under which a lamp is seen.
+@inline pub fn lamp_edge(i: u32, now: u32, p: simd<f32, 4>) -> f32 { let l = lamp_at(i, now); let d = v3(l.x, l.y, l.z) - p; let q = min(l.rad * l.rad / dot(d, d), 0.9999); q / (1.0 + sqrt(1.0 - q)) }
+
+/// Direction through a pixel with the filter of Blackman and Harris, 1.5 pixels to each side.
+pub fn eye_ray(e: View, px: u32, py: u32, u: simd<f32, 2>) -> simd<f32, 4> {
+    let a = px.to_f32() + 0.5 + blackman(x2(u))
+    let b = py.to_f32() + 0.5 + blackman(y2(u))
+    normalize(v3(e.fx, e.fy, e.fz) + mul(v3(e.rx, e.ry, e.rz), a * 2.0 / shot().wide.to_f32() - 1.0) + mul(v3(e.ux, e.uy, e.uz), 1.0 - b * 2.0 / shot().high.to_f32()))
+}
+/// Light of the lamps between `o` and a point `far` along `d`, for a direction that was chosen with density `pdf`.
+pub fn lamps_on(o: simd<f32, 4>, d: simd<f32, 4>, far: f32, pdf: f32, now: u32) -> simd<f32, 4> {
+    let s = v3(0.0, 0.0, 0.0)
+    for i in 0..shot().nlamps {
+        let l = lamp_at(i, now)
+        let c = v3(l.x, l.y, l.z) - o
+        let b = dot(c, d)
+        let q = c - mul(d, b)
+        let r2 = l.rad * l.rad
+        let h = r2 - dot(q, q)
+        if h > 0.0 && b > 0.0 && dot(c, c) > r2 {
+            if b - sqrt(h) < far { s = s + mul(v3(l.r, l.g, l.b), fair(pdf, lamp_pull(i, now, o) / lamp_total(now, o) / (TAU * lamp_edge(i, now, o)))) }
+        }
+    }
+    s
+}
+/// Light over several surfaces, held below a limit against single glaring dots. With blur, ways that only met mirrors so far get seven times as much room: their light is a glint one should see.
+@inline pub fn held(c: simd<f32, 4>, depth: u32, turn: f32) -> simd<f32, 4> {
+    if shot().limit > 0.0 && depth > 1 {
+        let most = shot().limit * (if shot().blur > 0.0 && turn >= shot().blur { 21.0 } else { 3.0 })
+        let t = x(c) + y(c) + z(c)
+        if t > most { return mul(c, most / t) }
+    }
+    c
+}
+/// Turns an even number into one that lies like the pixel filter.
+//! as (textureLod(tex[2], vec2((#0 * 511. + .5) / 512., .5), 0.).r)
+pub fn blackman(u: f32) -> f32 { (u - 0.5) * 3.0 }
+
+/// How much sunlight comes through the cloud from the gas solver to `p`.
+pub fn cloud_over(p: simd<f32, 4>) -> f32 {
+    if shot().shade == 0 { return 1.0 }
+    let e = (p + air().o - air().sm_lo) / air().sm_sz
+    let d = air().sun / air().sm_sz
+    let a = mul(e, -1.0) / d
+    let b = (all3(1.0) - e) / d
+    let lo = min3(a, b)
+    let hi = max3(a, b)
+    let t0 = max(max(x(lo), max(y(lo), z(lo))), 0.0)
+    if min(x(hi), min(y(hi), z(hi))) < t0 { return 1.0 }
+    // thick cloud still lets a little light through that lost its way: a third of a ray's depth is stored
+    let k = vol(shot().shade, clamp3(e + mul(d, t0), all3(0.004), all3(0.996)) * air().sm_k).x
+    let s = exp(-k)
+    s + (1.0 - s) * 0.16 / (1.0 + 0.1 * k)
+}
+
+/// Averages the materials over triangles, `shot().split` points on each.
+pub fn bake(px: u32, py: u32) {
+    let i = py * 4096 + px
+    if i >= shot().ntris { return }
+    let m = mat(tri(i).m)
+    if m.fam == 0 { return }
+    let k = whose(i)
+    let b = body_at(k, 0)
+    let t = tri(i)
+    let v0 = vert(t.a)
+    let v1 = vert(t.b)
+    let v2_ = vert(t.c)
+    let p0 = v3(v0.px, v0.py, v0.pz)
+    let size = sqrt(length(cross(v3(v1.px, v1.py, v1.pz) - p0, v3(v2_.px, v2_.py, v2_.pz) - p0)) / shot().split.to_f32())
+    let n = normalize(unpack_normal(v0.n) + unpack_normal(v1.n) + unpack_normal(v2_.n))
+    let none = v3(0.0, 0.0, 0.0)
+    let base = none
+    let glow = none
+    let r = none
+    let through: f32 = 0.0
+    for s in 0..shot().split {
+        let u = pair(s, hash2(i, shot().seed), 1)
+        let q = sqrt(x2(u))
+        let l = ask(m.fam, Ask { body: k, prim: i - b.first, u: q * (1.0 - y2(u)), v: q * y2(u), size, now: 0, dice: hash2(i, s), near: 0, at: m.at, base: none, n, glow: none, rough: 0.0, metal: 0.0, spec: 0.0, through: 0.0 })
+        base = base + max3(l.base, none)
+        glow = glow + l.glow
+        r = r + v3(l.rough, l.metal, l.spec)
+        through += l.through
+    }
+    let e = 255.0 / shot().split.to_f32()
+    put_skin(i, Skin { base: pack_light(mul(base, e / 255.0)), kind: (x(r) * e + 0.5).to_u32() | (y(r) * e + 0.5).to_u32() << 8 | (min(z(r) * e, 255.0) + 0.5).to_u32() << 16 | (through * e + 0.5).to_u32() << 24, glow: pack_light(mul(glow, e / 255.0)), pad: 0 })
+}
+
+/// All samples of one pixel.
+pub fn render(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    let seed = hash2(at, shot().seed)
+    let light = v3(0.0, 0.0, 0.0)
+    let square: f32 = 0.0
+    let m_base = v3(0.0, 0.0, 0.0)
+    let m_n = v3(0.0, 0.0, 0.0)
+    let m_z: f32 = 0.0
+    let m_in: f32 = 0.0
+    let m_kind = v2(0.0, 0.0)
+    let split = shot().split
+    let s = shot().first
+    let end = shot().first + shot().count
+    // state of the path
+    let now: u32 = 0
+    let o = v3(0.0, 0.0, 0.0)
+    let d = o
+    let w = o
+    let own = o
+    let depth: u32 = 0
+    let pdf: f32 = 0.0
+    // the most scattered turn of the path so far
+    let turn: f32 = 1e9
+    let wide: f32 = 0.0
+    let spread: f32 = 0.0
+    // the first surface serves `split` paths
+    let q0 = Spot { p: o, g: o, n: o, f: o, base: o, rough: 0.0, metal: 0.0, glow: o, spec: 0.0, through: false }
+    let d0 = o
+    let w0: f32 = 0.0
+    let c0: f32 = 0.0
+    let fresh = true
+    // The pattern of a surface costs more than all rays together. So a few points of the pixel get theirs first, in all pixels at the same time, and the samples share them while they meet the same material:
+    // look what the samples meet, then give every material a point before one gets a second.
+    let none = Paint { m: 0xffffffff, fine: true, base: o, n: o, glow: o, rough: 0.0, metal: 0.0, spec: 0.0, through: 1.0 }
+    let paint: [Paint; 4] = [none; 4]
+    let many: u32 = 0
+    if shot().hold > 1 {
+        let seen: [u32; 32] = [0xffffffff; 32]
+        let firsts: u32 = if shot().count / split < 32 { shot().count / split } else { 32 }
+        many = (firsts + shot().hold - 1) / shot().hold
+        if many > PAINTS { many = PAINTS }
+        for i in 0..firsts {
+            let k = s / split + i
+            let t = (k + seed) % shot().nviews
+            let e = view_at(t)
+            let h = cast(v3(e.ex, e.ey, e.ez), eye_ray(e, px, py, pair(k, seed, 0)), 1e9, t, hash2(seed + k * split * 64, 5))
+            if h.t >= 0.0 { let m = tri(body_at(h.body, t).first + h.prim).m; if mat(m).fam != 0 { seen[i] = m } }
+        }
+        // samples next to each other in their order lie far apart in the pixel, every eighth one would lie in one strip; each round goes on where the last one stopped
+        let from = s / split / firsts * many
+        for j in 0..PAINTS {
+            // a material without a point, or else one more point for whatever sample comes next
+            let next: u32 = 99
+            let spare: u32 = 99
+            for i_ in 0..firsts {
+                let i = (i_ + from + j) % firsts
+                if seen[i] != 0xffffffff {
+                    let has = false
+                    for l in 0..j { if paint[l].m == seen[i] { has = true } }
+                    if !has && next == 99 { next = i }
+                    if spare == 99 { spare = i }
+                }
+            }
+            // The first point of a material measures its bumps finely, the next one their average slope over the pixel.
+            let fine = next != 99 || j % 2 == 0
+            if next == 99 && j < many { next = spare }
+            if next != 99 {
+                let k = s / split + next
+                let t = (k + seed) % shot().nviews
+                let e = view_at(t)
+                let b = eye_ray(e, px, py, pair(k, seed, 0))
+                let c = hash2(seed + k * split * 64, 5)
+                let h = cast(v3(e.ex, e.ey, e.ez), b, 1e9, t, c)
+                let g = spot(h, b, e.cone * h.t, t, c, if fine { 2 } else { 4 })
+                paint[j] = Paint { m: seen[next], fine, base: g.base, n: g.n - g.f, glow: g.glow, rough: g.rough, metal: g.metal, spec: g.spec, through: if g.through { -1.0 } else { 1.0 } }
+            }
+        }
+    }
+    // light by the distance of the first surface, for the air and the clouds in front of it
+    let la = Layer { r: 0.0, g: 0.0, b: 0.0, d: 0.0, n: 0.0 }
+    let lb = la
+    if shot().first > 0 { la = layer_at(at * 2); lb = layer_at(at * 2 + 1) }
+    let slot: u32 = 2
+    loop {
+        let again = false
+        if fresh {
+            w = v3(1.0, 1.0, 1.0)
+            own = v3(0.0, 0.0, 0.0)
+            depth = 0
+            pdf = 0.0
+            turn = 1e9
+            again = s % split != 0 && s != shot().first && w0 > 0.0
+            if !again {
+                now = (s / split + seed) % shot().nviews
+                let e = view_at(now)
+                o = v3(e.ex, e.ey, e.ez)
+                d = eye_ray(e, px, py, pair(s / split, seed, 0))
+                wide = 0.0
+                spread = e.cone
+                c0 = spread
+                w0 = 0.0
+            }
+            fresh = false
+        }
+        let dim = depth * 5 + 5
+        let dice = hash2(seed + s * 64, dim)
+        let hit = again
+        let q = q0
+        if again { d = d0; wide = w0; spread = c0 } else {
+            let h = cast(o, d, 1e9, now, dice)
+            if depth > 0 && shot().nlamps > 0 { own = own + held(w * lamps_on(o, d, if h.t < 0.0 { 1e9 } else { h.t }, pdf, now), depth, turn) }
+            if h.t < 0.0 {
+                // with air, core/draw.blood paints what stands behind everything
+                if depth > 0 || shot().air == 0 {
+                    own = own + held(w * mul(sky(d), shot().sky), depth, turn)
+                    // the sun itself, seen straight or in a mirror
+                    if dot(d - sun_dir(), d - sun_dir()) * 0.5 < shot().sh {
+                        let l = 1.0 / (TAU * shot().sh)
+                        own = own + held(w * mul(v3(shot().sr, shot().sg, shot().sb), l * (if depth == 0 { 1.0 } else { fair(pdf, l) })), depth, turn)
+                    }
+                }
+                fresh = true
+            } else {
+                wide += spread * h.t
+                // close reflections in smooth surfaces show the pattern, everything further only its average
+                let near: u32 = if depth == 0 { 2 } else { if spread < 0.01 { 1 } else { 0 } }
+                let old = none
+                let calm = none
+                let mirror = false
+                if depth == 0 && shot().hold > 1 {
+                    let m = tri(body_at(h.body, now).first + h.prim).m
+                    let rough = none
+                    for i in 0..PAINTS {
+                        let c = paint[(i + s / split) % PAINTS]
+                        if c.m == m { if near == 2 { old = c; near = 3 }; if c.fine { rough = c } else { calm = c } }
+                    }
+                    // fine bumps lean one way as often as the other: every second sample takes them reversed, so that their scatter cancels and only their shade remains
+                    if near == 3 && rough.m == m && calm.m == m { old.n = rough.n; mirror = s / split / PAINTS % 2 == 1 }
+                }
+                q = spot(h, d, wide, now, dice, near)
+                if near == 3 { q = painted(q, old) }
+                if mirror { let c = normalize(q.f + calm.n); q.n = mul(c, 2.0 * dot(c, q.n)) - q.n }
+                hit = true
+                if depth == 0 { q0 = q; d0 = d; w0 = wide }
+            }
+            if depth == 0 {
+                slot = 2
+                if hit { let k = h.t * la.n / max(la.d, 1e-6); slot = if la.n == 0.0 || (k > 0.87 && k < 1.15) { 0 } else { 1 } }
+            }
+        }
+        if depth == 0 && hit { if slot == 0 { la.d += w0 / c0; la.n += 1.0 } else { lb.d += w0 / c0; lb.n += 1.0 } }
+        if depth == 0 && hit { m_base = m_base + q.base; m_n = m_n + q.n; m_z += log2(w0 / c0); m_in += 1.0; m_kind = m_kind + v2(q.rough, q.metal) }
+        if hit {
+            own = own + held(w * q.glow, depth, turn)
+            depth += 1
+            if depth > shot().depth { fresh = true } else {
+                let v = mul(d, -1.0)
+                if q.through { v = v - mul(q.g, 2.0 * dot(v, q.g)) }
+                // what a rough surface sees of a mirror behind it is blurred anyway; without this it becomes single glaring dots
+                if turn < shot().blur { q.rough = max(q.rough, sqrt(0.5 * sqrt(1.0 - turn / shot().blur))) }
+                let r = surf_of(q, v)
+                let share = mirror_share(r)
+                let start = lift(q.p, q.g)
+                // sun
+                let l = in_cone(sun_dir(), shot().sh, pair(s, seed, dim))
+                if dot(l, q.g) > 0.0 {
+                    let pb: f32 = 0.0
+                    let f = shine(r, l, share, mut pb)
+                    if top(f) > 0.0 {
+                        if free(start, l, 1e9, now, dice + 1) { own = own + held(w * f * mul(v3(shot().sr, shot().sg, shot().sb), fair(1.0 / (TAU * shot().sh), pb) * cloud_over(start)), depth, turn) }
+                    }
+                }
+                // one lamp
+                if shot().nlamps > 0 {
+                    let u = pair(s, seed, dim + 1)
+                    let all = lamp_total(now, q.p)
+                    let c = x2(pair(s, seed, dim + 4)) * all
+                    let i: u32 = 0
+                    let pull = lamp_pull(0, now, q.p)
+                    while c > pull && i + 1 < shot().nlamps { c -= pull; i += 1; pull = lamp_pull(i, now, q.p) }
+                    let k = lamp_at(i, now)
+                    let to = v3(k.x, k.y, k.z) - q.p
+                    let far = length(to)
+                    let edge = lamp_edge(i, now, q.p)
+                    let e = in_cone(mul(to, 1.0 / far), edge, u)
+                    if dot(e, q.g) > 0.0 && pull > 0.0 {
+                        let pb: f32 = 0.0
+                        let f = shine(r, e, share, mut pb)
+                        let pl = pull / all / (TAU * edge)
+                        if top(f) > 0.0 { if free(start, e, max(far - k.rad, 0.0), now, dice + 2) { own = own + held(w * f * mul(v3(k.r, k.g, k.b), fair(pl, pb) / pl), depth, turn) } }
+                    }
+                }
+                // onwards
+                let c = pair(s, seed, dim + 2)
+                let g = onward(r, share, x2(c), pair(s, seed, dim + 3))
+                w = w * g.w
+                pdf = g.pdf
+                turn = min(turn, g.pdf)
+                spread = max(spread, r.alpha * 0.25)
+                if g.pdf <= 0.0 || dot(g.d, q.g) <= 0.0 { fresh = true }
+                if depth > 2 && !fresh {
+                    let live = min(sqrt(top(w)), 1.0)
+                    if y2(c) >= live { fresh = true } else { w = mul(w, 1.0 / live) }
+                }
+                o = start
+                d = g.d
+            }
+        }
+        if fresh {
+            light = light + own
+            if slot == 0 { la.r += x(own); la.g += y(own); la.b += z(own) }
+            if slot == 1 { lb.r += x(own); lb.g += y(own); lb.b += z(own) }
+            let y_ = luma(own)
+            square += y_ * y_
+            s += 1
+            if s >= end { break }
+        }
+    }
+    let old = Sum { r: 0.0, g: 0.0, b: 0.0, q: 0.0 }
+    let mark = Mark { r: 0.0, g: 0.0, b: 0.0, nx: 0.0, ny: 0.0, nz: 0.0, z: 0.0, part: 0.0, rough: 0.0, metal: 0.0 }
+    if shot().first > 0 { old = sum_at(at); mark = mark_at(at) }
+    put_sum(at, Sum { r: old.r + x(light), g: old.g + y(light), b: old.b + z(light), q: old.q + square })
+    put_layer(at * 2, la)
+    put_layer(at * 2 + 1, lb)
+    put_mark(at, Mark { r: mark.r + x(m_base), g: mark.g + y(m_base), b: mark.b + z(m_base), nx: mark.nx + x(m_n), ny: mark.ny + y(m_n), nz: mark.nz + z(m_n), z: mark.z + m_z, part: mark.part + m_in, rough: mark.rough + x2(m_kind), metal: mark.metal + y2(m_kind) })
+}

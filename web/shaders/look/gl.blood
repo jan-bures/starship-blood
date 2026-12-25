@@ -1,0 +1,160 @@
+// The words that a graphics card knows by itself, with a twin for the processor. A line `//!` tells the translator what to write:
+//   is NAME       call of the built-in function NAME
+//   as TEXT       expression with #0, #1 for the values; `web TEXT` replaces it for WebGL
+//   raw LINE      body of the function as GLSL, `uses NAME` a function that it calls
+//   read EXPR     element of the buffer at the address EXPR; `write EXPR` stores one; `at EXPR` is the only one there
+//   has TEXT      declaration that has to stand before the functions, like `uniform vec4 uSun`
+//   choice N      constant that is chosen when the program is loaded
+namespace sh
+
+/// `simd<f32, 4>` stands for three numbers here (the fourth is idle), `simd<f32, 2>` for two.
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.2831853
+pub const IPI: f32 = 0.31830989
+
+//! is vec2
+@inline pub fn v2(x: f32, y: f32) -> simd<f32, 2> { std.simd.f32x2.from_array([x, y]) }
+//! is vec3
+@inline pub fn v3(x: f32, y: f32, z: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, 0.0]) }
+//! is vec2
+@inline pub fn all2(x: f32) -> simd<f32, 2> { std.simd.f32x2.splat(x) }
+//! is vec3
+@inline pub fn all3(x: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, x, x, 0.0]) }
+//! as #0.x
+@inline pub fn x(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 0) }
+//! as #0.y
+@inline pub fn y(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 1) }
+//! as #0.z
+@inline pub fn z(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 2) }
+//! as #0.x
+@inline pub fn x2(v: simd<f32, 2>) -> f32 { std.simd.f32x2.lane(v, 0) }
+//! as #0.y
+@inline pub fn y2(v: simd<f32, 2>) -> f32 { std.simd.f32x2.lane(v, 1) }
+
+//! is dot
+@inline pub fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 { let c = std.simd.f32x4.to_array(a * b); c[0] + c[1] + c[2] }
+//! is dot
+@inline pub fn dot2(a: simd<f32, 2>, b: simd<f32, 2>) -> f32 { let c = std.simd.f32x2.to_array(a * b); c[0] + c[1] }
+//! is cross
+@inline pub fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { v3(y(a) * z(b) - z(a) * y(b), z(a) * x(b) - x(a) * z(b), x(a) * y(b) - y(a) * x(b)) }
+//! is length
+@inline pub fn length(a: simd<f32, 4>) -> f32 { dot(a, a).sqrt() }
+//! is length
+@inline pub fn length2(a: simd<f32, 2>) -> f32 { dot2(a, a).sqrt() }
+//! is normalize
+@inline pub fn normalize(a: simd<f32, 4>) -> simd<f32, 4> { a * all3(1.0 / dot(a, a).sqrt()) }
+/// Vector times number.
+//! as #0 * #1
+@inline pub fn mul(a: simd<f32, 4>, k: f32) -> simd<f32, 4> { a * all3(k) }
+//! as #0 * #1
+@inline pub fn mul2(a: simd<f32, 2>, k: f32) -> simd<f32, 2> { a * all2(k) }
+//! is min
+@inline pub fn min(a: f32, b: f32) -> f32 { if b < a { b } else { a } }
+//! is max
+@inline pub fn max(a: f32, b: f32) -> f32 { if b > a { b } else { a } }
+//! is min
+@inline pub fn umin(a: u32, b: u32) -> u32 { if b < a { b } else { a } }
+//! is max
+@inline pub fn umax(a: u32, b: u32) -> u32 { if b > a { b } else { a } }
+//! is min
+@inline pub fn min3(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.min(a, b) }
+//! is max
+@inline pub fn max3(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.max(a, b) }
+//! is clamp
+@inline pub fn clamp(a: f32, lo: f32, hi: f32) -> f32 { min(max(a, lo), hi) }
+//! as clamp(#0, 0., 1.)
+@inline pub fn sat(a: f32) -> f32 { min(max(a, 0.0), 1.0) }
+//! is mix
+@inline pub fn mix(a: f32, b: f32, t: f32) -> f32 { a * (1.0 - t) + b * t }
+//! is mix
+@inline pub fn mix3(a: simd<f32, 4>, b: simd<f32, 4>, t: f32) -> simd<f32, 4> { a * all3(1.0 - t) + b * all3(t) }
+//! is smoothstep
+@inline pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 { let t = sat((x - a) / (b - a)); t * t * (3.0 - 2.0 * t) }
+//! is abs
+@inline pub fn abs(a: f32) -> f32 { a.abs() }
+//! is abs
+@inline pub fn abs3(a: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.abs(a) }
+//! as ((#0) < 0. ? -1. : 1.)
+@inline pub fn side(a: f32) -> f32 { if a < 0.0 { -1.0 } else { 1.0 } }
+//! is sqrt
+@inline pub fn sqrt(a: f32) -> f32 { a.sqrt() }
+//! is floor
+@inline pub fn floor(a: f32) -> f32 { std.f32.floor(a) }
+//! is fract
+@inline pub fn fract(a: f32) -> f32 { a - std.f32.floor(a) }
+//! is sin
+@inline pub fn sin(a: f32) -> f32 { std.f32.sin(a) }
+//! is cos
+@inline pub fn cos(a: f32) -> f32 { std.f32.cos(a) }
+//! is acos
+@inline pub fn acos(a: f32) -> f32 { std.f32.acos(a) }
+//! is atan
+@inline pub fn atan2(a: f32, b: f32) -> f32 { std.f32.atan2(a, b) }
+//! is exp
+@inline pub fn exp(a: f32) -> f32 { std.f32.exp(a) }
+//! is exp
+@inline pub fn exp3(a: simd<f32, 4>) -> simd<f32, 4> { v3(exp(x(a)), exp(y(a)), exp(z(a))) }
+//! is log
+@inline pub fn log(a: f32) -> f32 { std.f32.ln(a) }
+//! is log2
+@inline pub fn log2(a: f32) -> f32 { std.f32.log2(a) }
+//! is exp2
+@inline pub fn exp2(a: f32) -> f32 { std.f32.pow(2.0, a) }
+//! is pow
+@inline pub fn pow(a: f32, b: f32) -> f32 { std.f32.pow(a, b) }
+//! is floatBitsToUint
+@inline pub fn bits(a: f32) -> u32 { std.f32.to_bits(a) }
+//! is uintBitsToFloat
+@inline pub fn from_bits(a: u32) -> f32 { std.f32.from_bits(a) }
+//! is bitfieldReverse
+//! web ((#0) >> 16 | (#0) << 16)
+pub fn reverse(a: u32) -> u32 { let r: u32 = 0; for i in 0..32u32 { r |= ((a >> i) & 1) << (31 - i) }; r }
+
+/// Four numbers that belong together, like light and how much of what lies behind it still comes through.
+@repr(C) @derive(Copy) pub struct Four { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+//! is vec4
+@inline pub fn four(x: f32, y: f32, z: f32, w: f32) -> Four { Four { x, y, z, w } }
+//! is mix
+@inline pub fn mix4(a: Four, b: Four, t: f32) -> Four { Four { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), z: mix(a.z, b.z, t), w: mix(a.w, b.w, t) } }
+//! is normalize
+@inline pub fn normalize2(a: simd<f32, 2>) -> simd<f32, 2> { mul2(a, 1.0 / length2(a)) }
+//! is reflect
+@inline pub fn reflect(d: simd<f32, 4>, n: simd<f32, 4>) -> simd<f32, 4> { d - mul(n, 2.0 * dot(d, n)) }
+//! is min
+@inline pub fn min2(a: simd<f32, 2>, b: simd<f32, 2>) -> simd<f32, 2> { v2(min(x2(a), x2(b)), min(y2(a), y2(b))) }
+//! is clamp
+@inline pub fn clamp3(a: simd<f32, 4>, lo: simd<f32, 4>, hi: simd<f32, 4>) -> simd<f32, 4> { min3(max3(a, lo), hi) }
+/// `mix` with a share for each of the three.
+//! is mix
+@inline pub fn blend3(a: simd<f32, 4>, b: simd<f32, 4>, t: simd<f32, 4>) -> simd<f32, 4> { a + (b - a) * t }
+//! is floor
+@inline pub fn floor2(a: simd<f32, 2>) -> simd<f32, 2> { v2(floor(x2(a)), floor(y2(a))) }
+//! is floor
+@inline pub fn floor3(a: simd<f32, 4>) -> simd<f32, 4> { v3(floor(x(a)), floor(y(a)), floor(z(a))) }
+//! is fract
+@inline pub fn fract3(a: simd<f32, 4>) -> simd<f32, 4> { a - floor3(a) }
+//! is mod
+@inline pub fn mod(a: f32, b: f32) -> f32 { a - b * floor(a / b) }
+//! is mod
+@inline pub fn mod3(a: simd<f32, 4>, b: f32) -> simd<f32, 4> { v3(mod(x(a), b), mod(y(a), b), mod(z(a), b)) }
+//! is pow
+@inline pub fn power3(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { v3(pow(x(a), x(b)), pow(y(a), y(b)), pow(z(a), z(b))) }
+//! is sqrt
+@inline pub fn sqrt3(a: simd<f32, 4>) -> simd<f32, 4> { v3(sqrt(x(a)), sqrt(y(a)), sqrt(z(a))) }
+//! is inversesqrt
+@inline pub fn inversesqrt(a: f32) -> f32 { 1.0 / a.sqrt() }
+//! is step
+@inline pub fn step(edge: f32, a: f32) -> f32 { if a < edge { 0.0 } else { 1.0 } }
+//! is tan
+@inline pub fn tan(a: f32) -> f32 { std.f32.tan(a) }
+//! is asin
+@inline pub fn asin(a: f32) -> f32 { std.f32.asin(a) }
+
+/// The largest of the three.
+@inline pub fn top(a: simd<f32, 4>) -> f32 { max(x(a), max(y(a), z(a))) }
+/// Brightness for the eye, Rec. 709 primaries.
+@inline pub fn luma(a: simd<f32, 4>) -> f32 { dot(a, v3(0.2126, 0.7152, 0.0722)) }
+//! as min(#0, #1)
+@inline pub fn min_u(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+//! as clamp(#0, #1, #2)
+@inline pub fn clamp_i(a: i32, lo: i32, hi: i32) -> i32 { if a < lo { lo } else { if a > hi { hi } else { a } } }

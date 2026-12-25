@@ -1,0 +1,4 @@
+// camera matched to a reference photo: params.cam = [x, y, z, yaw, pitch, roll, focal_px], params.size = [w, h]
+const [x, y, z, yaw, pit, roll, f] = params.cam, [w, h] = params.size, n = params.name || 'PHOTO'; let c = D.objects.get(n); if (!c) { c = D.objects.new(n, D.cameras.new(n)); C.scene.collection.objects.link(c); }
+const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pit), sp = Math.sin(pit), F = [cy * cp, sy * cp, sp], R0 = [sy, -cy, 0], U0 = [R0[1] * F[2] - R0[2] * F[1], R0[2] * F[0] - R0[0] * F[2], R0[0] * F[1] - R0[1] * F[0]], a = Math.cos(roll), b = Math.sin(roll), R = R0.map((v, i) => a * v + b * U0[i]), U = U0.map((v, i) => a * v - b * R0[i]);
+c.matrix_world = Matrix([[R[0], U[0], -F[0], x], [R[1], U[1], -F[1], y], [R[2], U[2], -F[2], z], [0, 0, 0, 1]]); c.data.sensor_width = 36; c.data.lens = f / w * 36; c.data.clip_end = 6000; c.data.shift_x = params.shift?.[0] || 0; c.data.shift_y = params.shift?.[1] || 0;

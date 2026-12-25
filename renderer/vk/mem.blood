@@ -1,0 +1,78 @@
+// Memory laid out as C expects it, and calls into the driver.
+namespace vk
+
+pub extern service Sys {
+    fn load(name: std.ffi.CStr, how: i32) -> u64 = "LoadLibraryA"; // dlopen on Linux, see build.sh; Windows ignores the second value
+    fn find(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    fn zeros(n: u64, size: u64) -> u64 = "calloc";
+    fn put8(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy";
+    fn put32(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
+    fn get8(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+    fn get_f32(@ptr mut to: [f32], from: u64, n: u64) -> u64 = "memcpy";
+    fn wipe(at: u64, v: i32, n: u64) -> u64 = "memset";
+}
+/// Functions behind an address. On 64 bits every number, address and handle travels in a place of 64 bits, so one signature per count is enough.
+pub extern service Call {
+    @indirect fn c1(f: u64, a: u64) -> i32;
+    @indirect fn c2(f: u64, a: u64, b: u64) -> i32;
+    @indirect fn c3(f: u64, a: u64, b: u64, c: u64) -> i32;
+    @indirect fn c4(f: u64, a: u64, b: u64, c: u64, d: u64) -> i32;
+    @indirect fn c5(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32;
+    @indirect fn c6(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64) -> i32;
+    @indirect fn c7(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64) -> i32;
+    @indirect fn c8(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64) -> i32;
+    @indirect fn c10(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64) -> i32;
+    @indirect fn r2(f: u64, a: u64, b: u64) -> u64;
+}
+pub struct Error { pub what: str, pub code: i32 }
+
+/// A stretch of memory at a fixed place in which structures are written one after the other.
+pub struct Mem { base: u64, used: u64 = 0, size: u64 }
+pub fn Mem.new(size: u64) -> Mem needs { Sys } {
+    let base = Sys.zeros(size, 1)
+    assert base != 0
+    Mem { base, size }
+}
+pub fn Mem.clear(mut m: Mem) { m.used = 0 }
+/// Address of what is written next, on a multiple of `n`.
+pub fn Mem.here(mut m: Mem, n: u64) -> u64 { m.used = (m.used + n - 1) / n * n; m.base + m.used }
+pub fn Mem.u(mut m: Mem, v: u32) needs { std.Unsafe } {
+    let p = m.here(4)
+    assert m.used + 4 <= m.size
+    std.ffi.MutPtr.from_raw<u32>(p).write(v)
+    m.used += 4
+}
+pub fn Mem.us(mut m: Mem, v: [u32]) needs { std.Unsafe } { for x in v { m.u(x) } }
+pub fn Mem.q(mut m: Mem, v: u64) needs { std.Unsafe } {
+    let p = m.here(8)
+    assert m.used + 8 <= m.size
+    std.ffi.MutPtr.from_raw<u64>(p).write(v)
+    m.used += 8
+}
+pub fn Mem.f(mut m: Mem, v: f32) needs { std.Unsafe } { m.u(std.f32.to_bits(v)) }
+/// Starts a structure of Vulkan and returns its address.
+pub fn Mem.st(mut m: Mem, kind: u32, next: u64) -> u64 needs { std.Unsafe } {
+    let p = m.here(8)
+    m.u(kind)
+    m.q(next)
+    p
+}
+pub fn Mem.zeros(mut m: Mem, n: u64) -> u64 needs { Sys } {
+    let p = m.here(16)
+    assert m.used + n <= m.size
+    let _ = Sys.wipe(p, 0, n)
+    m.used += n
+    p
+}
+pub fn Mem.text(mut m: Mem, s: str) -> u64 needs { Sys } {
+    let p = m.zeros(s.len() + 1)
+    let b: [u8] = s
+    let _ = Sys.put8(p, b, s.len())
+    p
+}
+pub fn poke(at: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).write(v) }
+pub fn poke64(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+pub fn peek(at: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(at).read() }
+pub fn peek64(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+/// The same over memory that already exists.
+pub fn Mem.on(base: u64, size: u64) -> Mem { Mem { base, size } }

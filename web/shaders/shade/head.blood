@@ -1,0 +1,26 @@
+// What stands before and after the translated functions: extensions, the pictures and the address that comes with every order.
+namespace shade
+
+const DESK: str = "#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_ray_query : require
+"
+pub fn head(kind: str) -> str {
+    if kind == "web" { return "precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D; precision highp samplerCube; precision highp sampler2DShadow;\n" }
+    let s = DESK.clone()
+    // groups of 32 that work on one matrix together
+    if kind == "crew" { s.push("#extension GL_KHR_memory_scope_semantics : require\n#extension GL_KHR_cooperative_matrix : require\n#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require\n#pragma use_vulkan_memory_model\nlayout(local_size_x = 32) in;\n") } else { if kind == "comp" { s.push("layout(local_size_x = 8, local_size_y = 8) in;\n") } else { s.push("#extension GL_EXT_ray_tracing : require\n") } }
+    s.push("layout(set = 0, binding = 0) uniform sampler2D tex[];\nlayout(set = 0, binding = 1) uniform sampler3D vol[32];\nlayout(buffer_reference) buffer Buf_Shot;\nlayout(push_constant) uniform PC { Buf_Shot F; } pc;\n")
+    s
+}
+pub fn tail(kind: str, entry: str) -> str {
+    if kind == "web" { return "void main() { $entry(); }\n" }
+    if kind == "rgen" { return "void main() { $entry(gl_LaunchIDEXT.x, gl_LaunchIDEXT.y); }\n" }
+    if kind == "call" { return "void main() { asked = $entry(asked); }\n" }
+    if kind == "crew" { return "void main() { $entry(gl_WorkGroupID.x, gl_WorkGroupID.y); }\n" }
+    "void main() { uvec2 p = gl_GlobalInvocationID.xy; if (p.x < pc.F.v[0].wide && p.y < pc.F.v[0].high) $entry(p.x, p.y); }\n"
+}

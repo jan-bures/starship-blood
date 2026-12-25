@@ -1,0 +1,2 @@
+import { buildBooster } from './booster.js'; import { nan } from './check.js'; import { MAT } from './matdefs.js';
+const t = Date.now(), n = buildBooster(1); let tot = 0; const seen = new Set(); (function w(x) { if (x.geo && !seen.has(x.geo)) { seen.add(x.geo); tot += x.geo.faces; if (x.geo.faces > 3000) console.log(x.name, x.geo.faces, nan(x.geo) ? 'NAN!' : ''); for (const m of new Set(x.geo.FM)) if (!MAT[x.geo.mats[m]]) console.log('  missing', x.geo.mats[m]); } x.kids.forEach(w); })(n); console.log('unique faces', tot, Date.now() - t, 'ms');

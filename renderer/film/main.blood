@@ -1,0 +1,104 @@
+// Draws frames of a scene. PROGRAM: gen/NAME for gen/NAME.spv and the materials that gen/NAME.list names.
+// film SCENE.star PROGRAM OUTDIR NAME width height samples frames (0 = all) [key=value ...]
+//   from=N       first picture of the file to draw, from 0
+//   pfm=0        only the finished picture, not the light
+//   NAME -       no files, for clean times
+//   step=N samples in one go, depth=N, seed=N, limit=X, blur=X (mirrors behind rough surfaces, 0.5 as in Cycles), split=N paths per visible point, hold=N samples that share one pattern, moments=N, check=1
+//   pairs=N      for learning how to remove noise: N pictures with few samples as NAME_1NNNN_K_SAMPLES_SPLIT.raw (light and marks), then the one with many as .pfm
+//   net=FILE     takes the noise out with what tools/learn.py learned
+//   air=SHOT.air data=FOLDER rounds=N   sky, clouds, exhaust and lens as tools/media.mjs wrote them, with the film's pictures and clouds in FOLDER; gives NAME_1NNNN.pam too
+namespace film
+
+fn pfm(w: u32, h: u32, p: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(p.len() * 4 + 40)
+    b.push_str("PF\n$w $h\n-1.0\n")
+    // rows run upwards in this format
+    for y in 0..h.to_u64() { let r = (h.to_u64() - 1 - y) * w.to_u64() * 3; for i in 0..w.to_u64() * 3 { b.push_u32_le(std.f32.to_bits(p[r + i])) } }
+    std.bytes.Bytes.into_vec(move b)
+}
+fn key(a: [str], k: str, d: str) -> str {
+    for x in a { if x.starts_with("$k=") { return x[k.len() + 1..x.len()].clone() } }
+    d.clone()
+}
+fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$s\n")? } catch { _ => return } }
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let a = std.os.args()
+    if a.len() < 8 { std.sys.Stdio.eprintln("film SCENE.star PROGRAM OUTDIR NAME width height samples frames [key=value ...]"); return 2 }
+    let t0 = std.perf.now_ns()
+    let count = std.num.parse_u32(a[6])?
+    let step = std.num.parse_u32(key(a, "step", "16"))?
+    let star = read_star(std.sys.Fs.read(a[0])?) catch { BadFile { why } => { say("scene: $why"); return 1 }, _ => ? }
+    let code = std.sys.Fs.read("${a[1]}.spv")?
+    let bake = std.sys.Fs.read("${a[1]}_bake.spv")?
+    let calls: Vec<Vec<u8>> = []
+    for l in std.sys.Fs.read_text("${a[1]}.list")?.split("\n") { let n = l.trim(); if n.len() > 0 { calls.push(std.sys.Fs.read("gen/call/$n.spv")?) } }
+    let t1 = std.perf.now_ns()
+    provide { std.Unsafe } { provide { std.tasks.PoolTasks } { provide { vk.Sys, vk.Call, Lay, Floats } {
+        try {
+            let s = Stage.new(vk.Dev.open(key(a, "check", "0") == "1")?, move star, std.num.parse_u32(a[4])?, std.num.parse_u32(a[5])?, std.num.parse_u32(key(a, "moments", "16"))?)?
+            s.depth = std.num.parse_u32(key(a, "depth", "12"))?
+            s.limit = std.num.parse_f32(key(a, "limit", "0"))?
+            s.blur = std.num.parse_f32(key(a, "blur", "0"))?
+            s.hold = std.num.parse_u32(key(a, "hold", "1"))?
+            s.split = std.num.parse_u32(key(a, "split", "1"))?
+            let seed = std.num.parse_u32(key(a, "seed", "1"))?
+            let t2 = std.perf.now_ns()
+            let p = s.d.rays(code, [], calls)?
+            let pb = s.d.rays(bake, [], calls)?
+            let t3 = std.perf.now_ns()
+            say("${s.d.name}: read ${(t1 - t0) / 1000000} ms, sent ${(t2 - t1) / 1000000} ms, program ${(t3 - t2) / 1000000} ms, ${s.d.on_card / 1048576} MB on the card, ${s.star.bodies} bodies, ${s.star.frames} frames")
+            let air = key(a, "air", "")
+            let rounds = std.num.parse_u32(key(a, "rounds", "10"))?
+            let fx: Vec<Effects> = []
+            if air != "" { fx.push(Effects.new(mut s, std.sys.Fs.read(air)?, key(a, "data", "."))?); say("effects ${(std.perf.now_ns() - t3) / 1000000} ms, ${s.d.on_card / 1048576} MB on the card") }
+            let net: Vec<Cleaner> = []
+            if key(a, "net", "") != "" { net.push(Cleaner.new(mut s, std.sys.Fs.read(key(a, "net", ""))?)?) }
+            let many = std.num.parse_u64(a[7])?
+            let from = std.num.parse_u64(key(a, "from", "0"))?
+            for i in 0..if many == 0 { s.star.frames } else { many } {
+                s.seed = sh.hash2(seed, i.to_u32())
+                let b0 = std.perf.now_ns()
+                let at = (i + from) % s.star.frames
+                let put = s.set(at)?
+                let skin = s.bake(pb)?
+                if fx.len() > 0 { fx[0].set(mut s, at)? }
+                let b1 = std.perf.now_ns()
+                for k in 0..std.num.parse_u64(key(a, "pairs", "0"))? {
+                    let (n, split) = [(16u32, 4u32), (32, 2), (64, 2), (8, 2), (128, 2), (64, 4)][(k + i) % 6]
+                    let own = s.split
+                    s.split = split
+                    s.seed = sh.hash2(seed + 1000 + k.to_u32(), i.to_u32())
+                    let _ = s.trace(p, n, n)?
+                    s.split = own
+                    std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}_${k}_${n}_$split.raw", s.raw(s.sums, 16)?)?
+                    std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}_${k}_${n}_$split.marks", s.raw(s.marks, 40)?)?
+                }
+                s.seed = sh.hash2(seed, i.to_u32())
+                let ms = s.trace(p, count, step)?
+                let image: Vec<u8> = []
+                if net.len() > 0 { net[0].run(mut s, count)? }
+                if fx.len() > 0 { fx[0].draw(mut s, at, rounds, count, if net.len() > 0 { net[0].light.at } else { 0 })?; image = fx[0].develop(mut s, at)? }
+                let b2 = std.perf.now_ns()
+                if key(a, "pairs", "0") != "0" { std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.marks", s.raw(s.marks, 40)?)? }
+                if a[3] != "-" && key(a, "pfm", "1") != "0" { std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.pfm", pfm(s.wide, s.high, s.fetch(if fx.len() > 0 { fx[0].light } else { if net.len() > 0 { net[0].light } else { s.sums } }, if fx.len() > 0 || net.len() > 0 { 1 } else { count })?))? }
+                if fx.len() > 0 {
+                    let e = fx[0]
+                    say("  files ${e.read_ms} bodies ${e.ms[0]} air ${e.ms[1]} steam ${e.ms[2]} plume ${e.ms[3]} flow ${e.ms[4]} jets ${e.ms[5]} plasma ${e.ms[6]} sum ${e.ms[7]} lens ${e.ms[8]} water ${e.ms[9]}")
+                    if a[3] != "-" {
+                        let o = std.bytes.Bytes.with_capacity(image.len() + 99)
+                        o.push_str("P7\nWIDTH ${s.wide}\nHEIGHT ${s.high}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n")
+                        o.push_bytes(image)
+                        std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.pam", std.bytes.Bytes.into_vec(move o))?
+                    }
+                }
+                if net.len() > 0 { say("  noise: network ${net[0].ms[0]} averages ${net[0].ms[1]}") }
+                say("frame ${s.f.no} trace $ms trees $put skin $skin set ${(b1 - b0) / 1000000} wall ${(b2 - b0) / 1000000} lamps ${s.f.nlamps} moments ${s.nviews}")
+            }
+            0
+        } catch {
+            vk.Error { what, code } => { say("card: $what ($code)"); 1 }
+            _ => { say("a file can't be read or written"); 1 }
+        }
+    } } }
+}

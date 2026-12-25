@@ -1,0 +1,109 @@
+// aft.js - the thrust section of the booster as seen from below, traced from straight-on photographs of a booster without its engines.
+// "Up" in those photographs is the side with the two close chines, azimuth 180 here. The steel ring carries the thermal black paint of a finished booster.
+import { Geo, M, V, D2R, rng } from './kernel.js'; import { C } from './parts.js'; import { actuators, hug, WELL } from './tvc.js';
+const R = 4.5, RT = 2.66; // hull radius, radius of the tiled disc
+export const RING = { centre: { r: 1.0, a: [0, 108, 252], z: -.5 }, mid: { r: 2.52, a: Array.from({ length: 10 }, (_, i) => 18 + 36 * i), z: -.2 }, outer: { r: 4.4, a: Array.from({ length: 20 }, (_, i) => 9 + 18 * i), z: 0 } };
+export const zf = r => r < RT ? 2.87 - .25 * (1 - (r / RT) ** 2) : 2.87 + .09 * Math.min(1, (r - RT) / .8);
+const GIM = [...RING.centre.a.map(a => [RING.centre.r, a, RING.centre.z]), ...RING.mid.a.map(a => [RING.mid.r, a, RING.mid.z])], COVER = [...RING.outer.a.map(a => [2.99, a]), ...[18, 90, 126, 234, 270, 342].map(a => [1.52, a])], FEED = GIM.map(([r, a]) => [r - .52, a]);
+const xy = (r, a) => [r * Math.cos(a * D2R), r * Math.sin(a * D2R)], HOLES = [...GIM.map(([r, a]) => [...xy(r, a), .335]), ...COVER.map(([r, a]) => [...xy(r, a), .282]), ...FEED.map(([r, a]) => [...xy(r, a), .15]), [0, 0, .20]];
+// photograph pixels (enlarged crops of 389.5 px per metre) to model coordinates; lo = second crop
+const px = (x, y, lo) => [(y + (lo ? 1267 : 0) - 1790) / 389.5, (958 - x) / 389.5];
+
+const clip = (p, nx, ny, d) => { const o = []; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length], da = a[0] * nx + a[1] * ny - d, db = b[0] * nx + b[1] * ny - d; if (da <= 0) o.push(a); if (da < 0 !== db < 0 && Math.abs(da - db) > 1e-9) { const t = da / (da - db); o.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } } return o; };
+const area = p => { let s = 0; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
+const tidy = p => p.filter((a, i) => { const b = p[(i + 1) % p.length]; return Math.hypot(a[0] - b[0], a[1] - b[1]) > .006; });
+const inset = (p, d) => { let q = p; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = [(b[1] - a[1]) / l, -(b[0] - a[0]) / l]; q = clip(q, n[0], n[1], a[0] * n[0] + a[1] * n[1] - d); if (q.length < 3) return []; } return tidy(q); };
+/** convex slab under the face, outline counter-clockwise seen from above; dz0 = start above the surface, th = thickness */
+function slab(g, p, th, ch = .005, off = 0) {
+  const n = p.length, Z = v => zf(Math.hypot(v[0], v[1])) - off, q = inset(p, ch); const up = p.map(v => g.v(v[0], v[1], Z(v))), lo = p.map(v => g.v(v[0], v[1], Z(v) - th + ch)); for (let i = 0; i < n; i++) { const j = (i + 1) % n; g.f([up[j], up[i], lo[i], lo[j]]); }
+  if (q.length !== n) { g.f(lo.slice().reverse()); return; } const cap = q.map(v => g.v(v[0], v[1], Z(v) - th)); for (let i = 0; i < n; i++) { const j = (i + 1) % n; g.f([lo[j], lo[i], cap[i], cap[j]]); } g.f(cap.slice().reverse());
+}
+/** turned part on the face, see hug() */
+const turned = (g, x, y, prof, seg, a0, a1) => hug(g, zf, x, y, prof, seg, a0, a1);
+const disc = (g, x, y, z, r, seg) => { const v = []; for (let i = 0; i < seg; i++) { const a = -2 * Math.PI * i / seg; v.push(g.v(x + r * Math.cos(a), y + r * Math.sin(a), z)); } g.f(v); };
+
+function tiles(g, q, rnd) {
+  g.m('aft_seam').revolve([[RT, zf(RT)], ...Array.from({ length: 9 }, (_, i) => { const r = RT * (8 - i) / 9; return [r, zf(r)]; })], 72, { flip: true });
+  const W = .172, A = .078, Bh = .168, P = A + Bh, gap = .0052, tag = (x, y, a, z, blue) => { const c = Math.cos(a), s = Math.sin(a), k = (u, v) => [x + u * c - v * s, y + u * s + v * c, z]; g.m(blue ? 'porta_blue' : 'white_paint').poly([k(-.027, -.010), k(-.027, .010), k(.027, .010), k(.027, -.010)]); };
+  const place = (poly, ang, full) => { // one tile with its two attachment pins and part label
+    if (poly.length < 3) return; const ar = area(poly); if (ar < .0024) return; const cx = poly.reduce((s, p) => s + p[0], 0) / poly.length, cy = poly.reduce((s, p) => s + p[1], 0) / poly.length; if (HOLES.some(h => poly.every(p => Math.hypot(p[0] - h[0], p[1] - h[1]) < h[2] - .01))) return;
+    const s = inset(poly, gap); if (s.length < 3) return; g.m('tile_green').tint = .72 + .5 * rnd(); slab(g, s, .017); g.tint = 1; const r = Math.hypot(cx, cy), z = zf(r) - .0185, c = Math.cos(ang), sn = Math.sin(ang), free = (x, y, m) => HOLES.every(h => Math.hypot(x - h[0], y - h[1]) > h[2] + m); if (ar < full * .55) return;
+    for (const d of [-.058, .058]) { const x = cx + d * c, y = cy + d * sn; if (free(x, y, .03)) { g.m('tile_pin'); if (q < .5) disc(g, x, y, zf(Math.hypot(x, y)) - .0195, .0105, 5); else g.cyl([x, y, zf(Math.hypot(x, y)) - .016], [x, y, zf(Math.hypot(x, y)) - .0215], .0105, .009, 7, { cap0: false }); } } if (rnd() < .62 && free(cx, cy, .05)) tag(cx, cy, ang, z - .0008, rnd() < .16); };
+  // eight sectors of stretched hexagons that point outwards, trimmed where they meet
+  for (let k = 0; k < 8; k++) { const a0 = 45 * k * D2R, c = Math.cos(a0), s = Math.sin(a0), t = 22.5 * D2R; for (let i = 0; i < 11; i++) for (let j = -7; j <= 7; j++) { const u = .10 + i * P, v = (j + (i % 2 ? .5 : 0)) * W; let p = [[u + Bh, v], [u + A, v + W / 2], [u - A, v + W / 2], [u - Bh, v], [u - A, v - W / 2], [u + A, v - W / 2]].map(([x, y]) => [x, y]);
+    p = clip(p, -Math.sin(t), Math.cos(t), 0); if (p.length > 2) p = clip(p, -Math.sin(t), -Math.cos(t), 0); for (let e = -24; e <= 24 && p.length > 2; e += 4) p = clip(p, Math.cos(e * D2R), Math.sin(e * D2R), 2.425); if (p.length < 3) continue; p = tidy(p).map(([x, y]) => [x * c - y * s, x * s + y * c]); if (p.length > 2) place(p, a0, W * P); } }
+  // brick-like row at the rim
+  const n = 92; for (let i = 0; i < n; i++) { const a = 360 * (i - .5) / n, b = 360 * (i + .5) / n; place([xy(2.425, a), xy(2.652, a), xy(2.652, b), xy(2.425, b)], (a + b) / 2 * D2R, .038); }
+  // turned tile collars around the centre mounts and the small feeds
+  for (const [x, y, r0, r1, m] of [...RING.centre.a.map(a => [...xy(RING.centre.r, a), .345, .44, 10]), ...FEED.slice(0, 3).map(([r, a]) => [...xy(r, a), .16, .205, 6]), ...FEED.slice(3).map(([r, a]) => [...xy(r, a), .165, .225, 6])]) {
+    const seg = q < .5 ? 3 : 5; g.m('aft_seam'); turned(g, x, y, [[r1 + .006, .005], [r1 + .006, .0185], [r0 - .004, .0185]], m * seg); const e = .0055 / r1 / D2R; for (let i = 0; i < m; i++) { g.m('tile_green').tint = .75 + .45 * rnd(); turned(g, x, y, [[r1, .017], [r1, .024], [r0, .024]], seg, 360 * i / m + e, 360 * (i + 1) / m - e); } g.tint = 1; }
+}
+export function aftFace(g, q = 1) {
+  const rnd = rng(77), hi = q >= .5, sg = n => Math.max(10, Math.round(n * (hi ? 1 : .55))); tiles(g, q, rnd);
+  // steel ring: dimpled sheet with its stud field, doublers and joints
+  g.m('aft_plate').revolve([[R - .062, 2.76], [R - .09, 2.93], [R - .12, 2.96], [3.46, 2.96], [3.2, zf(3.2)], [2.9, zf(2.9)], [RT, 2.87], [RT, 2.90]], Math.round(180 * Math.max(.5, q)), { flip: true }); g.m('steel_tube').torus(R - .035, .012, 2.752, Math.round(180 * Math.max(.5, q)), 6);
+  for (let i = 0; i < 20; i++) g.with(M.rz(18 * i), h => { h.m('aft_plate').tint = 1.9; if (i % 2 === 0) slab(h, [[4.03, -.14], [4.03, .14], [3.76, .24], [3.52, .24], [3.32, .165], [3.32, -.165], [3.52, -.24], [3.76, -.24]], .004, .0015); h.tint = .5; for (const y of [-.30, .30]) slab(h, [[2.70, y - .003], [3.30, y - .003], [3.30, y + .003], [2.70, y + .003]], .002, .0005); h.tint = 1; });
+  const near = (x, y, m) => HOLES.some(h => Math.hypot(x - h[0], y - h[1]) < h[2] + m); let row = 0;
+  for (let r = 2.735; r < 4.36; r += .135, row++) { const n = 20 * Math.round(2 * Math.PI * r / .15 / 20); for (let i = 0; i < n; i++) { const a = 360 * (i + (row % 2) * .5) / n + (rnd() - .5) * .25, [x, y] = xy(r, a); if (near(x, y, r < 2.95 ? .085 : .04)) continue; const b = ((a - 9) % 18 + 27) % 18 - 9, ly = r * Math.sin(b * D2R), lx = r * Math.cos(b * D2R); if ((Math.abs(ly) < .25 && lx > 3.44 && lx < 4.2) || Math.hypot(lx - 4.18, ly) < .35) continue; const d = ((a % 18) + 27) % 18 - 9; if (r > 4.15 && Math.abs(d) * r * D2R < .09) continue;
+    const z = zf(r); if (hi) g.m('aft_plate').cyl([x, y, z], [x, y, z - .003], .021, .019, 8, { cap0: false }); g.m(rnd() < .06 ? 'steel_cast' : 'aft_black').cyl([x, y, z - .002], [x, y, z - .013], .0125, .010, 6, { cap0: false }); } }
+  // sensor fittings at the rim, midway between the outer engines
+  for (let i = 0; i < 20; i++) g.with(M.radial(4.28, 18 * i, 2.96), h => { h.m('steel_gold').cbox(0, 0, -.012, .115, .115, .024, .006); h.cyl([0, 0, -.02], [0, 0, -.05], .034, .03, sg(16), { cap0: false }); h.m('dark_hole'); disc(h, 0, 0, -.0505, .02, 10); h.m('steel_cast'); for (const x of [-.043, .043]) for (const y of [-.043, .043]) h.cyl([x, y, -.022], [x, y, -.031], .007, .006, 6, { cap0: false }); });
+  // sealed covers over the actuator wells, two for every steering engine
+  for (const [r, a] of COVER) { const [x, y] = xy(r, a), n = sg(44); g.m('aft_seam').tint = .7; turned(g, x, y, [[.294, .0], [.292, .021], [.284, .025], [.272, .024]], n); g.tint = 1; g.m('steel_sheet'); turned(g, x, y, [[.276, .022], [.274, .0275], [0, .0275]], n); if (hi) { g.m('sealant').tint = .55; for (let i = 0; i < 48; i++) { const t = 7.5 * i * D2R, X = x + .284 * Math.cos(t), Y = y + .284 * Math.sin(t); g.with(M.chain(M.t(X, Y, zf(Math.hypot(X, Y)) - .0245), M.rz(7.5 * i)), h => h.box(0, 0, 0, .013, .0045, .005)); } g.tint = 1; } }
+  // steering engine mounts: rubber boot, sealant collar and machined bearing plate
+  GIM.forEach(([r, a, ze], i) => g.with(M.radial(r, a, 0), h => {
+    const z = zf(r), t = 2.906 + ze, n = sg(48); h.m('rubber').revolve([[.336, z + .04], [.338, t + .055], [.325, t + .022], [.30, t + .008], [.275, t + .012], [.262, t + .024], [.25, t + .03], [.22, t + .03]], n, { flip: true }); 
+    h.m('steel_sheet').revolve([[.226, t + .036], [.226, t + .004], [.222, t], [.055, t], [.05, t + .02], [0, t + .02]], n, { flip: true }); if (hi) { h.m('eng_dark'); for (let k = 0; k < 16; k++) { const p = C(.19, 22.5 * k + 5, t); h.cyl(p, [p[0], p[1], p[2] - .004], .008, .007, 6, { cap0: false }); } for (let k = 0; k < 9; k++) { const p = C(.218, 40 * k + 12 * rnd(), t - .001); h.cbox(p[0], p[1], p[2], .02 + .03 * rnd(), .02 + .02 * rnd(), .004, .001); } } h.box(0, 0, t + .01, .06, .022, .018); }));
+  for (const [r, a] of GIM.slice(3)) { const [x, y] = xy(r, a), n = sg(48); g.m('sealant').tint = [.62, .54, .52]; turned(g, x, y, [[.366, .010], [.362, .036], [.350, .046], [.334, .046]], n); g.tint = 1; g.m('aft_seam'); turned(g, x, y, [[.386, 0], [.382, .022], [.362, .030]], n); }
+  // propellant feeds of the steering engines
+  for (const [r, a] of FEED) { const [x, y] = xy(r, a), z = zf(r), n = sg(26); g.m('rubber'); turned(g, x, y, [[.160, 0], [.158, .055], [.145, .068], [.128, .066]], n); g.m('steel_sheet'); turned(g, x, y, [[.130, .06], [.130, .080], [.122, .086], [.05, .086], [.046, .112], [0, .112]], n); if (hi) for (let k = 0; k < 8; k++) { const p = C(.1, 45 * k, 0); g.cyl([x + p[0], y + p[1], z - .084], [x + p[0], y + p[1], z - .094], .008, .007, 6, { cap0: false }); } }
+  // hub
+  { const z = zf(0); g.m('steel_cast'); turned(g, 0, 0, [[.225, 0], [.222, .038], [.215, .042], [.155, .042], [.15, .03], [0, .03]], sg(48)); if (hi) for (let k = 0; k < 36; k++) { const p = C(.187, 10 * k, z - .041); g.cyl(p, [p[0], p[1], p[2] - .008], .0075, .0065, 6, { cap0: false }); } g.m('steel_panel'); const h6 = Array.from({ length: 6 }, (_, i) => xy(.142, 60 * i + 90)); g.prism(h6, z - .066, z - .02); }
+  // two doubler plates between the hub and the lowest centre mount
+  for (const k of [[[1, 1]], [[-1, .72]]]) { const [s, t] = k[0], pt = (x, y) => { const p = px(x, y, 1); return [p[0], s * p[1]]; }; g.m('steel_panel').tint = .8 + .3 * t; for (const c of [[[905, 575], [885, 562], [742, 632], [770, 655]], [[680, 600], [750, 600], [790, 640], [805, 690], [800, 740], [740, 790], [700, 830], [640, 700]], [[640, 700], [700, 830], [640, 850], [632, 770]], [[590, 680], [640, 668], [640, 780], [600, 745], [550, 722]], [[640, 668], [680, 600], [690, 760], [640, 780]]]) { let p = c.map(v => pt(...v)); if (area(p) < 0) p = p.reverse(); slab(g, p, .023, .001); } g.tint = 1; g.m('steel_cast'); for (const [x, y] of [[660, 640], [730, 632], [680, 720], [735, 690], [765, 655], [690, 765], [655, 820], [610, 720], [745, 750], [640, 765]]) { const p = pt(x, y), z = zf(Math.hypot(...p)); g.cyl([p[0], p[1], z - .022], [p[0], p[1], z - .032], .012, .01, 7, { cap0: false }); } }
+  mounts(g, q, sg); plumbing(g, q);
+}
+// the twenty fixed engines: scalloped flange at the hull, lattice link and bearing at its inner end
+function mounts(g, q, sg) {
+  const hi = q >= .5; for (const a of RING.outer.a) g.with(M.rz(a), h => {
+    const z = 2.96, n = sg(48); h.with(M.t(4.18, 0, 0), w => { w.m('aft_black').revolve([[.325, z], [.325, z - .028], [.318, z - .034], [.252, z - .034], [.246, z - .02], [.246, z + .06]], n, { flip: true, mod: (t, i) => i < 3 ? .006 * Math.cos(20 * t * D2R) : 0 }); w.m('dark_hole'); disc(w, 0, 0, z - .004, .25, 24); if (hi) { w.m('steel_cast'); for (let i = 0; i < 26; i++) { const p = C(.286, 360 * i / 26, z - .033); w.cyl(p, [p[0], p[1], p[2] - .008], .0075, .0065, 6, { cap0: false }); } } });
+    h.m('aft_black').prism([[3.49, -.13], [3.56, -.205], [4.02, -.205], [4.02, .205], [3.56, .205], [3.49, .13]], z - .13, z + .01); for (const s of [-1, 1]) { h.cbox(3.80, s * .225, z - .05, .30, .05, .10, .01); h.m('steel_cast'); for (const x of [3.7, 3.8, 3.9]) h.cyl([x, s * .245, z - .05], [x, s * .262, z - .05], .012, .01, 6); h.m('aft_black'); }
+    // bearing block with its machined face
+    h.m('steel_warm').cbox(3.745, 0, z - .15, .33, .285, .16, .008); h.m('steel_sheet').with(M.t(3.75, 0, 0), w => w.revolve([[.128, z - .228], [.128, z - .236], [.118, z - .240], [.106, z - .234], [0, z - .234]], sg(32), { flip: true })); h.m('eng_dark'); for (const s of [-.014, .014]) h.box(3.75, s, z - .236, .075, .012, .006);
+    // lattice between the bearing and the hull
+    h.m('steel_warm'); for (const s of [-1, 1]) h.box(4.15, s * .131, z - .029, .50, .022, .054); for (const x of [3.915, 4.145, 4.39]) h.box(x, 0, z - .029, .022, .27, .054); for (const x of [3.925, 4.156]) for (const s of [-1, 1]) h.beam([x, s * .118, z - .029], [x + .222, -s * .118, z - .029], .05, .018); });
+}
+function plumbing(g, q) { // small instrumentation and purge tubes, traced from the photograph
+  const s = q < .5 ? 5 : 8, run = (pts, lo, d = .055, r = .0165) => { const w = pts.map(([x, y]) => { const p = px(x, y, lo), z = zf(Math.hypot(...p)) - d; return [p[0], p[1], z]; }); g.m('steel_tube').pipe(w, r, .055, s, { bs: q < .5 ? 2 : 4 }); if (q >= .5) for (let i = 0; i + 1 < w.length; i++) { const l = V.dist(w[i], w[i + 1]); if (l < .28) continue; const m = V.lerp(w[i], w[i + 1], .5), a = Math.atan2(w[i + 1][1] - w[i][1], w[i + 1][0] - w[i][0]) / D2R; g.m('steel_cast').with(M.chain(M.t(m[0], m[1], m[2]), M.rz(a)), h => { h.cbox(0, 0, .006, .032, .075, .036, .004); h.box(0, .028, .03, .014, .014, .05); }); } };
+  // ring main that joins the ten feeds, with a jog between every pair
+  const jog = (r0, h0, r1, h1, m, off, d, rad, mat) => { const w = []; for (let i = 0; i < m; i++) { const a = off + 360 * i / m; for (const [r, t] of [[r0, -h0], [r0, h0], [r1, 180 / m - h1], [r1, 180 / m + h1]]) { const p = xy(r, a + t); w.push([p[0], p[1], zf(r) - d]); } } w.push(w[0]); g.m(mat).pipe(w, rad, .06, s, { bs: q < .5 ? 2 : 4 }); };
+  jog(1.90, 6.5, 1.69, 9, 10, 18, .06, .017, 'steel_tube'); jog(3.42, 5.4, 3.29, 3.8, 20, 9, .05, .0145, 'steel_tube'); // the second one runs inboard of the fixed engines
+  for (let i = 0; i < 20; i++) { const a = 9 + 18 * i, w = [[3.97, 3.7], [3.90, 4.8], [3.72, 6.2], [3.72, 11.8], [3.90, 13.2], [3.97, 14.3]].map(([r, t]) => { const p = xy(r, a + t); return [p[0], p[1], zf(r) - .045]; }); g.m('steel_tube').pipe(w, .0135, .05, s, { bs: q < .5 ? 2 : 4 }); }
+  // cross-over lines
+  run([[125, 655], [212, 782], [246, 816], [305, 912], [263, 962], [262, 1030], [372, 1130], [420, 1110], [476, 1150], [640, 1355], [945, 1590], [945, 1712]], 0, .095); run([[125, 655], [300, 812], [512, 1102], [548, 1120], [610, 1100], [620, 1050], [578, 940]], 0, .12);
+  run([[800, 888], [835, 868], [985, 855], [1012, 922], [1140, 962], [1262, 1012], [1330, 1006], [1372, 962], [1510, 1032], [1530, 1072], [1512, 1120], [1660, 1310], [1790, 1370], [1858, 1520], [1797, 1590], [1797, 1825], [1868, 1925], [1855, 2105], [1770, 2122], [1690, 2227], [1600, 2347], [1592, 2440]], 0); run([[560, 1000], [300, 1240], [222, 1382], [142, 1470], [62, 1482], [42, 1680], [112, 1742], [116, 2027], [54, 2060], [130, 2215], [232, 2238], [332, 2370], [402, 2468], [388, 2540], [522, 2622], [612, 2576], [882, 2657], [932, 2740], [1108, 2706], [1132, 2636], [1182, 2597], [1432, 2536], [1482, 2570], [1592, 2466]], 0);
+  run([[760, 455], [760, 382], [792, 360], [858, 362], [888, 432], [1000, 436], [1020, 362], [1108, 356], [1120, 455]], 1, .075); run([[1288, 330], [1270, 286], [1182, 300], [1168, 335], [1192, 520], [1092, 556], [1085, 888], [1030, 906]], 1, .09); run([[560, 480], [558, 535], [660, 592], [662, 690], [790, 716], [816, 650], [1232, 646], [1300, 1020], [1428, 1024], [1500, 1200], [1572, 1190], [1652, 1350], [1592, 1400]], 1, .12); run([[952, 530], [952, 565], [1030, 576], [1026, 702], [955, 708]], 1, .085);
+  run([[1262, 1060], [1145, 1082], [1140, 1110], [1190, 1262]], 1, .10); run([[1282, 1092], [1402, 1250], [1500, 1402], [1580, 1392], [1692, 1532], [1770, 1650]], 1, .09); run([[1282, 1190], [1475, 1122]], 1, .06);
+}
+/** everything that is fitted together with the engines: hull housings, actuators in their wells, feed lines */
+export function engineFit(q = 1) {
+  const g = new Geo('Booster_EngineFit'), k = 'aft_black';
+  for (let i = 0; i < 20; i++) g.with(M.radial(R, 9 + 18 * i, 0), h => {
+    h.m(k); const W = .3, pr = []; for (let j = 0; j <= 14; j++) { const t = (-90 + 180 * j / 14) * D2R; pr.push([.0 + .2 * Math.pow(Math.max(0, Math.cos(t)), .45), W * Math.sin(t)]); } const a = pr.map(p => h.v(p[0], p[1], 2.74)), b = pr.map(p => h.v(p[0], p[1], 3.3)); for (let j = 0; j < 14; j++) h.f([a[j], a[j + 1], b[j + 1], b[j]]); h.f(b.slice());
+    for (const z of [2.9, 3.1]) h.tube(pr.map(p => [p[0] + .002, p[1] * 1.005, z]), .006, 5);
+    for (const y of [-1, 1]) { h.cbox(.014, y * .37, 3.02, .028, .13, .58, .005); h.m('eng_dark'); for (const z of [2.8, 2.95, 3.1, 3.25]) h.cbox(.036, y * .37, z, .025, .035, .035, .005); h.m(k); }
+    for (const y of [-.2, 0, .2]) { h.cbox(.2 - Math.abs(y) * .1, y, 2.79, .03, .04, .06, .005); }
+    // collar where the engine head meets the lattice link
+    h.with(M.t(-.1, 0, 0), w => w.m('eng_cast').revolve([[.17, 2.6], [.25, 2.602], [.285, 2.625], [.3, 2.67], [.3, 2.72], [.285, 2.76], [.2, 2.78]], 40)); h.m('eng_dark'); for (const y of [-.02, .02]) for (let j = 0; j < 4; j++) h.cyl([.198, y, 2.645 + j * .03], [.206, y, 2.645 + j * .03], .005, .004, 6);
+    // supply elbows either side
+    for (const w of [[[-.25, .62, 2.97], [-.22, .62, 2.62], [-.17, .55, 2.48], [-.115, .452, 2.42]], [[-.25, -.62, 2.97], [-.22, -.62, 2.62], [-.15, -.48, 2.48], [-.1, -.205, 2.42]]]) { h.m('steel_warm').pipe(w, .017, .07, 10); h.with(M.along(w[3], w[2]), n => { n.m('steel_cast').cyl([0, 0, -.01], [0, 0, .02], .034, .034, 14); n.cyl([0, 0, .02], [0, 0, .056], .029, .029, 6); n.cyl([0, 0, .056], [0, 0, .075], .023, .021, 12); }); } h.m(k).pipe([[-.35, .42, 2.97], [-.35, .42, 2.45], [-.3, .4, 2.3]], .05, .1, 12); h.m('steel_cast').cyl([-.35, .42, 2.90], [-.35, .42, 2.97], .078, .078, 16); h.cyl([-.35, .42, 2.72], [-.35, .42, 2.77], .075, .075, 16); h.m('steel_braid').cyl([-.35, .42, 2.5], [-.35, .42, 2.7], .056, .056, 14);
+  });
+  // steering engines: opened actuator wells, fuel feed and drain line
+  for (const [r, a] of COVER) { const [x, y] = xy(r, a), n = q < .5 ? 24 : 44; g.m('dark_hole'); turned(g, x, y, [[.236, .030], [0, .030]], n); g.m('steel_cast'); turned(g, x, y, [[.278, .024], [.278, .040], [.271, .046], [.226, .046], [.220, .036], [.220, .030]], n); if (q >= .5) for (let i = 0; i < 28; i++) { const t = 2 * Math.PI * i / 28, X = x + .249 * Math.cos(t), Y = y + .249 * Math.sin(t), z = zf(Math.hypot(X, Y)) - .045; g.cyl([X, Y, z], [X, Y, z - .011], .0095, .008, 6, { cap0: false }); } }
+  for (const [r, a, z] of GIM) g.with(M.radial(r, a, z), h => {
+    const zl = zf(r - .52) - z - .08; h.m(k).pipe([[-.09, .13, 2.37], [-.24, .22, 2.42], [-.42, .10, 2.50], [-.52, 0, zl - .10], [-.52, 0, zl + .02]], .06, .11, 14); h.m('steel_braid').cyl([-.52, 0, zl - .12], [-.52, 0, zl - .03], .067, .067, 16); h.m('steel_cast').cyl([-.52, 0, zl - .03], [-.52, 0, zl], .092, .092, 18); for (let i = 0; i < 8; i++) { const p = C(.078, 45 * i, 0); h.cyl([-.52 + p[0], p[1], zl - .03], [-.52 + p[0], p[1], zl - .042], .008, .007, 6, { cap0: false }); }
+    const zg = zf(r) - z; h.m(k).pipe([[-.08, -.12, 2.36], [-.24, -.31, 2.42], [-.30, -.36, 2.62], [-.30, -.36, zg]], .045, .11, 14); h.m('steel_cast').cyl([-.30, -.36, zg - .05], [-.30, -.36, zg - .015], .075, .075, 16);
+    h.m('steel_foil').cbox(-.30, .30, 2.68, .13, .15, .17, .03); h.m('steel_cast').cyl([-.30, .30, 2.76], [-.30, .30, zg], .012, .012, 8); h.m('steel_tube').pipe([[-.30, .30, 2.6], [-.28, .28, 2.5], [-.2, .12, 2.46], [-.09, .04, 2.44]], .012, .05, 8);
+  });
+  return actuators('Booster_EngineFit', GIM.map(([r, a, z], i) => { const m = M.radial(r, a, z), w = M.pt(M.radial(r, a, 0), [WELL[0], WELL[1], 0]); return ['E' + String(i + 1).padStart(2, '0'), m, zf(Math.hypot(w[0], w[1])) - z - .046]; }), q, g);
+}

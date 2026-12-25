@@ -1,0 +1,51 @@
+namespace sh
+struct Off { what: str }
+
+fn surf(nv: f32, alpha: f32, metal: f32, base: f32) -> Surf {
+    let t = mirror_sum(nv, alpha, 4096)
+    Surf { n: v3(0.0, 0.0, 1.0), m: v3(0.0, 0.0, 1.0), g: v3(0.0, 0.0, 1.0), v: v3(sqrt(1.0 - nv * nv), 0.0, nv), base: all3(base), alpha, metal, a: x2(t), b: y2(t), nv, f0: 0.04 }
+}
+test "in a white room every surface stays white" {
+    for m in 0..2u32 { for ia in 1..6u32 { for iv in 1..6u32 {
+        let s = surf(iv.to_f32() / 5.0 - 0.1, ia.to_f32() * ia.to_f32() / 25.0, m.to_f32(), 1.0)
+        let share = mirror_share(s)
+        let sum: f32 = 0.0
+        for i in 0..4096u32 {
+            let p = pair(i, 11, 0)
+            sum += x(onward(s, share, x2(p), pair(i, 11, 1)).w)
+        }
+        let r = sum / 4096.0
+        if r < 0.985 || r > 1.015 { fail Off { what: "metal $m alpha $ia view $iv gives $r" } }
+    } } }
+}
+test "the density adds up to one" {
+    for ia in 1..6u32 { for iv in 1..6u32 {
+        let s = surf(iv.to_f32() / 5.0 - 0.1, ia.to_f32() * ia.to_f32() / 25.0 + 0.05, 0.0, 0.5)
+        let share = mirror_share(s)
+        let sum: f64 = 0.0
+        let n: u32 = 400
+        for i in 0..n { for j in 0..n * 2 {
+            let c = (i.to_f32() + 0.5) / n.to_f32()
+            let r = sqrt(1.0 - c * c)
+            let p = (j.to_f32() + 0.5) / n.to_f32() * PI
+            let pdf: f32 = 0.0
+            let _ = shine(s, v3(r * cos(p), r * sin(p), c), share, mut pdf)
+            sum += pdf.to_f64()
+        } }
+        let r = sum / (n * n * 2).to_f64() * 6.2831853
+        // what is missing went below the surface
+        if r > 1.004 || r < 0.80 { fail Off { what: "alpha $ia view $iv gives $r" } }
+    } }
+}
+test "sixteen pairs fall into sixteen strips of any shape" {
+    for seed in 0..50u32 { for part in 0..4u32 { for shape in 0..5u32 {
+        let seen: u32 = 0
+        for i in part * 16..part * 16 + 16 {
+            let p = pair(i, seed, 5)
+            let a = (x2(p) * (1u32 << shape).to_f32()).to_u32()
+            let b = (y2(p) * (16u32 >> shape).to_f32()).to_u32()
+            seen |= 1 << (b * (1u32 << shape) + a)
+        }
+        assert seen == 65535
+    } } }
+}

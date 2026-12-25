@@ -1,0 +1,243 @@
+// Small jets of gas and the glowing air of the entry.
+namespace sh
+
+pub fn puffs(ro: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32) -> Four {
+    let L = all3(0.0)
+    let Tr: f32 = 1.0
+    let Es = mul(sun_at(air().height, dot(air().up, air().sun)), air().power)
+    let Ek = mul(sky_on(dot(air().up, air().sun)), exp((-air().height) / 9.0)) + mul(Es, 0.05)
+    let cs = dot(rd, air().sun)
+    let ph = 0.55 + (1.6 * pow(max(0.0, 0.5 + (0.5 * cs)), 6.0))
+    for j in 0..je().nj.to_u32() {
+        let c = four_xyz(je().jp[j.to_u64()])
+        let ax = four_xyz(je().jd[j.to_u64()])
+        let r0 = je().jp[j.to_u64()].w
+        let l = je().jd[j.to_u64()].w
+        let k = je().jk[j.to_u64()].x
+        let den = je().jk[j.to_u64()].y
+        let sp = je().jk[j.to_u64()].z
+        let w = ro - c
+        let a = dot(rd, ax)
+        let b = dot(w, ax)
+        let p = rd - mul(ax, a)
+        let q = w - mul(ax, b)
+        let kk = k * 1.5
+        let A = dot(p, p) - (((kk * kk) * a) * a)
+        let R = (r0 * 1.6) + (kk * b)
+        let B = dot(p, q) - ((kk * a) * R)
+        let C = dot(q, q) - (R * R)
+        let Q = (B * B) - (A * C)
+        let t = all2(0.0)
+        if A > 0.0 {
+            if Q < 0.0 {
+                continue
+            }
+            Q = sqrt(Q)
+            t = mul2(v2((-B) - Q, (-B) + Q), 1.0 / A)
+        } else {
+            t = v2(-1e5, 1e5)
+        }
+        let t0 = (-b) / a
+        let t1 = (l - b) / a
+        if t0 > t1 {
+            let z_ = t0
+            t0 = t1
+            t1 = z_
+        }
+        t0 = max(max(x2(t), t0), 0.0)
+        t1 = min(min(y2(t), t1), D)
+        if t1 <= t0 {
+            continue
+        }
+        let N: u32 = 14
+        let dt = (t1 - t0) / N.to_f32()
+        let x_ = t0 + (dt * dith(j0, j.to_f32()))
+        let od: f32 = 0.0
+        let em: f32 = 0.0
+        for i in 0..N {
+            let e = (ro + mul(rd, x_)) - c
+            x_ += dt
+            let s = dot(e, ax)
+            let Rs = r0 + (k * s)
+            let g = length(e - mul(ax, s)) / Rs
+            let np = mul(mul(e - mul(ax, (s * 0.72) + ((je().tt * sp) * 0.5)), 0.30 / max(0.25, r0 + (k * 3.0))), 0.22) + all3(je().jk[j.to_u64()].w)
+            let n = (vol(0, np).y * 0.7) + (vol(0, mul(np, 2.7) + all3(0.4)).y * 0.5)
+            let d = (((exp(((-g) * g) * 2.2) * smoothstep(l, l * 0.35, s)) * (r0 * r0)) / (Rs * Rs)) * (0.35 + (1.5 * clamp((n * 1.9) - 0.55, 0.0, 1.4)))
+            od += d * dt
+        }
+        od = od * den
+        let s = exp(-od)
+        L = L + mul(mul(mul(mul(mul(Es, 0.23), ph) + mul(Ek, 0.25), 1.0 - s), je().je[j.to_u64()].w) + mul(four_xyz(je().je[j.to_u64()]), od), Tr)
+        Tr = Tr * mix(1.0, s, je().je[j.to_u64()].w)
+    }
+    four(x(L), y(L), z(L), Tr)
+}
+pub fn ship_wide(z_: f32) -> f32 {
+    if (z_ < 38.4) { 4.5 } else { (if (z_ > 51.79) { sqrt(max(0.0, 0.49 - pow(max(z_ - 51.39, 0.0), 2.0))) } else { (sqrt(615.5 - pow(z_ - 38.4, 2.0)) - 20.31) }) }
+}
+pub fn ship_hull(p: simd<f32, 4>) -> f32 {
+    let r = length2(xy(p))
+    if z(p) < 38.4 {
+        return if (z(p) > 0.0) { (r - 4.5) } else { length2(v2(max(r - 4.5, 0.0), z(p))) }
+    }
+    let t = v2(r, z(p) - 51.39)
+    if ((y2(t) > 0.0) && (y2(t) > (r * 0.6))) { (length2(t) - 0.7) } else { (length2(v2(r + 20.31, z(p) - 38.4)) - 24.81) }
+}
+pub fn flap_aft(z_: f32) -> f32 {
+    if ((z_ < -0.1) || (z_ > 13.8)) { 0.0 } else { (if (z_ < 8.15) { 3.145 } else { ((3.145 * (13.8 - z_)) / 5.65) }) }
+}
+pub fn flap_fore(z_: f32) -> f32 {
+    if ((z_ < 41.87) || (z_ > 48.6)) { 0.0 } else { (if (z_ < 43.97) { (2.69 + (0.31 * (z_ - 41.87))) } else { ((3.34 * (48.6 - z_)) / 4.63) }) }
+}
+pub fn edge_at(ay: f32) -> f32 {
+    let d = ay - pa().ed.x
+    if (d > 0.0) { ((pa().ed.y - (pa().ed.z * d)) - ((d * d) / (2.0 * pa().ed.w))) } else { mix(0.36, pa().ed.y, clamp((ay - 5.22) / max(pa().ed.x - 5.22, 0.05), 0.0, 1.0)) }
+}
+pub fn skirt(p: simd<f32, 4>, ay: f32) -> simd<f32, 2> {
+    let q = max(0.0, 0.6 - x(p))
+    let zs = z(p) + (y2(pa().q) * q)
+    let R = if (zs > 51.39) { 0.76 } else { ship_wide(max(zs, 0.0)) }
+    let R0 = max(R, 0.8)
+    let M: f32 = 1.5
+    let L: f32 = 1.7
+    let u = flap_aft(zs) * smoothstep(13.8, 10.0, zs)
+    let f = (3.0 * smoothstep(40.2, 44.2, zs)) * smoothstep(49.0, 45.0, zs)
+    if (zs > -0.1) && (zs < 15.5) {
+        R = mix(4.5, 5.22, smoothstep(15.5, 12.5, zs)) + (u * pa().fa.x)
+    }
+    if u > 0.0 {
+        M = mix(1.5, pa().fa.y / max(pa().fa.x, 0.3), min(u, 1.0))
+        L = 1.7 + (0.7 * u)
+    }
+    if f > 0.0 {
+        let h = 4.18 - (0.316 * (zs - 43.25))
+        R = max(R, h + (f * pa().fa.z))
+        M = mix(1.5, pa().fa.w / max(pa().fa.z, 0.3), min(f, 1.0))
+        L = 1.7 + (0.6 * f)
+    }
+    let rt = sqrt((M * M) + ((2.0 * q) / L))
+    let d = ((ay - R) - (L * (rt - M))) / sqrt(1.0 + (1.0 / (rt * rt)))
+    let w = if (d > 0.0) { (0.60 + (0.15 * q)) } else { (0.30 + (0.10 * q)) }
+    v2((((exp((-abs(d)) / w) * exp((-q) / 10.5)) * exp((-max(-zs, 0.0)) / 1.6)) * smoothstep((-0.95 * R0) - 0.02, -0.13 * R0, -x(p))) / (1.0 + (0.05 * q)), q)
+}
+pub fn plank(p: simd<f32, 4>, h: simd<f32, 4>, cs: simd<f32, 2>, u: f32, z0: f32, z1: f32) -> f32 {
+    let q = xy(p) - xy(h)
+    let a = ((-x2(q)) * y2(cs)) + (y2(q) * x2(cs))
+    let w = (x2(q) * x2(cs)) + (y2(q) * y2(cs))
+    length(max3(v3(abs(w) - 0.22, max(a - u, -a), max(z0 - z(p), z(p) - z1)), all3(0.0)))
+}
+pub fn glow(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32) -> Four {
+    let ro = v3(dot(four_xyz(pa().mx), cam) + pa().mx.w, dot(four_xyz(pa().my), cam) + pa().my.w, dot(four_xyz(pa().mz), cam) + pa().mz.w)
+    let rd = v3(dot(four_xyz(pa().mx), rl), dot(four_xyz(pa().my), rl), dot(four_xyz(pa().mz), rl))
+    let b = crate(ro, rd, v3(-46.0, -24.0, -34.0), v3(16.0, 24.0, 66.0))
+    b = v2(max(x2(b), 0.0), min(y2(b), D))
+    if y2(b) <= x2(b) {
+        return four(0.0, 0.0, 0.0, 1.0)
+    }
+    let A = all3(0.0)
+    let N: u32 = 128
+    let ln = y2(b) - x2(b)
+    let u0 = dith(j0, 5.0)
+    let veil = if (D < 400.0) { x2(pa().q) } else { 1.0 }
+    let h1 = clamp(pa().pl.y, 0.0, 1.0)
+    let h2 = clamp(pa().pl.y - 1.0, 0.0, 1.0)
+    let c2 = mix3(mix3(v3(1.0, 0.44, 0.055), v3(1.0, 0.66, 0.95), h1), v3(1.0, 0.60, 0.27), h2)
+    let c1 = mix3(mix3(v3(1.0, 0.19, 0.085), v3(0.90, 0.34, 0.95), h1), v3(1.0, 0.50, 0.22), h2)
+    let c0 = mix3(mix3(v3(1.0, 0.18, 0.19), v3(0.42, 0.14, 0.80), h1), v3(0.80, 0.38, 0.22), h2)
+    let pr: f32 = 0.0
+    for i in 0..N {
+        let x1 = (i.to_f32() + u0) / N.to_f32()
+        x1 = mix(x1, x1 * x1, 0.5)
+        let dt = (i.to_f32() + 1.0) / N.to_f32()
+        dt = mix(dt, dt * dt, 0.5)
+        let st = (dt - pr) * ln
+        pr = dt
+        let p = ro + mul(rd, x2(b) + (ln * x1))
+        let ay = abs(y(p))
+        let sf = max(st * 0.5, 0.001)
+        let dt0 = max(-z(p), 0.0)
+        let dy = max(ay - pa().ed.x, 0.0)
+        let xs = if ((z(p) < 0.0) && (ay < 4.5)) { sqrt(20.25 - (ay * ay)) } else { (if (ay < 4.5) { 0.1 } else { edge_at(ay) }) }
+        let sg = if (ay < 4.5) { 0.0 } else { (if (dy > 0.0) { (pa().ed.z + (dy / pa().ed.w)) } else { ((0.36 - pa().ed.y) / max(pa().ed.x - 5.22, 0.3)) }) }
+        let ec = (x(p) - xs) / sqrt(1.0 + (sg * sg))
+        let m = v3(x(p), ay, z(p))
+        let eb = ship_hull(p)
+        if z(p) < 16.0 {
+            eb = min(eb, plank(m, v3(0.0, 5.255, 0.0), four_xy(pa().fa), max(flap_aft(clamp(z(p), 0.0, 13.7)), 0.01), 0.0, 13.8))
+        }
+        if z(p) > 36.0 {
+            eb = min(eb, plank(m, v3(-0.55, 4.18 - (0.316 * (z(p) - 43.25)), 0.0), four_zw(pa().fa), max(flap_fore(clamp(z(p), 41.9, 48.5)), 0.01), 41.87, 48.6))
+        }
+        if z(p) < 15.0 {
+            eb = min(eb, length(max3(v3(abs(x(m)) - 0.36, abs(y(m) - 4.8) - 0.42, max(-z(p), z(p) - 13.5)), all3(0.0))))
+        }
+        let off = smoothstep(4.6, 5.4, ay)
+        let s = length2(v2(dy, if (dy > 0.0) { max(0.0, pa().ed.y - x(p)) } else { 0.0 }))
+        let sl = (0.10 + (0.06 * s)) + (sf * 0.5)
+        let in_ = smoothstep(-sl, sl * 0.6, ec)
+        let wc: f32 = 0.0
+        let sw: f32 = 0.0
+        let eo = eb
+        let sd: f32 = 1.0
+        if pa().sk > 0.0 {
+            let sa = 1.0 / sqrt(1.0 + (y2(pa().q) * y2(pa().q)))
+            let ca = y2(pa().q) * sa
+            let vv = p - v3(0.0, 0.0, 51.39)
+            let fl = v3(-sa, 0.0, -ca)
+            let a = max(dot(vv, fl), 0.0)
+            let hh = dot(vv, v3(-ca, 0.0, sa))
+            let dr = length(vv - mul(fl, a)) - 0.70
+            let g = exp((-a) / 2.1)
+            let Rl = max(ship_wide(clamp(z(p), 0.0, 52.09)), 0.9)
+            wc = smoothstep(-0.75, 0.10, hh)
+            sd = (pa().sk * (0.35 + ((0.65 * mix(Rl, 0.9, wc)) / 4.5))) * mix(1.0 + (1.5 * pow(clamp((Rl - x(p)) / max(Rl, 3.4), 0.0, 3.0), 1.4)), 1.0 + (0.045 * a), smoothstep(-2.6, -0.2, hh))
+            eo = mix(eb, min(eb, dr), step(0.001, wc))
+            sw = (wc * g) * mix(1.0 - g, 1.0, smoothstep(-0.3, 0.0, dr))
+            if (wc > 0.0) && (hh < 6.0) {
+                let nn = vol(0, v3(hh * 0.05, ay * 0.04, (a * 0.010) - (pa().tt * 0.5))).y
+                let cool = mul(mul(mul(mul(mix3(mix3(c1, v3(1.0, 0.30, 0.30), 0.55), mix3(mix3(c0, v3(1.0, 0.30, 0.46), 0.8), v3(0.60, 0.24, 0.74), smoothstep(3.0, 17.0, a)), smoothstep(0.0, 5.0, a)), pa().sh), exp((-a) / 10.5)), 1.0 / (1.0 + (0.05 * a))), 0.95)
+                A = A + mul(mul(mul(mul(mul(mul(cool, 1.0 - g), smoothstep(sd * 1.10, sd * 0.72, max(dr, 0.0))), wc), if (D < 400.0) { 0.55 } else { 1.0 }), 0.8 + (0.4 * nn)), st)
+            }
+        }
+        if pa().sh > 0.0 {
+            let h = skirt(p, ay)
+            if x2(h) > 0.002 {
+                let cr = (z(p) * 0.906) - (x(p) * 0.423)
+                let al = ((-x(p)) * 0.906) - (z(p) * 0.423)
+                let n = vol(0, v3(cr * 0.045, ay * 0.04, (al * 0.010) - (pa().tt * 0.5))).y
+                let cl = mix3(mix3(c1, v3(1.0, 0.30, 0.30), 0.55), mix3(mix3(c0, v3(1.0, 0.30, 0.46), 0.8), v3(0.60, 0.24, 0.74), smoothstep(3.0, 17.0, y2(h))), smoothstep(0.0, 5.0, y2(h)))
+                A = A + mul(mul(mul(mul(mul(mul(cl, x2(h)), pa().sh), 1.0 - wc), if (D < 400.0) { 0.55 } else { 1.0 }), 0.72 + (0.56 * n)), st)
+            }
+        }
+        let cv = max(in_, sw)
+        if cv <= 0.0 {
+            continue
+        }
+        let e = max(min(eo, if (off > 0.0) { (max(ec, 0.0) + ((1.0 - off) * 9.0)) } else { 99.0 }), 0.0)
+        let n = vol(0, v3(z(p) * 0.06, (ay * 0.05) + (s * 0.02), pa().tt * 0.45)).y
+        let n2 = vol(0, v3(z(p) * 0.22, ay * 0.22, (s * 0.05) - (pa().tt * 1.6))).y
+        let k = (0.8 + (0.5 * n)) * mix(1.0, 0.55 + (0.9 * n2), clamp(s * 0.25, 0.0, 0.8))
+        let w0 = 0.30 + (0.055 * s)
+        let wd = max(w0, sf * 0.7)
+        let sheet = mix(1.0, smoothstep(19.0, 13.0, z(p)) * pa().b3, off) * exp((-dt0) / mix(0.45, 6.0, smoothstep(5.0, 6.5, ay)))
+        let near = (((exp(-e / wd) * 0.34) / wd) * exp((-s) / 3.2)) * sheet
+        let mid = (exp(-e / (1.55 + (0.10 * s))) * exp((-s) / 4.2)) * sheet
+        let far_ = (exp((-(if (in_ > 0.0) { min(eo, 4.0 + ec) } else { eo })) / pa().pl.w) * exp((-s) / 9.0)) * exp(((-max(0.0, (-z(p)) + 2.0)) / 4.0) - (max(0.0, -0.6 - x(p)) / 3.6))
+        let face = mix(smoothstep(0.0, if (pa().sk > 0.0) { min(1.6, 0.9 * max(ship_wide(clamp(z(p), 0.0, 52.09)), 0.5)) } else { 1.6 }, x(p)), 1.0, off)
+        let sk: f32 = 1.0
+        if pa().sk > 0.0 {
+            sk = smoothstep(sd * 1.10, sd * 0.78, eo) * (1.0 + (0.55 * smoothstep(sd * 0.45, sd * 0.85, eo)))
+        }
+        A = A + mul(mul(mul(mul(mul(mul(mul(mix3(c2, c1, clamp(s * 0.13, 0.0, 0.85)), near), 2.6) + mul(mul(c1, mid), 0.50), veil), max(in_ * face, sw)) + mul(mul(mul(mul(c0, far_), pa().pl.z), (veil * 0.9) + 0.1), cv), k), st), sk)
+        {
+            let q0 = max(pa().ed.y - x(p), 0.0)
+            let rw = max(0.16 + (0.065 * s), sf * 0.7)
+            let rz = 2.2 + (0.5 * q0)
+            let zz = ((z(p) - 3.0) + (0.9 * q0)) / rz
+            if dy > 0.0 {
+                A = A + mul(mul(mul(mul(mul(mul(mul(mul(mul(mix3(c2, c1, clamp(s * 0.11, 0.0, 0.9)), exp(((-ec) * ec) / (rw * rw))), exp((-zz) * zz)), smoothstep(0.0, 0.5, dy)), exp((-s) / 5.0)), 0.42), 1.0 / rw), 0.65 + (0.7 * n2)), pa().b3), st)
+            }
+        }
+    }
+    four(x(mul(A, pa().pl.x)), y(mul(A, pa().pl.x)), z(mul(A, pa().pl.x)), 1.0)
+}

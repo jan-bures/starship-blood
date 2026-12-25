@@ -1,0 +1,803 @@
+// Exhaust of the engines: shock cells, burning gas, vapour along the hull, puffs of cold gas.
+namespace sh
+
+pub fn funnel(ro: simd<f32, 4>, rd: simd<f32, 4>, c: simd<f32, 4>, ax: simd<f32, 4>, r0: f32, k: f32, l0: f32, l1: f32) -> simd<f32, 2> {
+    let w = ro - c
+    let a = dot(rd, ax)
+    let b = dot(w, ax)
+    let p = rd - mul(ax, a)
+    let q = w - mul(ax, b)
+    let A = dot(p, p) - (((k * k) * a) * a)
+    let R = r0 + (k * b)
+    let B = dot(p, q) - ((k * a) * R)
+    let C = dot(q, q) - (R * R)
+    let D = (B * B) - (A * C)
+    let t = all2(0.0)
+    if abs(A) < 1e-6 {
+        return v2(1.0, 0.0)
+    }
+    if A > 0.0 {
+        if D < 0.0 {
+            return v2(1.0, 0.0)
+        }
+        D = sqrt(D)
+        t = mul2(v2((-B) - D, (-B) + D), 1.0 / A)
+    } else {
+        t = v2(-1e6, 1e6)
+    }
+    let t0 = (l0 - b) / a
+    let t1 = (l1 - b) / a
+    if t0 > t1 {
+        let z_ = t0
+        t0 = t1
+        t1 = z_
+    }
+    v2(max(x2(t), t0), min(y2(t), t1))
+}
+pub fn vapour(p: simd<f32, 4>, z0: f32, z1: f32) -> f32 {
+    let r = length2(xy(p))
+    let f = clamp((z1 - z(p)) / (z1 - z0), 0.0, 1.2)
+    let e = (r - 4.52) / (pl().vap.y * (0.22 + (0.78 * f)))
+    if ((e < 0.0) && (z(p) > z0)) || (e > 1.6) {
+        return 0.0
+    }
+    let z_ = z(p) + pl().vap.w
+    let u = v3(x2(xy(p)), y2(xy(p)), z_)
+    let n = ((vol(0, u * v3(0.075, 0.075, 0.014)).y * 0.44) + (vol(0, (u * v3(0.21, 0.21, 0.034)) + all3(0.31)).w * 0.34)) + (vol(0, (u * v3(0.55, 0.55, 0.10)) + all3(0.7)).w * 0.22)
+    let h: f32 = 1.0
+    if z(p) < z0 {
+        let b = vol(0, v3(x2(mul2(xy(p), 0.085)), y2(mul2(xy(p), 0.085)), z_ * 0.008)).z
+        let l0 = (z0 - z(p)) / max(pl().vap.z, 0.1)
+        h = (smoothstep(0.49, 0.60, (b + 0.05) - (0.20 * l0)) * smoothstep(3.6, 4.4, r)) * smoothstep(1.0, 0.55, l0)
+        n -= 0.10 * l0
+    }
+    ((smoothstep(0.0, 0.34, (n - 0.40) - (max(e, 0.0) * 0.42)) * smoothstep(1.25, 0.6, e)) * smoothstep(0.0, 0.10, f)) * h
+}
+pub fn gush(k: f32, u: f32, va: f32, sd: f32, sq: f32) -> f32 {
+    if (k > 0.0) { ((smoothstep(-0.64, -0.57, u) * (1.0 - smoothstep(-0.24, -0.08, u))) * (1.0 - (0.6 * exp(-pow((u + 0.42) / 0.025, 2.0))))) } else { mix(smoothstep(0.08, 0.16, u) * ((0.5 * (1.0 - smoothstep(0.24, 0.46, u))) + (0.5 * (1.0 - smoothstep(0.7, 1.8, u)))), (smoothstep(0.05, 0.12, u) * (1.0 - smoothstep(0.24, 0.38, u))) + ((mix(0.30, 0.10 * smoothstep(0.55, 0.9, sd), sq) * smoothstep(0.2, 0.4, u)) * (1.0 - smoothstep(0.7, 1.5, u))), va) }
+}
+pub fn hull_sun(p: simd<f32, 4>, sl: simd<f32, 4>) -> f32 {
+    let a = dot2(xy(sl), xy(sl))
+    if (z(sl) < -0.02) && (z(p) < 0.0) {
+        return 1.0
+    }
+    let t0 = max(0.0, if (z(sl) > 0.02) { ((-z(p)) / z(sl)) } else { 0.0 })
+    let t1 = if (z(sl) > 0.02) { ((66.0 - z(p)) / z(sl)) } else { 60.0 }
+    let t = clamp((-dot2(xy(p), xy(sl))) / max(a, 1e-4), t0, t1)
+    mix(1.0, smoothstep(3.9, 5.3, length2(xy(p) + mul2(xy(sl), t))), step(0.01, t))
+}
+pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Four {
+    let ro = v3(dot(four_xyz(pl().mx), cam) + pl().mx.w, dot(four_xyz(pl().my), cam) + pl().my.w, dot(four_xyz(pl().mz), cam) + pl().mz.w)
+    let rd = v3(dot(four_xyz(pl().mx), rl), dot(four_xyz(pl().my), rl), dot(four_xyz(pl().mz), rl))
+    let L = all3(0.0)
+    let Ls = all3(0.0)
+    let Tr: f32 = 1.0
+    if pl().vap.x > 0.001 {
+        let z0 = x2(pl().vz)
+        let z1 = y2(pl().vz)
+        let b = funnel(ro, rd, v3(0.0, 0.0, z0), v3(0.0, 0.0, 1.0), 4.6 + (pl().vap.y * 1.25), 0.0, -pl().vap.z, z1 - z0)
+        let t0 = max(x2(b), 0.0)
+        let t1 = min(y2(b), D)
+        if t1 > t0 {
+            let N: u32 = 46
+            let dt = (t1 - t0) / N.to_f32()
+            let t = t0 + (dt * dith(j0, 2.0))
+            let Es = mul(sun_at(air().height, dot(air().up, air().sun)), air().power)
+            let Ek = sky_on(dot(air().up, air().sun))
+            let sl = normalize(pl().sl)
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let rho = vapour(p, z0, z1)
+                if rho < 0.004 {
+                    continue
+                }
+                let od = ((vapour(p + mul(sl, 0.28), z0, z1) * 0.55) + (vapour(p + mul(sl, 0.8), z0, z1) * 0.9)) + (vapour(p + mul(sl, 1.9), z0, z1) * 1.3)
+                let r = length2(xy(p))
+                let az = dot2(mul2(xy(p), 1.0 / max(r, 0.1)), normalize2(xy(sl) + all2(1e-4)))
+                let sh = if (r < (5.2 + pl().vap.y)) { smoothstep(-0.40, 0.35, az + ((0.2 * (r - 4.6)) / max(pl().vap.y, 0.5))) } else { 1.0 }
+                let S = mul(mul(Es, 0.30), (sh * exp(((-od) * min(pl().vap.x, 1.6)) * 0.95)) + 0.06) + mul(mul(Ek, 0.20), 0.45 + (0.55 * exp((-rho) * 1.4)))
+                S = S + mul(mul(mul(mul(mul(v3(1.0, 0.46, 0.26), pl().gain), 3.4), exp((-max(0.0, (z(p) - z0) + 4.0)) * 0.10)), step(0.5, pl().far.w)), exp((-1.6 * vapour(p - v3(0.0, 0.0, 0.5), z0, z1)) - (1.2 * vapour(p + v3(x2(mul2(mul2(xy(p), 1.0 / r), 0.4)), y2(mul2(mul2(xy(p), 1.0 / r), 0.4)), -0.9), z0, z1))))
+                let s = exp(((-rho) * pl().vap.x) * dt)
+                L = L + mul(mul(S, Tr), 1.0 - s)
+                Tr = Tr * s
+            }
+        }
+    }
+    if pl().hz > 0.001 {
+        let b = funnel(ro, rd, all3(0.0), v3(0.0, 0.0, 1.0), 34.0, 0.0, -160.0, 95.0)
+        let t0 = max(x2(b), 0.0)
+        let t1 = min(y2(b), D)
+        if t1 > t0 {
+            let N: u32 = 28
+            let dt = (t1 - t0) / N.to_f32()
+            let t = t0 + (dt * dith(j0, 4.0))
+            let Es = mul(sun_at(air().height, dot(air().up, air().sun)), air().power)
+            let Ek = sky_on(dot(air().up, air().sun))
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let u = v3(x2(xy(p)), y2(xy(p)), z(p) - (pl().tt * 95.0))
+                let n = ((vol(0, u * v3(0.016, 0.016, 0.011)).x * 0.55) + (vol(0, (u * v3(0.041, 0.041, 0.030)) + all3(0.3)).y * 0.40)) + (vol(0, (u * v3(0.12, 0.12, 0.09)) + all3(0.6)).w * 0.16)
+                let rho = (smoothstep(0.50, 0.82, n) * smoothstep(26.0, 5.0, length2(xy(p)))) * smoothstep(4.0, -26.0, z(p))
+                let k = exp((((-rho) * pl().hz) * 0.009) * dt)
+                L = L + mul(mul(mul(mul(Es, 0.105) * mix3(v3(0.78, 0.70, 0.60), v3(1.0, 0.92, 0.82), n), 0.55 + (0.9 * n)) + mul(Ek, 0.10), Tr), 1.0 - k)
+                Tr = Tr * k
+            }
+        }
+    }
+    if pl().ig.x > 0.001 {
+        let c = v3(x2(pl().io), y2(pl().io), pl().ig.y)
+        let h = mul(v3(pl().ig.z, pl().ig.z, pl().ig.w), 1.35)
+        let b = crate(ro, rd, c - h, c + h)
+        b = v2(max(x2(b), 0.0), min(y2(b), D))
+        if y2(b) > x2(b) {
+            let N: u32 = 52
+            let dt = (y2(b) - x2(b)) / N.to_f32()
+            let t = x2(b) + (dt * dith(j0, 5.0))
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let e = (p - c) / v3(pl().ig.z, pl().ig.z, pl().ig.w)
+                let t1 = mul2(xy(e), 1.0 / (1.0 - (0.42 * smoothstep(-0.1, -1.1, z(e)))))
+                e = v3(x2(t1), y2(t1), z(e))
+                let sh = 1.0 - length(e)
+                if sh < -0.36 {
+                    continue
+                }
+                let u = v3(x2(xy(p)), y2(xy(p)), z(p) - (pl().tt * 40.0))
+                let q0 = mul(u, 0.034) + mul(four_yzx(vol(0, mul(u, 0.021))) - all3(0.5), 0.22)
+                let n = ((vol(0, q0).x * 0.46) + (vol(0, mul(q0, 2.7) + all3(0.3)).y * 0.30)) + (vol(0, mul(q0, 7.1) + all3(0.6)).w * 0.24)
+                let r = smoothstep(-0.05, 0.60, sh + ((n - 0.53) * 1.9))
+                if r < 0.003 {
+                    continue
+                }
+                let d = sh + ((n - 0.53) * 0.9)
+                let hot = smoothstep(0.0, 0.55, d)
+                let up = smoothstep(-0.1, 0.75, z(e))
+                let rz = length2(xy(p) - pl().io)
+                let fire = (exp(((-rz) * rz) / 6.0) * smoothstep(2.5, -4.0, z(p))) * hot
+                let C = mix3(mul(mul(mul(sun_at(air().height, dot(air().up, air().sun)), air().power), 0.045) * v3(0.70, 0.84, 1.12), 0.55 + (0.8 * n)) + mul(sky_on(dot(air().up, air().sun)), 0.26), mul(mul(mul(v3(1.0, 0.74, 0.42), 2.1), 0.45 + (1.1 * n)), pl().ic), fire)
+                let k = exp((((-r) * pl().ig.x) * mix(0.085, 0.30, fire)) * dt)
+                L = L + mul(mul(mul(C, Tr), pl().gain), 1.0 - k)
+                Tr = Tr * k
+            }
+        }
+    }
+    if pl().af.x > 0.001 {
+        let LN = pl().af.w
+        let R0 = pl().af.z
+        let c = v3(x2(pl().ao), y2(pl().ao), pl().af.y - (LN * 0.5))
+        let h = v3(R0 * 2.1, R0 * 2.1, LN * 0.62)
+        let b = crate(ro, rd, c - h, c + h)
+        b = v2(max(x2(b), 0.0), min(y2(b), D))
+        if y2(b) > x2(b) {
+            let N: u32 = 56
+            let dt = (y2(b) - x2(b)) / N.to_f32()
+            let t = x2(b) + (dt * dith(j0, 7.0))
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let f = (pl().af.y - z(p)) / LN
+                let u = v3(x2(xy(p)), y2(xy(p)), (z(p) * 0.62) + (pl().tt * 11.0))
+                let q0 = mul(u, 0.060) + mul(four_yzx(vol(0, mul(u, 0.036))) - all3(0.5), 0.30)
+                let n = ((vol(0, q0).x * 0.46) + (vol(0, mul(q0, 2.6) + all3(0.3)).y * 0.32)) + (vol(0, mul(q0, 6.3) + all3(0.6)).w * 0.22)
+                let zw_ = (z(p) * 0.055) + (pl().tt * 0.85)
+                let wv = vol(0, v3(0.31, 0.77, zw_))
+                let wo = mul2(mul2(mul2(v2(wv.z, vol(0, v3(0.83, 0.19, zw_ * 1.3)).z) - all2(0.5), R0), 1.5), smoothstep(0.05, 0.5, f))
+                let R = ((((R0 * (0.30 + (0.70 * smoothstep(0.0, 0.38, f)))) * smoothstep(1.15, 0.80, f)) * smoothstep(-0.10, 0.06, f)) * (0.55 + (1.0 * vol(0, v3(0.55, 0.42, zw_ * 1.9)).z))) + 0.02
+                let d = (1.0 - (length2((xy(p) - pl().ao) - wo) / R)) + ((n - 0.52) * 4.4)
+                let r = smoothstep(0.02, 0.34, d)
+                if r < 0.003 {
+                    continue
+                }
+                let C = mul(mix3(mix3(v3(1.0, 0.15, 0.030), v3(1.0, 0.34, 0.085), smoothstep(0.05, 0.55, d)), v3(1.0, 0.66, 0.30), smoothstep(0.45, 1.35, d + ((n - 0.5) * 1.2))), 0.8 + (2.2 * smoothstep(0.1, 1.3, d)))
+                let k = exp((((-r) * pl().af.x) * 1.25) * dt)
+                L = L + mul(mul(mul(C, Tr), pl().ak), 1.0 - k)
+                Tr = Tr * k
+            }
+        }
+    }
+    if pl().gs.z > 0.5 {
+        let va = pl().gs.x
+        let ls = pl().gs.y
+        let tau: f32 = 0.0
+        let G = all3(0.0)
+        let Es = mul(mul(sun_at(air().height, dot(air().up, air().sun)), air().power), pl().gs.w)
+        let Ek = sky_on(dot(air().up, air().sun))
+        let sl = normalize(pl().sl)
+        let gl = mul(mul(v3(1.0, 0.66, 0.46), pl().far.w), pl().gain)
+        for i in 0..33u32 {
+            let g = pl().eg[i.to_u64()]
+            if g.w <= 0.001 {
+                continue
+            }
+            let h = pl().eh[i.to_u64()]
+            let e = four_xyz(pl().en[i.to_u64()])
+            let a0 = normalize(v3(x2(four_xy(pl().ed[i.to_u64()])), y2(four_xy(pl().ed[i.to_u64()])), -1.0))
+            let sv = fract3(v3(g.z * 7.13, g.z * 3.71, g.z * 5.17))
+            let st = g.x > 0.0
+            let re = pl().ed[i.to_u64()].z
+            let u = (g.y + pl().gt) + (0.05 * (x(sv) - 0.5))
+            let sq = h.w
+            let tl = h.z * (0.86 + (0.28 * y(sv)))
+            let od = four_xy(h)
+            {
+                let w = (z(sv) - 0.5) * 0.34
+                od = v2((cos(w) * x2(od)) - (sin(w) * y2(od)), (sin(w) * x2(od)) + (cos(w) * y2(od)))
+            }
+            let ax = normalize(mul(a0, cos(tl)) + mul(v3(x2(od), y2(od), 0.0), sin(tl)))
+            let pd = normalize((a0 - mul(ax, dot(a0, ax))) + all3(1e-5))
+            let off = 1.1 * tan(min(tl, 1.25))
+            let v = mix(125.0, mix(230.0, 400.0, sq), va)
+            let r0 = re * mix(0.62, mix(0.86, 0.44, sq), va)
+            let kw = mix(0.055 / ls, mix(0.46, 0.044, sq), va)
+            let ln = mix(17.0 * ls, mix(34.0, mix(10.0, 25.0, x(sv) * x(sv)), sq), va)
+            let wv = mix(0.12, mix(0.30, 0.20, sq), va)
+            let b = funnel(ro, rd, e + mul(mul(pd, off), 0.5), ax, (r0 * 1.3) + (off * 0.55), (kw * 1.35) + (wv * 0.55), -0.45 * re, ln)
+            b = v2(max(x2(b), 0.0), min(y2(b), D))
+            if (y2(b) > x2(b)) && (u < 3.2) {
+                let N: u32 = 14
+                let dt = (y2(b) - x2(b)) / N.to_f32()
+                let t = x2(b) + (dt * dith(j0, (i.to_f32() * 0.37) + 9.0))
+                for j in 0..N {
+                    let p = ro + mul(rd, t)
+                    t += dt
+                    let w = p - e
+                    let s = dot(w, ax)
+                    let s0 = max(s, 0.0)
+                    let em = u - ((s0 / v) * (1.0 + (((1.0 - va) * s0) / (22.0 * ls))))
+                    let q = gush(g.x, em, va, z(sv), sq)
+                    if q < 0.004 {
+                        continue
+                    }
+                    let mw = vol(0, v3(em * 0.55, x(sv), y(sv)))
+                    let mv = vol(0, v3((em * 1.7) + 0.3, y(sv), z(sv)))
+                    let gr1 = smoothstep(0.0, mix(9.0, 6.0, va), s0)
+                    q = q * mix(1.0, 0.10 + (3.4 * pow(mv.y, 1.7)), gr1 * mix(1.0, 0.8, sq))
+                    let l = ((w - mul(ax, s)) - mul(mul(pd, off), 1.0 - exp((-s0) / 1.1))) - mul(mul(mul(mul((mul(v3(mw.z, mv.z, mw.z), 0.7) + mul(v3(mv.w, mw.w, mv.y), 0.3)) - all3(0.5), wv), s0), 1.6), smoothstep(0.0, 8.0, s0))
+                    l = l - mul(mul(mul(mul(pl().gw - mul(ax, dot(pl().gw, ax)), 3.5), s0), s0), 1.0 / (v * v))
+                    l = l - mul(ax, dot(l, ax))
+                    let wd = if st { mix(0.42, 0.80, va) } else { mix(0.40, 1.0, max(va, 1.0 - smoothstep(0.22, 0.42, em))) }
+                    let R = (r0 * wd) + (kw * s0)
+                    let tb = smoothstep(0.0, mix(7.0 * ls, mix(3.0, 5.0, sq), va), s0)
+                    let z0 = s - ((v * u) * 0.92)
+                    let z1 = (mul(mul(l, 1.0 / R), mix(0.10, 0.13, sq)) + mul(mul(ax, z0), mix(0.055, mix(0.030, 0.048, sq), va))) + sv
+                    let z2 = (mul(l, mix(0.10, 0.05, sq)) + mul(mul(ax, z0), mix(0.10, 0.19, sq))) + zxy(sv)
+                    let n = ((vol(0, z1).y * 0.36) + (vol(0, z2).z * 0.36)) + (vol(0, mul(z1, 5.3) + all3(0.6)).w * 0.28)
+                    let nn = clamp(((n - 0.5) * mix(1.4, 2.1, sq)) + 0.5, 0.0, 1.0)
+                    let gg = length(l) / R
+                    let d = smoothstep(-0.02, mix(0.42, mix(0.85, 0.60, sq), tb), (mix(1.0, mix(0.82, 0.66, sq), tb) - (gg * mix(1.0, 0.9, tb * sq))) + ((n - 0.5) * mix(0.35, mix(3.4, 8.5, sq), tb))) * smoothstep(1.32, 0.85, gg)
+                    if d < 0.003 {
+                        continue
+                    }
+                    let k = ((((((((g.w * q) * d) * smoothstep(4.0, 34.0, t + (40.0 * (1.0 - (va * sq))))) * mix(9.0, mix(1.5, 0.40 * mix(0.18, 1.6, x(sv) * x(sv)), sq), va)) * pow(re / 0.64, -1.0)) * pow((r0 * wd) / R, mix(1.25, 1.7, va))) * smoothstep(ln, ln * mix(0.15, 0.05, va * sq), s0)) * mix(1.0, min(2.8, (((17.0 * nn) * nn) * nn) * nn), tb)) * dt
+                    let sh = hull_sun(p, sl) * mix(0.34, 1.0, smoothstep(-0.9, 0.7, (dot(l, sl) / R) + ((n - 0.5) * 1.6)))
+                    tau += k
+                    G = G + mul((v3(0.96, 0.98, 1.0) * ((mul(mul(Es, 0.30), sh) + mul(Ek, 0.22)) + pl().ga)) + mul(mul(gl, exp(((-length2(xy(p))) * 0.20) - (max(0.0, s0 - 10.0) * 0.05))), 0.8), k)
+                }
+            }
+            let a = if st { (u + 0.50) } else { (u - 0.14) }
+            if ((a <= 0.0) || (a > 3.0)) || ((va * sq) > 0.5) {
+                continue
+            }
+            let wf = min(1.0, length(pl().gw) / 90.0)
+            let q = if st { ((smoothstep(0.0, 0.16, a) * (1.0 - smoothstep(0.48, 0.70, a))) * mix(0.62, mix(0.09, 0.012, sq), va)) } else { (((smoothstep(0.0, 0.12, a) * exp((-a) * mix(1.5 + (1.4 * wf), 1.5, va))) * (1.0 - smoothstep(2.0, 3.0, a))) * mix(1.0 - (0.45 * wf), mix(0.13, 0.004, sq), va)) }
+            let gr = 1.0 - exp((-a) * mix(2.6, 1.5, va))
+            let R = if st { mix(0.7 + (1.8 * gr), 1.3 + (7.0 * gr), va) } else { mix(0.8 + (2.2 * gr), 1.2 + (9.5 * gr), va) }
+            R = R * (1.0 + (wf * 0.7))
+            let o = if (length2(xy(e)) > 0.5) { normalize2(xy(e)) } else { (xy(sv) - all2(0.5)) }
+            let cw = mul(pl().gw, min(0.7 * (a - ((1.0 - exp(-3.0 * a)) / 3.0)), 0.22))
+            let c = ((e + mix3(mul(a0, 2.2 + ((7.5 * gr) * ls)) + mul(mul(v3(x2(o), y2(o), 0.0), 0.3 + (5.5 * wf)), gr), mul(ax, 1.4 + (26.0 * gr)) + mul(mul(v3(x2(o), y2(o), 0.0), 3.0), gr), va)) + mul(mul(sv - all3(0.5), R), 0.7)) + cw
+            let dx = normalize(mix3(ax, mul(pl().gw, 1.0 / max(length(pl().gw), 1.0)), wf * (1.0 - va)) + all3(1e-4))
+            let w = ro - c
+            let B = dot(w, rd)
+            let R1 = R * mix(1.3 + (0.7 * wf), 1.7, va)
+            let C = ((B * B) - dot(w, w)) + (R1 * R1)
+            if C <= 0.0 {
+                continue
+            }
+            C = sqrt(C)
+            b = v2(max((-B) - C, 0.0), min((-B) + C, D))
+            if y2(b) <= x2(b) {
+                continue
+            }
+            {
+                let N: u32 = 8
+                let dt = (y2(b) - x2(b)) / N.to_f32()
+                let t = x2(b) + (dt * dith(j0, (i.to_f32() * 0.61) + 3.0))
+                for j in 0..N {
+                    let p = ro + mul(rd, t)
+                    t += dt
+                    let y_ = p - c
+                    y_ = y_ - mul(mul(dx, dot(y_, dx)), mix(0.5 * wf, 0.42, va))
+                    y_ = mul(y_, 1.0 / R)
+                    let r = length(y_)
+                    let z_ = (mul(y_, 0.30) + sv) + v3(0.0, 0.0, a * 0.05)
+                    z_ = z_ + mul(four_yzx(vol(0, mul(z_, 0.6) + all3(0.5))) - all3(0.5), 0.34)
+                    let n = ((vol(0, z_).x * 0.40) + (vol(0, mul(z_, 2.5) + all3(0.3)).y * 0.34)) + (vol(0, mul(z_, 6.3) + all3(0.6)).w * 0.26)
+                    let d = smoothstep(0.0, 0.75, (0.50 - ((1.15 * r) * r)) + ((n - 0.5) * 5.0))
+                    if d < 0.003 {
+                        continue
+                    }
+                    let k = ((((g.w * q) * d) * mix(1.0, 1.4, va)) / R) * dt
+                    let sh = hull_sun(p, sl) * mix(0.36, 1.0, smoothstep(-0.8, 0.8, dot(y_, sl) + ((n - 0.5) * 2.0)))
+                    tau += k
+                    G = G + mul((v3(0.95, 0.97, 1.0) * ((mul(mul(Es, 0.30), sh) + mul(Ek, 0.24)) + pl().ga)) + mul(mul(gl, exp((-length2(xy(p))) * 0.16)), 0.5), k)
+                }
+            }
+        }
+        if tau > 0.0005 {
+            let k = exp(-tau)
+            L = L + mul(mul(mul(G, Tr), 1.0 / tau), 1.0 - k)
+            Tr = Tr * k
+        }
+    }
+    let w = pl().far.w
+    if w > 0.001 {
+        let jr = dith(j0, 0.0)
+        let b = crate(ro, rd, v3(-x(pl().box), -x(pl().box), -y(pl().box)), v3(x(pl().box), x(pl().box), z(pl().box)))
+        b = v2(max(x2(b), 0.0), min(y2(b), D))
+        let A = all3(0.0)
+        if y2(b) > x2(b) {
+            let N: u32 = 44
+            let dt = (y2(b) - x2(b)) / N.to_f32()
+            let t = x2(b) + (dt * jr)
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let v = vol(shot().v0, v3(x2(mul2(mul2(xy(p), 1.0 / x(pl().box)), 0.5) + all2(0.5)), y2(mul2(mul2(xy(p), 1.0 / x(pl().box)), 0.5) + all2(0.5)), (z(p) + y(pl().box)) / (y(pl().box) + z(pl().box))))
+                if v.w < 0.0005 {
+                    continue
+                }
+                let s = -z(p)
+                let n = vol(0, v3(x2(mul2(xy(p), 0.13)), y2(mul2(xy(p), 0.13)), (z(p) + (pl().tt * pl().flow)) * 0.032)).y
+                let m = mix(1.0, clamp((n * 2.6) - 0.5, 0.0, 2.2), smoothstep(1.0, 26.0, s))
+                A = A + mul(mul(mul(mul(four_xyz(v), 1.0 - pl().new), m), dt), 1.0 - smoothstep(y(pl().box) * 0.55, y(pl().box), s))
+            }
+        }
+        let c = v3(x2(four_xy(pl().far)), y2(four_xy(pl().far)), 0.0)
+        let R0 = pl().far.z
+        let D0 = 2.0 * R0
+        let q = funnel(ro, rd, c, pl().fd, (R0 * (1.22 + (0.50 * pl().rich))) + 0.3, ((pl().sp * 1.35) + 0.012) + (0.03 * pl().tur), 0.0, pl().len)
+        q = v2(max(x2(q), 0.0), min(y2(q), D))
+        let B = all3(0.0)
+        if y2(q) > x2(q) {
+            let N: u32 = 64
+            let dt = (y2(q) - x2(q)) / N.to_f32()
+            let t = x2(q) + (dt * jr)
+            let op = pow(pl().p, 0.32)
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let e = p - c
+                let s = dot(e, pl().fd)
+                if s < 0.0 {
+                    continue
+                }
+                let l = e - mul(pl().fd, s)
+                let x_ = s / D0
+                let far_ = smoothstep(mix(1.5, 0.3, pl().tur), mix(9.0, 2.6, pl().tur), x_)
+                let z_ = s - (pl().tt * pl().flow)
+                let w0 = vol(0, v3(0.37, 0.61, z_ * 0.0045))
+                let t2 = xy(l) + (mul2(mul2(mul2(v2(1.7, -0.8), (w0.z - 0.5) * R0), far_), pl().wob) + mul2(mul2(mul2(v2(-0.7, 1.1), (vol(0, v3(0.13, 0.29, z_ * 0.011)).z - 0.5) * R0), far_), pl().wob))
+                l = v3(x2(t2), y2(t2), z(l))
+                let R = (R0 * (1.0 + ((0.016 + (0.05 * pl().tur)) * x_))) + (s * pl().sp)
+                let g = length(l) / R
+                let k0 = R0 / R
+                let u = v3(x2(mul2(xy(l), k0)), y2(mul2(xy(l), k0)), z_)
+                let sc = 4.9 / R0
+                let fil = vol(0, v3(x2(mul2(mul2(xy(u), 0.20), sc)), y2(mul2(mul2(xy(u), 0.20), sc)), (z_ * 0.0105) * sc)).z
+                let fi2 = vol(0, v3(x2(mul2(mul2(xy(u), 0.47), sc) + all2(0.4)), y2(mul2(mul2(xy(u), 0.47), sc) + all2(0.4)), (z_ * 0.021) * sc)).z
+                let lum = vol(0, mul(v3(x2(mul2(xy(u), 0.060)), y2(mul2(xy(u), 0.060)), z_ * 0.034), sc)).x
+                let lu2 = vol(0, mul(v3(x2(mul2(xy(u), 0.085) + all2(0.2)), y2(mul2(xy(u), 0.085) + all2(0.2)), z_ * 0.062), sc)).y
+                let lu3 = vol(0, mul(v3(x2(mul2(xy(u), 0.13) + all2(0.7)), y2(mul2(xy(u), 0.13) + all2(0.7)), z_ * 0.095), sc)).w
+                let st = clamp(((((fil * 0.6) + (fi2 * 0.4)) - 0.5) * 4.2) + 0.5, 0.0, 1.6)
+                let cl = clamp((((((lum * 0.32) + (lu2 * 0.36)) + (lu3 * 0.32)) - 0.50) * 7.5) + 0.30, 0.0, 2.6)
+                let tx = mix(mix(0.10 + ((0.85 * st) * st), 0.28 + (0.9 * st), smoothstep(0.2, 2.2, x_)), ((pow(cl, 2.0) * 0.82) * (0.6 + (0.5 * st))) + 0.05, smoothstep(mix(0.8, 0.25, pl().tur), mix(4.5, 1.6, pl().tur), x_))
+                let er = (mix(st * 0.5, cl * 0.7, far_) - 0.5) * mix(0.10, 0.50, far_)
+                let ed = smoothstep(1.02, mix(0.86, 0.38, far_), g - er)
+                let shl = mix(0.35 + (1.0 * exp(-pow((g - 0.88) / 0.16, 2.0))), 0.85, smoothstep(0.6, 5.0, x_))
+                let s1 = exp(-pow((x_ - 1.75) / 0.62, 2.0))
+                let s2 = exp(-pow((x_ - 5.6) / 1.05, 2.0))
+                let s3 = exp(-pow((x_ - 9.8) / 1.5, 2.0))
+                let wa = (((exp(-pow((x_ - 1.75) / 1.15, 2.0)) + (0.8 * exp(-pow((x_ - 5.6) / 1.6, 2.0)))) + (0.6 * s3)) + (0.4 * exp(-pow((x_ - 14.0) / 2.2, 2.0)))) + (0.12 * smoothstep(0.3, 1.4, x_))
+                let rc = mix(0.17, 0.34, smoothstep(2.5, 8.0, x_))
+                let nd = (exp(-pow(g / rc, 2.0)) * ((((3.2 * s1) + (1.7 * s2)) + (0.8 * s3)) + (0.5 * exp(-pow((x_ - 1.75) / 1.05, 2.0))))) * mix(0.8 + (0.4 * st), 0.25 + (0.8 * cl), far_)
+                let co = (exp(-pow(g / mix(0.42, 0.60, far_), 2.0)) * wa) * mix(0.5 + (0.6 * st), 0.25 + (0.8 * cl), far_)
+                let fd = (exp((-x_) / 15.0) * smoothstep(25.0, 13.0, x_)) * smoothstep(1.0, 0.45, s / pl().len)
+                let cs = mix3(v3(0.42, 0.34, 1.0), v3(0.90, 0.56, 0.96), smoothstep(0.2, 4.5, x_))
+                cs = mix3(cs, v3(1.10, 0.52, 0.58), (clamp((0.9 * st) - 0.25, 0.0, 0.85) * smoothstep(0.45, 0.95, g)) * (1.0 - (0.6 * far_)))
+                let cc = v3(1.0, 0.36, 0.46)
+                let cn = mix3(v3(1.0, 0.26, 0.14), v3(1.0, 0.62, 0.56), clamp((s1 * 1.1) + (s2 * 0.3), 0.0, 1.0))
+                cn = mix3(cn, v3(1.0, 0.30, 0.42), smoothstep(2.1, 3.0, x_) * (1.0 - (0.6 * s2)))
+                let va = 1.0 - smoothstep(0.10, 0.48, op)
+                cs = mix3(cs, v3(0.50, 0.64, 1.0), va)
+                cc = mix3(cc, v3(0.56, 0.68, 1.0), va)
+                nd = nd * (1.0 - (0.97 * va))
+                co = co * (1.0 - (0.55 * va))
+                cs = mix3(cs, mix3(v3(0.62, 0.62, 1.05), v3(1.05, 0.88, 0.98), smoothstep(0.3, 1.8, x_)), pl().tur)
+                let E = mul(mul(mul(mul(mul(mul((mul(mul(mul(mul(cs, ed), shl), tx), mix(0.36, 0.035 + (pl().tl * smoothstep(0.35, 2.2, x_)), pl().tur)) + mul(mul(mul(cc, co), 0.50), 1.0 - (0.75 * pl().tur))) + mul(mul(mul(cn, nd), 2.3), 1.0 - pl().tur), 1.0 - pl().new), fd), k0), k0), pl().alt), w)
+                if pl().rich > 0.0 {
+                    let f = s / pl().len
+                    let tu = cl - 0.5
+                    let fe = smoothstep(1.0, 0.45, f + (0.2 * tu))
+                    let ri = (pl().rich * fe) * smoothstep(1.35, 0.45, g - (tu * 0.55))
+                    E = E + mul(mul(mul(mul(mul(mix3(v3(1.0, 0.80, 0.42), v3(1.0, 0.56, 0.20), smoothstep(0.05, 0.5, f + (0.25 * tu))), ri), ((1.5 * exp((-f) * 2.0)) * (0.10 + ((1.7 * cl) * cl))) * exp(((-g) * g) * mix(5.0, 1.3, smoothstep(0.0, 2.6, x_)))), w), k0), k0)
+                    let sm = (((pl().rich * fe) * smoothstep(1.25, 0.55, g - (tu * 0.5))) * smoothstep(0.03, 0.4, f)) * (0.04 + ((0.34 * cl) * cl))
+                    let k = exp((-sm) * dt)
+                    let Es = mul(sun_at(air().height, dot(air().up, air().sun)), air().power)
+                    L = L + mul(mul(mul(v3(0.62, 0.48, 0.26), Tr) * Es, 0.11), 1.0 - k)
+                    Tr = Tr * k
+                }
+                B = B + mul(mul(E, Tr), dt)
+            }
+            B = mul(B, ((4.9 / R0) * 0.5) + 0.5)
+        }
+        L = L + mul(mul(mul(A, 0.42), Tr) + mul(B, 0.62), pl().gain)
+    }
+    if pl().spl.w > 0.001 {
+        let rp = cam + air().o
+        let b = crate(rp, rl, v3(x2(four_xy(pl().spl) - all2(26.0)), y2(four_xy(pl().spl) - all2(26.0)), pl().spl.z - 13.0), v3(x2(four_xy(pl().spl) + all2(26.0)), y2(four_xy(pl().spl) + all2(26.0)), pl().spl.z + 13.0))
+        b = v2(max(x2(b), 0.0), min(y2(b), D))
+        if y2(b) > x2(b) {
+            let N: u32 = 40
+            let dt = (y2(b) - x2(b)) / N.to_f32()
+            let t = x2(b) + (dt * dith(j0, 6.0))
+            let A = all3(0.0)
+            for i in 0..N {
+                let p = rp + mul(rl, t)
+                t += dt
+                let l = xy(p) - four_xy(pl().spl)
+                let r = length2(l)
+                let h = z(p) - pl().spl.z
+                let r0 = length2(xy(p))
+                let u = v3(x2(mul2(l, 1.0 - min(0.6, 7.0 / (r + 4.0)))), y2(mul2(l, 1.0 - min(0.6, 7.0 / (r + 4.0)))), (h * 0.8) - (pl().tt * 26.0))
+                let n = (vol(0, mul(u, 0.045)).y * 0.5) + (vol(0, mul(u, 0.12) + all3(0.3)).w * 0.5)
+                let e = (r / 9.0) + (max(h, 0.0) / (2.2 + ((5.0 * n) * smoothstep(12.0, 0.0, r))))
+                let d = if (h > -0.6) { smoothstep(1.35, 0.1, e + ((n - 0.5) * 1.5)) } else { ((smoothstep(5.2, 4.2, r0) * smoothstep(-13.0, -2.0, h)) * (3.4 + (2.4 * n))) }
+                A = A + mul(mul(mul(mix3(v3(1.0, 0.52, 0.20), v3(1.0, 0.84, 0.62), smoothstep(0.1, 0.8, d)), d), 0.25 + min(d, 2.0)), dt)
+            }
+            Ls = mul(A, pl().spl.w)
+        }
+    }
+    if pl().hs.x > 0.001 {
+        let zc = pl().hs.y
+        let b = crate(ro, rd, v3(-44.0, -44.0, zc - 18.0), v3(44.0, 44.0, zc + 24.0))
+        b = v2(max(x2(b), 0.0), min(y2(b), D))
+        if y2(b) > x2(b) {
+            let N: u32 = 50
+            let dt = (y2(b) - x2(b)) / N.to_f32()
+            let t = x2(b) + (dt * dith(j0, 3.0))
+            let A = all3(0.0)
+            let P: f32 = 0.34
+            let ph = fract(pl().tt / P)
+            let pi2 = fract((pl().tt / P) + 0.5)
+            let wt = abs((2.0 * ph) - 1.0)
+            for i in 0..N {
+                let p = ro + mul(rd, t)
+                t += dt
+                let r = length2(xy(p))
+                if r < (if (z(p) > -0.15) { 4.60 } else { 4.45 }) {
+                    continue
+                }
+                let h = z(p) - zc
+                let un = mul2(xy(p), 1.0 / r)
+                let v = v3(x2(mul2(un, 34.0 - (r * 0.7))), y2(mul2(un, 34.0 - (r * 0.7))), 9.0 * exp((-(r - 4.5)) * 0.25))
+                let q0 = (p - mul(mul(v, ph - 0.5), P)) + mul(v3(3.1, 7.7, 5.3), floor(pl().tt / P))
+                let q1 = ((p - mul(mul(v, pi2 - 0.5), P)) + mul(v3(6.3, 2.9, 8.1), floor((pl().tt / P) + 0.5))) + all3(41.0)
+                let a0 = vol(0, mul(q0, 0.026))
+                let a1 = vol(0, mul(q1, 0.026))
+                let b0 = vol(0, mul(q0, 0.078) + all3(a0.z * 0.22))
+                let b1 = vol(0, mul(q1, 0.078) + all3(a1.z * 0.22))
+                let lo = mix(a0.z, a1.z, wt)
+                let hi = mix(b0.z, b1.z, wt)
+                let fn_ = mix(vol(0, mul(q0, 0.29) + all3(b0.z * 0.2)).z, vol(0, mul(q1, 0.29) + all3(b1.z * 0.2)).z, wt)
+                let rg = ((1.0 - (abs((lo * 2.0) - 1.0) * 2.8)) - (abs((hi * 2.0) - 1.0) * 1.15)) - (abs((fn_ * 2.0) - 1.0) * 0.40)
+                let wd = (1.2 + (pl().hs.z * 0.5)) + ((r - 4.4) * 0.50)
+                let up = if (h > 0.0) { (wd + (3.0 * exp((-(r - 4.5)) * 0.22))) } else { wd }
+                let rF = 7.0 + (30.0 * (1.0 - exp((-pl().hs.w) * 1.5)))
+                let wr = 4.5 + (5.0 * min(pl().hs.w, 1.5))
+                let co = exp((-(r - 4.5)) / 2.6)
+                let ri = (0.80 * exp(-pow((r - rF) / wr, 2.0))) * exp(-1.5 * max(pl().hs.w - 0.75, 0.0))
+                let env = exp(((-h) * h) / (up * up)) * max(co, ri)
+                let d = (smoothstep(0.0, 0.80, (rg - 1.22) + (1.34 * env)) * smoothstep(0.0, 0.10, env)) * smoothstep(44.0, 36.0, r)
+                let hz = (exp(((-h) * h) / (up * up)) * exp((-r) / 15.0)) * (0.25 + (1.5 * lo))
+                A = A + mul(mul(mul(v3(0.62, 0.74, 1.0), hz), 0.030), dt)
+                if d < 0.002 {
+                    continue
+                }
+                let ht = d * (0.25 + (0.75 * exp((-(r - 4.5)) * 0.10)))
+                A = A + mul(mul(mul(mix3(v3(1.0, 0.33, 0.08), mix3(v3(1.0, 0.56, 0.14), v3(1.0, 0.84, 0.52), smoothstep(0.35, 0.9, ht)), smoothstep(0.05, 0.45, ht)), d), 0.22 + ((2.8 * ht) * ht)), dt)
+            }
+            L = L + mul(mul(mul(A, pl().hs.x), Tr), 2.6)
+        }
+    }
+    four(x(mul(min3(L, all3(900.0)), mix(fr, 1.0, pl().thru)) + mul(Ls, mix(fr, 1.0, 0.42))), y(mul(min3(L, all3(900.0)), mix(fr, 1.0, pl().thru)) + mul(Ls, mix(fr, 1.0, 0.42))), z(mul(min3(L, all3(900.0)), mix(fr, 1.0, pl().thru)) + mul(Ls, mix(fr, 1.0, 0.42))), mix(1.0, Tr, fr))
+}
+pub fn shock_light(p: simd<f32, 4>) -> Four {
+    let c = all3(0.0)
+    let a: f32 = 0.0
+    for i in 0..33u32 {
+        let k = pl().en[i.to_u64()].w
+        if k <= 0.001 {
+            continue
+        }
+        let e = four_xyz(pl().en[i.to_u64()])
+        let d = normalize(v3(x2(four_xy(pl().ed[i.to_u64()])), y2(four_xy(pl().ed[i.to_u64()])), -1.0))
+        let q = p - e
+        let re = pl().ed[i.to_u64()].z
+        let s = dot(q, d)
+        if s < -0.5 {
+            continue
+        }
+        let r = length(q - mul(d, s))
+        let op = pow(pl().p, 0.32)
+        let lam = (4.05 * re) / max(op, 0.22)
+        let x_ = max(s, 0.0) / lam
+        let th = mix(0.34, 0.012, op)
+        let R = (re * (0.96 + ((0.13 * abs(sin(3.14159 * x_))) * exp((-x_) * 0.3)))) + (max(s, 0.0) * th)
+        if r > ((R * 2.4) + 0.3) {
+            continue
+        }
+        let va = 1.0 - smoothstep(0.06, 0.42, op)
+        let g = r / R
+        let dec = exp((-x_) / mix(3.0, 4.2, op))
+        let br = (re * re) / (R * R)
+        let c0 = pow(0.5 + (0.5 * cos(6.28318 * (x_ - 0.62))), 6.0)
+        let cell_ = (c0 * exp(((-g) * g) * 11.0)) * dec
+        let core = exp(((-g) * g) * 3.0) * ((0.30 * dec) + (0.06 * exp((-s) / 22.0)))
+        let sh = (exp(-pow((g - 0.97) / 0.10, 2.0)) * exp((-s) / 9.0)) * smoothstep(0.0, 1.2, s)
+        let ex = (exp(-pow(max(s, -0.4) / 0.30, 2.0)) * smoothstep(1.02, 0.86, g)) * step(-0.45, s)
+        c = c + mul((((mul(mul(mul(v3(0.80, 0.92, 1.50), cell_), pl().cel), op) + mul(mul(mix3(v3(0.62, 0.55, 1.05), v3(0.62, 0.78, 1.10), va), core), 0.62)) + mul(mul(mul(mul(v3(0.72, 0.86, 1.10), va), 0.85), exp(((-g) * g) * 4.5)), exp((-s) / (3.2 * re)))) + mul(mul(mul(mul(mix3(mix3(v3(0.60, 0.50, 1.0), v3(1.0, 0.50, 0.42), smoothstep(0.5, 5.0, s)), v3(0.60, 0.74, 1.05), va), sh), 0.55), pl().shr), 0.2 + (0.8 * op))) + mul(mul(mix3(v3(1.0, 0.76, 0.40), mix3(mul(v3(1.0, 0.40, 0.10), 0.30 + (0.75 * smoothstep(0.62, 0.93, g))), mul(v3(1.0, 0.72, 0.42), 2.6), exp(((-g) * g) * 9.0)), pl().exs), ex), pl().exg), k * br)
+        a += (k * exp(((-g) * g) * 1.6)) * br
+    }
+    four(x(c), y(c), z(c), a)
+}
+pub fn funnel_down(ro: simd<f32, 4>, rd: simd<f32, 4>, r0: f32, k: f32, l0: f32, l1: f32) -> simd<f32, 2> {
+    let a = -z(rd)
+    let b = -z(ro)
+    let p = xy(rd)
+    let q = xy(ro)
+    let A = dot2(p, p) - (((k * k) * a) * a)
+    let R = r0 + (k * b)
+    let B = dot2(p, q) - ((k * a) * R)
+    let C = dot2(q, q) - (R * R)
+    let D = (B * B) - (A * C)
+    let t = all2(0.0)
+    if abs(A) < 1e-6 {
+        return v2(1.0, 0.0)
+    }
+    if A > 0.0 {
+        if D < 0.0 {
+            return v2(1.0, 0.0)
+        }
+        D = sqrt(D)
+        t = mul2(v2((-B) - D, (-B) + D), 1.0 / A)
+    } else {
+        t = v2(-1e6, 1e6)
+    }
+    let t0 = (l0 - b) / a
+    let t1 = (l1 - b) / a
+    if t0 > t1 {
+        let z_ = t0
+        t0 = t1
+        t1 = z_
+    }
+    v2(max(x2(t), t0), min(y2(t), t1))
+}
+pub fn fire_of(q: Four, pa: f32, s: f32, D: f32, n: f32, m: f32, W: f32, rr: f32, De: f32) -> simd<f32, 4> {
+    let d = ((q.x * q.x) * 1.6) * pa
+    let T = max(q.y * 4.0, 0.3)
+    let Z = q.z
+    let S = q.w
+    if Z < 0.02 {
+        return all3(0.0)
+    }
+    let x_ = s / D
+    let xe = s / De
+    let d2 = d * d
+    let hot = exp(-4.2 / T)
+    let vh = exp(-10.5 / T)
+    let tb = mix(smoothstep(2.2, 7.5, xe), smoothstep(1.0, 5.0, x_), W)
+    let cl = smoothstep(0.75, 0.0, W)
+    let tl = cl * smoothstep(13.0, 31.0, xe)
+    let Zc = smoothstep(mix(0.10, 0.20, cl * tb), mix(0.52, 0.66, cl * tb), Z)
+    let fl = mix(mix(1.0, 0.25 + ((1.6 * m) * m), 0.85), mix(0.16 + ((2.1 * n) * n), (0.10 + ((0.75 * n) * n)) + ((0.95 * m) * m), cl), tb) * mix(1.0, mix(0.66, 0.30 + (0.20 * smoothstep(4.0, 9.0, xe)), tb), cl)
+    let burn = (Z * (1.0 - Z)) * 4.0
+    let c = mul(mul(mul(mix3(v3(0.14, 0.070, 1.0), mix3(mix3(v3(0.70, 0.42, 0.98), v3(0.46, 0.27, 1.08), cl), v3(1.0, 0.33, 0.22), tl), tb), (d2 * Zc) * hot), mix(62.0, 50.0, tb)), fl)
+    c = c + mul(mul(mix3(mul(mix3(v3(0.80, 0.84, 1.15), mix3(v3(0.62, 0.52, 1.12), v3(1.0, 0.40, 0.24), tl), cl * tb), mix(1500.0, mix(2600.0, 1500.0, cl), tb)), mix3(mul(v3(1.0, 0.30, 0.06), 2300.0), mul(v3(1.0, 0.50, 0.52), 1350.0), smoothstep(1.25, 2.2, x_)), W), (d2 * Zc) * vh), mix(1.0, fl, 0.7))
+    c = c + mul(mul(mul(mix3(mix3(v3(0.80, 0.26, 0.85), v3(0.85, 0.20, 0.78), W), mix3(v3(1.0, 0.42, 0.60), v3(1.0, 0.34, 0.20), cl), tb), ((d2 * burn) * Zc) * hot), mix(30.0, 46.0, cl * tb)), fl)
+    c = c + mul(mul(mul(mix3(v3(1.0, 0.36, 0.10), v3(1.0, 0.20, 0.05), W), (((d2 * S) * (0.3 + (1.4 * S))) * Zc) * exp(-6.4 / T)), mix(mix(2600.0, 480.0, smoothstep(2.0, 7.5, xe)) * (0.10 + ((1.5 * m) * m)), 1500.0 * mix(exp(((-rr) * rr) * 2.6), 0.5, tb), W)), mix(1.0, fl, 0.8))
+    c
+}
+pub fn shock_cones(p: simd<f32, 4>, d: simd<f32, 4>, D: f32, n: f32, wb: simd<f32, 2>) -> simd<f32, 4> {
+    let s = dot(p, d)
+    let x_ = s / D
+    if (x_ < 0.0) || (x_ > 11.5) {
+        return all3(0.0)
+    }
+    let h = mul(p - mul(d, s), 1.0 / D)
+    let gr = smoothstep(0.8, 7.0, x_)
+    let t1 = xy(h) + mul2(wb, 0.03 + (0.26 * gr))
+    h = v3(x2(t1), y2(t1), z(h))
+    x_ += (x2(wb) * 0.30) * gr
+    let r = length(h)
+    if r > 0.7 {
+        return all3(0.0)
+    }
+    let c = all3(0.0)
+    let a: f32 = 1.0
+    for j in 0..4u32 {
+        let x0 = 1.28 + ((2.82 - (0.10 * j.to_f32())) * j.to_f32())
+        let y_ = x_ - x0
+        let w = ((0.32 * y_) / (1.0 + (0.35 * y_))) + 0.010
+        let bl = (0.12 + (0.20 * j.to_f32())) + (0.30 * max(y_, 0.0))
+        if y_ > -0.02 {
+            let e = r / w
+            c = c + mul(mul(mul(mul(mul(mix3(v3(0.62, 0.72, 1.12), v3(0.86, 0.72, 1.0), smoothstep(0.0, 0.9, y_)), a), exp((-y_) / 0.40)), smoothstep(1.0 + bl, max(0.0, 1.0 - bl), e)), 1.15 + (2.2 * exp((-y_) / 0.12))), smoothstep(-0.02, 0.02, y_))
+        }
+        let z_ = x0 - x_
+        if (z_ > 0.0) && (z_ < 1.2) {
+            let q = (0.34 * z_) + 0.01
+            c = c + mul(mul(mul(mul(v3(0.55, 0.45, 1.0), a), 0.055), exp(-pow((r - q) / (0.05 + (0.03 * j.to_f32())), 2.0))), smoothstep(1.2, 0.3, z_))
+        }
+        a = a * 0.64
+    }
+    mul(c, 0.6 + (0.8 * n))
+}
+pub fn fld0(p: simd<f32, 4>, A: Four, B: Four, C: Four, mut s: f32) -> Four {
+    s = C.x - z(p)
+    let l = (xy(p) - four_xy(B)) - mul2(four_zw(B), s)
+    if s < 0.0 {
+        return four(0.0, 0.0, 0.0, 0.0)
+    }
+    let R3 = A.x * 3.0
+    let zf = s - A.z
+    let LF = A.y * 3.0
+    let w = smoothstep(A.z + (A.y * 0.10), A.y * 0.96, s)
+    w = max(w, smoothstep(0.80, 0.97, max(abs(x2(l)), abs(y2(l))) / A.x))
+    if zf <= 0.0 {
+        w = 0.0
+    }
+    let a = four(0.0, 0.0, 0.0, 0.0)
+    let b = four(0.0, 0.0, 0.0, 0.0)
+    if w < 1.0 {
+        a = vol(shot().v0, v3(x2(mul2(mul2(l, 1.0 / A.x), 0.5) + all2(0.5)), y2(mul2(mul2(l, 1.0 / A.x), 0.5) + all2(0.5)), s / A.y))
+    }
+    if (w > 0.0) && (zf < LF) {
+        b = vol(shot().v1, v3(x2(mul2(mul2(l, 1.0 / R3), 0.5) + all2(0.5)), y2(mul2(mul2(l, 1.0 / R3), 0.5) + all2(0.5)), zf / LF))
+    }
+    mix4(a, b, w)
+}
+pub fn fld1(p: simd<f32, 4>, A: Four, B: Four, C: Four, mut s: f32) -> Four {
+    s = C.x - z(p)
+    let l = (xy(p) - four_xy(B)) - mul2(four_zw(B), s)
+    if s < 0.0 {
+        return four(0.0, 0.0, 0.0, 0.0)
+    }
+    let R3 = A.x * 3.0
+    let zf = s - A.z
+    let LF = A.y * 3.0
+    let w = smoothstep(A.z + (A.y * 0.10), A.y * 0.96, s)
+    w = max(w, smoothstep(0.80, 0.97, max(abs(x2(l)), abs(y2(l))) / A.x))
+    if zf <= 0.0 {
+        w = 0.0
+    }
+    let a = four(0.0, 0.0, 0.0, 0.0)
+    let b = four(0.0, 0.0, 0.0, 0.0)
+    if w < 1.0 {
+        a = vol(shot().v2, v3(x2(mul2(mul2(l, 1.0 / A.x), 0.5) + all2(0.5)), y2(mul2(mul2(l, 1.0 / A.x), 0.5) + all2(0.5)), s / A.y))
+    }
+    if (w > 0.0) && (zf < LF) {
+        b = vol(shot().v3, v3(x2(mul2(mul2(l, 1.0 / R3), 0.5) + all2(0.5)), y2(mul2(mul2(l, 1.0 / R3), 0.5) + all2(0.5)), zf / LF))
+    }
+    mix4(a, b, w)
+}
+pub fn jet(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Four {
+    let ro = v3(dot(four_xyz(fl().mx), cam) + fl().mx.w, dot(four_xyz(fl().my), cam) + fl().my.w, dot(four_xyz(fl().mz), cam) + fl().mz.w)
+    let rd = v3(dot(four_xyz(fl().mx), rl), dot(four_xyz(fl().my), rl), dot(four_xyz(fl().mz), rl))
+    let L = all3(0.0)
+    let jr = dith(j0, 0.0)
+    let wS: f32 = 0.0
+    for k in 0..2u32 {
+        if fl().a[k.to_u64()].w > 0.002 {
+            wS += fl().a[k.to_u64()].w * (1.0 - (if (k == 0) { x2(fl().w) } else { y2(fl().w) }))
+        }
+    }
+    let cn = (wS > 0.02) && (fl().co > 0.0)
+    for k in 0..2u32 {
+        let A = fl().a[k.to_u64()]
+        let B = fl().b[k.to_u64()]
+        let C = fl().c[k.to_u64()]
+        if A.w < 0.002 {
+            continue
+        }
+        let o1 = ro
+        let t1 = xy(o1) - four_xy(B)
+        o1 = v3(x2(t1), y2(t1), z(o1))
+        o1 = v3(x(o1), y(o1), (z(o1) - C.x))
+        let q = funnel_down(o1, rd, C.z * 1.12, 0.135, 0.0, C.w)
+        q = v2(max(x2(q), 0.0), min(y2(q), D))
+        if y2(q) <= x2(q) {
+            continue
+        }
+        let ln = y2(q) - x2(q)
+        let N: u32 = 132
+        let E = all3(0.0)
+        let dt = ln / N.to_f32()
+        let t = x2(q) + (dt * jr)
+        let De = C.z * 2.0
+        let Wk = if (k == 0) { x2(fl().w) } else { y2(fl().w) }
+        for i in 0..N {
+            let p = ro + mul(rd, t)
+            t += dt
+            let s: f32 = 0.0
+            let p0 = p
+            let s0 = C.x - z(p)
+            let tb = smoothstep(0.8 * De, 4.0 * De, s0)
+            if tb > 0.0 {
+                let u = mul(v3(x2(xy(p)), y2(xy(p)), (z(p) * 0.45) + (fl().tt * 60.0)), 1.0 / De)
+                let t2 = xy(p) + mul2(mul2(mul2(four_zw(vol(0, mul(u, 0.95))) - v2(0.5, 0.42), De), 0.050), tb)
+                p = v3(x2(t2), y2(t2), z(p))
+                p = v3(x(p), y(p), (z(p) + ((((vol(0, mul(u, 0.95) + all3(0.37)).z - 0.5) * De) * 0.10) * tb)))
+            }
+            let cw = smoothstep(0.75, 0.0, Wk)
+            p = v3(x(p), y(p), (z(p) + ((((fract(jr + (i.to_f32() * 0.618034)) - 0.5) * fl().bl) * cw) * smoothstep(1.5 * De, 6.0 * De, s0))))
+            let v = if (k == 0) { fld0(p, A, B, C, mut s) } else { fld1(p, A, B, C, mut s) }
+            if cw > 0.0 {
+                let e1 = (xy(p0) - four_xy(fl().en[1])) - mul2(four_xy(fl().ed[1]), s0)
+                v = four(v.x, v.y, v.z, min(1.0, v.w * (1.0 + ((1.1 * cw) * exp((-dot2(e1, e1)) / ((fl().de * fl().de) * 0.45))))))
+            }
+            if v.z < 0.004 {
+                continue
+            }
+            let fq = mul(v3(x2(xy(p)), y2(xy(p)), (z(p) * 0.30) + (fl().tt * 90.0)), 2.6 / De)
+            let n1 = (vol(0, fq).w * 0.55) + (vol(0, mul(fq, 2.3) + all3(0.31)).w * 0.45)
+            let sq = v3(x2(mul2(xy(p), 3.1 / De)), y2(mul2(xy(p), 3.1 / De)), (z(p) * 0.022) + (fl().tt * 9.0))
+            let sn = smoothstep(0.32, 0.70, (vol(0, sq).z * 0.55) + (vol(0, (sq * v3(2.1, 2.1, 1.7)) + all3(0.43)).z * 0.45)) * 1.25
+            let e = fire_of(v, C.y, s, De, smoothstep(0.30, 0.72, n1) * 1.25, sn, Wk, length2((xy(p) - four_xy(B)) - mul2(four_zw(B), s)) / C.z, fl().de)
+            if (cn && (Wk < 0.9)) && (s0 < (11.5 * fl().de)) {
+                let wq = mul(v3(x2(mul2(xy(p0), 0.55)), y2(mul2(xy(p0), 0.55)), (z(p0) * 0.16) + (fl().tt * 22.0)), 1.0 / fl().de)
+                let wb = mul2(four_zw(vol(0, mul(wq, 0.5))) - v2(0.5, 0.42), 1.1)
+                for i in 0..umin(fl().ne.to_u32(), 13) {
+                    e = e + mul(mul(mul(mul(shock_cones(p0 - four_xyz(fl().en[i.to_u64()]), normalize(v3(x2(four_xy(fl().ed[i.to_u64()])), y2(four_xy(fl().ed[i.to_u64()])), -1.0)), fl().de, n1, wb), fl().en[i.to_u64()].w), fl().co), 1.0 - Wk), 8.0)
+                }
+            }
+            let fd = smoothstep(C.w, C.w * mix(0.30, 0.62, smoothstep(0.0, 0.45, Wk)), s) * smoothstep(fl().cut + 6.0, fl().cut - 2.0, s)
+            E = E + mul(mul(e, fd), dt)
+        }
+        L = L + mul(mul(E, A.w), mix((4.9 / De) + 0.5, 1.6, smoothstep(0.45, 0.0, Wk) * 0.6))
+    }
+    L = mul(L, fl().gn)
+    if fl().tone.w > 0.001 {
+        let y_ = dot(L, v3(0.35, 0.30, 0.35))
+        L = mix3(L, mul(four_xyz(fl().tone), y_), fl().tone.w)
+    }
+    for i in 0..fl().ne.to_u32() {
+        let k = fl().en[i.to_u64()].w
+        if k <= 0.001 {
+            continue
+        }
+        let d = normalize(v3(x2(four_xy(fl().ed[i.to_u64()])), y2(four_xy(fl().ed[i.to_u64()])), -1.0))
+        let a = dot(rd, d)
+        if a > -0.02 {
+            continue
+        }
+        let t = dot(four_xyz(fl().en[i.to_u64()]) - ro, d) / a
+        if (t < 0.0) || (t > (D + 0.25)) {
+            continue
+        }
+        let p = (ro + mul(rd, t)) - four_xyz(fl().en[i.to_u64()])
+        let r = length(p) / fl().ed[i.to_u64()].z
+        if r > 1.0 {
+            continue
+        }
+        let g = smoothstep(1.0, 0.955, r)
+        let rim = smoothstep(0.80, 0.93, r) * g
+        let sd = mul2(xy(p), 1.0 / max(length2(xy(p)), 1e-3))
+        let up = 0.5 + ((0.5 * dot(normalize(p + all3(1e-4)), normalize(rd - mul(d, a)))) * r)
+        L = L + mul(mul(mix3(v3(0.86, 0.90, 0.80), v3(0.96, 0.98, 0.88), up), 0.42 + (0.5 * up)) + mul(mul(v3(1.0, 0.97, 0.86), rim), 0.8), (k * g) * fl().exg)
+    }
+    four(x(mul(min3(L, all3(900.0)), mix(fr, 1.0, fl().thru))), y(mul(min3(L, all3(900.0)), mix(fr, 1.0, fl().thru))), z(mul(min3(L, all3(900.0)), mix(fr, 1.0, fl().thru))), 1.0)
+}

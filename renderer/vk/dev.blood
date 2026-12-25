@@ -1,0 +1,339 @@
+// The graphics card: opening it, memory, orders.
+namespace vk
+
+/// Addresses of the driver's functions, in the order of `NAMES`.
+const NAMES: [str; 52] = [
+    "vkGetDeviceQueue", "vkCreateCommandPool", "vkAllocateCommandBuffers", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkQueueSubmit", "vkCreateFence", "vkWaitForFences", "vkResetFences",
+    "vkCreateBuffer", "vkGetBufferMemoryRequirements", "vkAllocateMemory", "vkBindBufferMemory", "vkMapMemory", "vkGetBufferDeviceAddress", "vkDestroyBuffer", "vkFreeMemory",
+    "vkCreateShaderModule", "vkDestroyShaderModule", "vkDestroyPipeline", "vkCreatePipelineLayout", "vkCreateComputePipelines", "vkCmdBindPipeline", "vkCmdPushConstants", "vkCmdDispatch", "vkCmdPipelineBarrier", "vkCmdCopyBuffer", "vkCmdFillBuffer",
+    "vkCreateAccelerationStructureKHR", "vkGetAccelerationStructureBuildSizesKHR", "vkCmdBuildAccelerationStructuresKHR", "vkGetAccelerationStructureDeviceAddressKHR", "vkDestroyAccelerationStructureKHR", "vkCmdCopyAccelerationStructureKHR", "vkCmdWriteAccelerationStructuresPropertiesKHR",
+    "vkCreateRayTracingPipelinesKHR", "vkGetRayTracingShaderGroupHandlesKHR", "vkCmdTraceRaysKHR",
+    "vkCreateQueryPool", "vkCmdResetQueryPool", "vkCmdWriteTimestamp", "vkGetQueryPoolResults",
+    "vkCreateImage", "vkGetImageMemoryRequirements", "vkBindImageMemory", "vkCreateImageView", "vkCreateSampler", "vkCreateDescriptorSetLayout", "vkCreateDescriptorPool", "vkAllocateDescriptorSets", "vkUpdateDescriptorSets", "vkCmdBindDescriptorSets",
+]
+const EXTRA: [str; 4] = ["vkCmdBlitImage", "vkCmdCopyBufferToImage", "vkDestroyImage", "vkDestroyImageView"]
+const PICTURES: u32 = 256
+const SOLIDS: u32 = 32
+
+/// Where a buffer lives: on the card, or in the computer's memory for sending or fetching.
+@derive(Copy, Eq) pub enum Home { Card, Send, Fetch }
+@derive(Copy) pub struct Buf { pub id: u64, mem: u64, pub at: u64, pub map: u64, pub size: u64, real: u64, card: bool }
+pub struct Dev {
+    pub name: str = ""
+    pub m: Mem
+    pub on_card: u64 = 0
+    dev: u64 = 0
+    queue: u64 = 0
+    cmd: u64 = 0
+    fence: u64 = 0
+    layout: u64 = 0
+    times: u64 = 0
+    sizes: u64 = 0
+    set: u64 = 0
+    kinds: Vec<u32> = []
+    f: Vec<u64> = []
+    seen: u32 = 0
+    pics: Vec<(u64, u32, u32)> = []
+    solids: Vec<Solid> = []
+    /// Samplers for bodies of numbers: one that stops at the rim, one that repeats.
+    looks: [u64; 2] = [0, 0]
+    marks: u32 = 0
+}
+fn ok(what: str, r: i32) fails { Error } { if r != 0 { fail Error { what: what.clone(), code: r } } }
+fn Dev.fun(d: Dev, n: str) -> u64 {
+    for i in 0..NAMES.len() { if NAMES[i] == n { return d.f[i] } }
+    for i in 0..EXTRA.len() { if EXTRA[i] == n { return d.f[NAMES.len() + i] } }
+    0
+}
+fn get(gipa: u64, on: u64, n: str, mut m: Mem) -> u64 needs { std.Unsafe, Sys, Call } fails { Error } {
+    let f = Call.r2(gipa, on, m.text(n))
+    if f == 0 { fail Error { what: "the driver has no $n", code: 0 } }
+    f
+}
+
+pub fn Dev.open(check: bool) -> Dev needs { std.Unsafe, Sys, Call } fails { Error } {
+    let m = Mem.new(1 << 22)
+    let lib = Sys.load(c"vulkan-1.dll", 2)
+    if lib == 0 { fail Error { what: "Vulkan is missing", code: 0 } }
+    let gipa = Sys.find(lib, c"vkGetInstanceProcAddr")
+    let name = m.text("film")
+    let app = m.st(0, 0)
+    m.q(name)
+    m.u(1)
+    m.q(name)
+    m.u(1)
+    m.u(4_206_592) // 1.3
+    let layer = m.text("VK_LAYER_KHRONOS_validation")
+    let layers = m.here(8)
+    m.q(layer)
+    let ci = m.st(1, 0)
+    m.u(0)
+    m.q(app)
+    m.u(if check { 1 } else { 0 })
+    m.q(layers)
+    m.u(0)
+    m.q(0)
+    let out = m.zeros(16)
+    ok("vkCreateInstance", Call.c3(get(gipa, 0, "vkCreateInstance", mut m)?, ci, 0, out))?
+    let inst = peek64(out)
+    let n = m.zeros(8)
+    poke(n, 8)
+    let list = m.zeros(64)
+    ok("vkEnumeratePhysicalDevices", Call.c3(get(gipa, inst, "vkEnumeratePhysicalDevices", mut m)?, inst, n, list))?
+    let props = get(gipa, inst, "vkGetPhysicalDeviceProperties", mut m)?
+    let phys: u64 = 0
+    let title = ""
+    for i in 0..peek(n).to_u64() {
+        let p = m.zeros(1024)
+        let _ = Call.c2(props, peek64(list + i * 8), p)
+        if phys == 0 || peek(p + 16) == 2 {
+            phys = peek64(list + i * 8)
+            let b: Vec<u8> = Vec.filled(256, 0)
+            let _ = Sys.get8(mut b, p + 20, 256)
+            let l: u64 = 0
+            while b[l] != 0 { l += 1 }
+            title = std.text.from_utf8_lossy(b[0..l])
+        }
+    }
+    if phys == 0 { fail Error { what: "no graphics card", code: 0 } }
+    let mp = m.zeros(1024)
+    let _ = Call.c2(get(gipa, inst, "vkGetPhysicalDeviceMemoryProperties", mut m)?, phys, mp)
+    let kinds: Vec<u32> = []
+    for i in 0..peek(mp).to_u64() { kinds.push(peek(mp + 4 + i * 8)) }
+
+    let one = m.here(4)
+    m.f(1.0)
+    let cq = m.st(2, 0)
+    m.us([0, 0, 1])
+    m.q(one)
+    let next = m.st(1000347000, 0) // ray tracing pipelines
+    m.us([1, 0, 0, 0, 0])
+    next = m.st(1000348013, next) // ray queries
+    m.u(1)
+    next = m.st(1000150013, next) // acceleration structures
+    m.us([1, 0, 0, 0, 0])
+    next = m.st(1000506000, next) // matrices that a group of workers shares
+    m.us([1, 0])
+    let v12 = m.zeros(16 + 47 * 4)
+    poke(v12, 51)
+    poke64(v12 + 8, next)
+    // shaderFloat16, descriptorIndexing, sampled images by any index, partly bound, open arrays, scalar layout, addresses, memory shared by a group
+    for i in [7u64, 9, 14, 27, 29, 31, 38, 41, 42] { poke(v12 + 16 + i * 4, 1) }
+    let v11 = m.zeros(16 + 12 * 4)
+    poke(v11, 49)
+    poke64(v11 + 8, v12)
+    poke(v11 + 16, 1) // 16 bits in buffers
+    let f2 = m.zeros(16 + 55 * 4)
+    poke(f2, 1000059000)
+    poke64(f2 + 8, v11)
+    poke(f2 + 16 + 19 * 4, 1) // anisotropic filter
+    poke(f2 + 16 + 34 * 4, 1)
+    poke(f2 + 16 + 40 * 4, 1) // whole numbers of 64 bits
+    let e: Vec<u64> = []
+    for x in ["VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations", "VK_KHR_ray_tracing_pipeline", "VK_KHR_cooperative_matrix"] { e.push(m.text(x)) }
+    let ext = m.here(8)
+    for x in e { m.q(x) }
+    let cd = m.st(3, f2)
+    m.us([0, 1])
+    m.q(cq)
+    m.u(0)
+    m.q(0)
+    m.u(e.len().to_u32())
+    m.q(ext)
+    m.q(0)
+    ok("vkCreateDevice", Call.c4(get(gipa, inst, "vkCreateDevice", mut m)?, phys, cd, 0, out))?
+    let dev = peek64(out)
+    let gdpa = get(gipa, inst, "vkGetDeviceProcAddr", mut m)?
+    let f: Vec<u64> = []
+    for x in NAMES { f.push(get(gdpa, dev, x, mut m)?) }
+    for x in EXTRA { f.push(get(gdpa, dev, x, mut m)?) }
+    let d = Dev { name: title, m, dev, kinds, f }
+    let _ = Call.c4(d.fun("vkGetDeviceQueue"), dev, 0, 0, out)
+    d.queue = peek64(out)
+    let cp = d.m.st(39, 0)
+    d.m.us([2, 0])
+    ok("vkCreateCommandPool", Call.c4(d.fun("vkCreateCommandPool"), dev, cp, 0, out))?
+    let pool = peek64(out)
+    let ca = d.m.st(40, 0)
+    d.m.q(pool)
+    d.m.us([0, 1])
+    ok("vkAllocateCommandBuffers", Call.c3(d.fun("vkAllocateCommandBuffers"), dev, ca, out))?
+    d.cmd = peek64(out)
+    let cf = d.m.st(8, 0)
+    d.m.u(0)
+    ok("vkCreateFence", Call.c4(d.fun("vkCreateFence"), dev, cf, 0, out))?
+    d.fence = peek64(out)
+    let qp = d.m.st(11, 0)
+    d.m.us([0, 2, 64, 0])
+    ok("vkCreateQueryPool", Call.c4(d.fun("vkCreateQueryPool"), dev, qp, 0, out))?
+    d.times = peek64(out)
+    let qs = d.m.st(11, 0)
+    d.m.us([0, 1000150000, 1, 0])
+    ok("vkCreateQueryPool", Call.c4(d.fun("vkCreateQueryPool"), dev, qs, 0, out))?
+    d.sizes = peek64(out)
+    d.tables(out)?
+    d
+}
+/// The one set of pictures that all programs share, and 64 bytes that go with every order.
+fn Dev.tables(mut d: Dev, out: u64) needs { std.Unsafe, Sys, Call } fails { Error } {
+    let flags = d.m.here(4)
+    d.m.us([4, 4])
+    let bf = d.m.st(1000161000, 0)
+    d.m.u(2)
+    d.m.q(flags)
+    let b = d.m.here(8)
+    d.m.us([0, 1, PICTURES, 0x2000 | 256 | 32])
+    d.m.q(0)
+    d.m.us([1, 1, SOLIDS, 0x2000 | 256 | 32])
+    d.m.q(0)
+    let cl = d.m.st(32, bf)
+    d.m.us([0, 2])
+    d.m.q(b)
+    ok("vkCreateDescriptorSetLayout", Call.c4(d.fun("vkCreateDescriptorSetLayout"), d.dev, cl, 0, out))?
+    let sl = d.m.here(8)
+    d.m.q(peek64(out))
+    let ps = d.m.here(4)
+    d.m.us([1, PICTURES + SOLIDS])
+    let cp = d.m.st(33, 0)
+    d.m.us([0, 1, 1])
+    d.m.q(ps)
+    ok("vkCreateDescriptorPool", Call.c4(d.fun("vkCreateDescriptorPool"), d.dev, cp, 0, out))?
+    let pool = peek64(out)
+    let ca = d.m.st(34, 0)
+    d.m.q(pool)
+    d.m.u(1)
+    d.m.q(sl)
+    ok("vkAllocateDescriptorSets", Call.c3(d.fun("vkAllocateDescriptorSets"), d.dev, ca, out))?
+    d.set = peek64(out)
+    let r = d.m.here(4)
+    d.m.us([0x2000 | 256 | 32, 0, 64])
+    let pl = d.m.st(30, 0)
+    d.m.us([0, 1])
+    d.m.q(sl)
+    d.m.u(1)
+    d.m.q(r)
+    ok("vkCreatePipelineLayout", Call.c4(d.fun("vkCreatePipelineLayout"), d.dev, pl, 0, out))?
+    d.layout = peek64(out)
+    for i in 0..2u64 {
+        let e: u32 = if i == 0 { 2 } else { 0 }
+        let si = d.m.st(31, 0)
+        d.m.us([0, 1, 1, 0, e, e, e])
+        d.m.f(0.0)
+        d.m.u(0)
+        d.m.f(1.0)
+        d.m.us([0, 0])
+        d.m.f(0.0)
+        d.m.f(0.0)
+        d.m.us([0, 0])
+        ok("vkCreateSampler", Call.c4(d.fun("vkCreateSampler"), d.dev, si, 0, out))?
+        d.looks[i] = peek64(out)
+    }
+    for _ in 0..SOLIDS { d.solids.push(Solid {}) }
+}
+
+fn Dev.reserve(mut d: Dev, need: u64, id: u64, home: Home, address: bool) -> (u64, u64, bool) needs { std.Unsafe, Sys, Call } fails { Error } {
+    let size = peek64(need)
+    let fits = peek(need + 16)
+    let want: [u32; 2] = match home { .Card => [1, 1], .Send => [6, 6], .Fetch => [14, 6] }
+    let kind: u64 = 99
+    for w in want { for i in 0..d.kinds.len() { if kind == 99 && (fits >> i.to_u32()) & 1 == 1 && d.kinds[i] & w == w { kind = i } } }
+    if kind == 99 { fail Error { what: "no fitting memory", code: 0 } }
+    let next: u64 = 0
+    if address { next = d.m.st(1000060000, 0); d.m.us([2, 0]) }
+    let ai = d.m.st(5, next)
+    d.m.q(size)
+    d.m.u(kind.to_u32())
+    let out = d.m.zeros(8)
+    ok("memory of ${size / 1048576} MB", Call.c4(d.fun("vkAllocateMemory"), d.dev, ai, 0, out))?
+    let card = d.kinds[kind] & 1 == 1 && home == .Card
+    if card { d.on_card += size }
+    (peek64(out), size, card)
+}
+pub fn Dev.buf(mut d: Dev, size: u64, home: Home) -> Buf needs { std.Unsafe, Sys, Call } fails { Error } {
+    d.m.clear()
+    let n = (std.num.max(size, 16) + 255) / 256 * 256
+    let ci = d.m.st(12, 0)
+    d.m.u(0)
+    d.m.q(n)
+    // copies, storage, address, table of ray programs, acceleration structures and what they are built from
+    d.m.us([1 | 2 | 32 | 0x20000 | 0x400 | 0x80000 | 0x100000, 0, 0])
+    d.m.q(0)
+    let out = d.m.zeros(8)
+    ok("vkCreateBuffer", Call.c4(d.fun("vkCreateBuffer"), d.dev, ci, 0, out))?
+    let id = peek64(out)
+    let need = d.m.zeros(24)
+    let _ = Call.c3(d.fun("vkGetBufferMemoryRequirements"), d.dev, id, need)
+    let (mem, real, card) = d.reserve(need, id, home, true)?
+    ok("vkBindBufferMemory", Call.c4(d.fun("vkBindBufferMemory"), d.dev, id, mem, 0))?
+    let ai = d.m.st(1000244001, 0)
+    d.m.q(id)
+    let at = Call.r2(d.fun("vkGetBufferDeviceAddress"), d.dev, ai)
+    let map: u64 = 0
+    if home != .Card {
+        ok("vkMapMemory", Call.c6(d.fun("vkMapMemory"), d.dev, mem, 0, n, 0, out))?
+        map = peek64(out)
+    }
+    Buf { id, mem, at, map, size: n, real, card }
+}
+pub fn Dev.drop(mut d: Dev, b: Buf) needs { std.Unsafe, Call } {
+    let _ = Call.c3(d.fun("vkDestroyBuffer"), d.dev, b.id, 0)
+    let _ = Call.c3(d.fun("vkFreeMemory"), d.dev, b.mem, 0)
+    if b.card { d.on_card -= b.real }
+}
+
+/// Starts a list of orders for the card.
+pub fn Dev.begin(mut d: Dev) needs { std.Unsafe, Sys, Call } fails { Error } {
+    d.m.clear()
+    let b = d.m.st(42, 0)
+    d.m.u(1)
+    d.m.q(0)
+    ok("vkBeginCommandBuffer", Call.c2(d.fun("vkBeginCommandBuffer"), d.cmd, b))?
+    let _ = Call.c4(d.fun("vkCmdResetQueryPool"), d.cmd, d.times, 0, 64)
+    d.marks = 0
+}
+/// Hands the orders over and waits until all is done.
+pub fn Dev.finish(mut d: Dev) needs { std.Unsafe, Sys, Call } fails { Error } {
+    ok("vkEndCommandBuffer", Call.c1(d.fun("vkEndCommandBuffer"), d.cmd))?
+    let c = d.m.here(8)
+    d.m.q(d.cmd)
+    let s = d.m.st(4, 0)
+    d.m.u(0)
+    d.m.q(0)
+    d.m.q(0)
+    d.m.u(1)
+    d.m.q(c)
+    d.m.u(0)
+    d.m.q(0)
+    ok("vkQueueSubmit", Call.c4(d.fun("vkQueueSubmit"), d.queue, 1, s, d.fence))?
+    let f = d.m.here(8)
+    d.m.q(d.fence)
+    ok("vkWaitForFences", Call.c5(d.fun("vkWaitForFences"), d.dev, 1, f, 1, 60_000_000_000))?
+    ok("vkResetFences", Call.c3(d.fun("vkResetFences"), d.dev, 1, f))?
+}
+/// Everything before is finished and visible to everything after.
+pub fn Dev.barrier(mut d: Dev) needs { std.Unsafe, Call } {
+    let b = d.m.st(46, 0)
+    d.m.us([0x10000, 0x18000])
+    let _ = Call.c10(d.fun("vkCmdPipelineBarrier"), d.cmd, 0x10000, 0x10000, 0, 1, b, 0, 0, 0, 0)
+}
+pub fn Dev.send(mut d: Dev, from: Buf, at: u64, to: Buf, into: u64, n: u64) needs { std.Unsafe, Call } {
+    let r = d.m.here(8)
+    d.m.q(at)
+    d.m.q(into)
+    d.m.q(n)
+    let _ = Call.c5(d.fun("vkCmdCopyBuffer"), d.cmd, from.id, to.id, 1, r)
+}
+pub fn Dev.fill(d: Dev, b: Buf, v: u32) needs { Call } { let _ = Call.c5(d.fun("vkCmdFillBuffer"), d.cmd, b.id, 0, b.size, v.to_u64()) }
+/// Notes the time at this point of the list; returns its number.
+pub fn Dev.mark(mut d: Dev) -> u32 needs { Call } {
+    let _ = Call.c4(d.fun("vkCmdWriteTimestamp"), d.cmd, 0x10000, d.times, d.marks.to_u64())
+    d.marks += 1
+    d.marks - 1
+}
+/// Milliseconds between marks `a` and `b` of the last list.
+pub fn Dev.between(mut d: Dev, a: u32, b: u32) -> f64 needs { std.Unsafe, Sys, Call } {
+    let p = d.m.zeros(16)
+    let _ = Call.c8(d.fun("vkGetQueryPoolResults"), d.dev, d.times, a.to_u64(), 1, 8, p, 8, 1 | 2)
+    let _ = Call.c8(d.fun("vkGetQueryPoolResults"), d.dev, d.times, b.to_u64(), 1, 8, p + 8, 8, 1 | 2)
+    (peek64(p + 8) - peek64(p)).to_f64() / 1e6
+}

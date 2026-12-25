@@ -1,0 +1,25 @@
+// shade rgen|call|comp|crew|web OUT.glsl ENTRY[,ENTRY...] FILE.blood...
+// Writes the functions ENTRY and everything they need as GLSL. For the desktop it is a whole program that runs the first ENTRY for every pixel (`crew`: once for every 32 workers, which share matrices; `call`: for every question from another program), for the web a piece to put into a shader.
+namespace shade
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let a = std.os.args()
+    if a.len() < 4 { std.sys.Stdio.eprintln("shade rgen|call|comp|web OUT ENTRY[,ENTRY] FILE..."); return 2 }
+    let t = Tr { to: if a[0] == "web" { Out.Web } else { Out.Desk } }
+    let es = a[2].split(",")
+    try {
+        for i in 3..a.len() { t.add(a[i], std.sys.Fs.read_text(a[i])?)? }
+        if a[0] != "web" { t.needs("Shot")?; t.needs("View")? }
+        // the slot through which a ray program and the program of a material talk
+        if a[0] == "rgen" || a[0] == "call" { t.needs("Ask")?; t.decl.push("layout(location = 0) ${if a[0] == "call" { "callableDataInEXT" } else { "callableDataEXT" }} Ask asked;") }
+        for e in es { t.fun(e)? }
+    } catch {
+        Bad { why, file, line } => { std.sys.Stdio.eprintln("${if file < t.files.len().to_u32() { t.files[file.to_u64()] } else { "?" }}:$line: $why"); return 1 }
+        _ => ?
+    }
+    let s = head(a[0])
+    for d in t.decl { s.push(d); s.push("\n") }
+    s.push(tail(a[0], es[0]))
+    std.sys.Fs.write_atomic(a[1], s)?
+    0
+}

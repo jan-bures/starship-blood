@@ -1,0 +1,3 @@
+// Stands in for the materials of a film shot, which tools/nodes.py writes, when a scene has only plain ones.
+namespace sh
+pub fn solid_up(fam: u32, c: Ctx, at: u32) -> f32 { 1.0 }

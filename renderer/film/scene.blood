@@ -1,0 +1,281 @@
+// Brings a scene onto the card and draws pictures of it.
+namespace film
+
+/// Lists of the shared structures on their way to the card.
+extern service Lay {
+    fn bodies(to: u64, @ptr xs: [sh.Body], n: u64) -> u64 = "memcpy";
+    fn views(to: u64, @ptr xs: [sh.View], n: u64) -> u64 = "memcpy";
+    fn shots(to: u64, @ptr xs: [sh.Shot], n: u64) -> u64 = "memcpy";
+}
+pub struct Stage {
+    pub d: vk.Dev
+    pub star: Star
+    verts: vk.Buf
+    tris: vk.Buf
+    mats: vk.Buf
+    nums: vk.Buf
+    lamps: vk.Buf
+    owns: vk.Buf
+    skins: vk.Buf
+    whose: vk.Buf
+    ntris: u32
+    own_last: Vec<u8> = []
+    /// Bodies at every moment, for the programs and for the trees: here and on the card.
+    bodies: (vk.Buf, vk.Buf)
+    places: (vk.Buf, vk.Buf)
+    views: vk.Buf
+    tops: Vec<vk.Tree>
+    work: vk.Buf
+    trees: Vec<vk.Tree>
+    paint: vk.Buf
+    pub shot: vk.Buf
+    pub sums: vk.Buf
+    pub marks: vk.Buf
+    pub back: vk.Buf
+    pub wide: u32
+    pub high: u32
+    f: Frame
+    nviews: u32 = 1
+    /// Bounces, limit for single bright dots (0 = none), how scattered a turn has to be for blurring mirrors after it (0 = never), ways of the light from one point that the camera sees.
+    pub depth: u32 = 12
+    pub limit: f32 = 0.0
+    pub blur: f32 = 0.0
+    /// How many samples of a pixel share one evaluation of a pattern.
+    pub hold: u32 = 1
+    pub split: u32 = 1
+    pub seed: u32 = 1
+    /// Light by distance, and what effects.blood adds: numbers of the air and the cloud that shades from the sun.
+    pub layers: vk.Buf
+    pub air: u64 = 0
+    pub shade: u32 = 0
+}
+
+/// Sends bytes over to a new buffer on the card.
+fn ship(mut d: vk.Dev, b: [u8]) -> vk.Buf needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {
+    let s = d.buf(b.len(), .Send)?
+    let _ = vk.Sys.put8(s.map, b, b.len())
+    let r = d.buf(b.len(), .Card)?
+    d.begin()?
+    d.send(s, 0, r, 0, std.num.max(b.len(), 4) / 4 * 4)
+    d.finish()?
+    d.drop(s)
+    r
+}
+pub fn picture(mut d: vk.Dev, w: u32, h: u32, format: u32, bytes: [u8], small: bool, edge: u32) -> u32 needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {
+    let s = d.buf(bytes.len(), .Send)?
+    let _ = vk.Sys.put8(s.map, bytes, bytes.len())
+    let i = d.picture(w, h, format, s, small, edge)?
+    d.drop(s)
+    i
+}
+/// Directional reflection of rough mirrors, 32 views by 32 roughnesses.
+fn mirror_picture() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(32 * 32 * 8)
+    for r in 0..32u32 { for v in 0..32u32 {
+        let k = r.to_f32() / 31.0
+        let q = sh.mirror_sum(std.num.max(v.to_f32() / 31.0, 0.01f32), std.num.max(k * k, 0.001f32), 1024)
+        b.push_u32_le(std.f32.to_bits(sh.x2(q)))
+        b.push_u32_le(std.f32.to_bits(sh.y2(q)))
+    } }
+    std.bytes.Bytes.into_vec(move b)
+}
+/// Places of samples in the pixel filter of Blackman and Harris, 1.5 pixels to each side: where the sum of its weight reaches 0 ... 1.
+fn filter_picture() -> Vec<u8> {
+    let sum: Vec<f64> = [0.0]
+    let n: u64 = 8192
+    for i in 0..n {
+        let a = 6.283185307179586 * (i.to_f64() + 0.5) / n.to_f64()
+        sum.push(sum[i] + 0.35875 - 0.48829 * std.f64.cos(a) + 0.14128 * std.f64.cos(2.0 * a) - 0.01168 * std.f64.cos(3.0 * a))
+    }
+    let b = std.bytes.Bytes.with_capacity(2048)
+    let k: u64 = 0
+    for i in 0..512u64 {
+        let want = sum[n] * i.to_f64() / 511.0
+        while k + 1 < n && sum[k + 1] < want { k += 1 }
+        let t = std.num.min(std.num.max((want - sum[k]) / (sum[k + 1] - sum[k]), 0.0f64), 1.0)
+        b.push_u32_le(std.f32.to_bits((((k.to_f64() + t) / n.to_f64() - 0.5) * 3.0).to_f32()))
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `moments`: into how many the exposure is cut for blur of what moves.
+pub fn Stage.new(move d: vk.Dev, move s: Star, wide: u32, high: u32, moments: u32) -> Stage needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error, image.Error } {
+    let none: Vec<u8> = Vec.filled(s.sky_w.to_u64() * s.sky_h.to_u64() * 4, 0)
+    let _ = picture(mut d, s.sky_w, s.sky_h, 123, none, false, 0)?
+    let _ = picture(mut d, 32, 32, 103, mirror_picture(), false, 2)?
+    let _ = picture(mut d, 512, 1, 100, filter_picture(), false, 2)?
+    for (colour, a, n) in s.pics {
+        let p = image.decode(s.b[a..a + n], image.Caps { max_pixels: 100_000_000 })?
+        let _ = picture(mut d, p.w, p.h, if colour { 43 } else { 37 }, p.pixels, true, 0)?
+    }
+    let verts = ship(mut d, s.part("VERT"))?
+    let tb = s.part("TRIS")
+    let tris = ship(mut d, tb)?
+    let mats = ship(mut d, s.part("MATS"))?
+    let nums = ship(mut d, s.part("NUMS"))?
+    // the trees want their triples without gaps, and only while they are built
+    let nt = tb.len() / 16
+    let tight = std.bytes.Bytes.with_capacity(nt * 12)
+    for i in 0..nt { for k in 0..3u64 { tight.push_u32_le(std.bytes.load_u32_le(tb, i * 16 + k * 4)) } }
+    let triples = ship(mut d, std.bytes.Bytes.into_vec(move tight))?
+    let trees: Vec<vk.Tree> = []
+    let ps = s.part("PART")
+    for i in 0..ps.len() / 16 {
+        let q = [std.bytes.load_u32_le(ps, i * 16), std.bytes.load_u32_le(ps, i * 16 + 4), std.bytes.load_u32_le(ps, i * 16 + 8), std.bytes.load_u32_le(ps, i * 16 + 12)]
+        trees.push(d.tree(vk.Shape { corners: verts.at, step: 28, count: q[0] + q[1], triples: triples.at + q[2].to_u64() * 12, tris: q[3] })?)
+    }
+    d.drop(triples)
+    let skins = d.buf(nt * 16, .Card)?
+    let info = s.part("BODY")
+    let first: Vec<u32> = Vec.filled(ps.len() / 16, 0)
+    for k in 0..s.bodies { let i = s.bodies - 1 - k; first[std.bytes.load_u32_le(info, i * 16).to_u64()] = i.to_u32() }
+    let wb = std.bytes.Bytes.with_capacity(nt * 4)
+    for i in 0..ps.len() / 16 { for _ in 0..std.bytes.load_u32_le(ps, i * 16 + 12) { wb.push_u32_le(first[i]) } }
+    let whose = ship(mut d, std.bytes.Bytes.into_vec(move wb))?
+    let n = s.bodies * moments.to_u64()
+    let bodies = (d.buf(n * 64, .Send)?, d.buf(n * 64, .Card)?)
+    let places = (d.buf(n * 64, .Send)?, d.buf(n * 64, .Card)?)
+    let tops: Vec<vk.Tree> = []
+    let (t0, work) = d.top(places.1.at, s.bodies.to_u32())?
+    tops.push(t0)
+    for _ in 1..moments { let (t, w) = d.top(places.1.at, s.bodies.to_u32())?; d.drop(w); tops.push(t) }
+    let px = wide.to_u64() * high.to_u64()
+    let lamps = d.buf(64 * 32 * moments.to_u64(), .Send)?
+    let owns = d.buf(s.bodies * 16, .Send)?
+    let views = d.buf(moments.to_u64() * 64, .Send)?
+    let paint = d.buf(s.sky_w.to_u64() * s.sky_h.to_u64() * 4, .Send)?
+    let shot = d.buf(std.mem.size_of<sh.Shot>(), .Send)?
+    let layers = d.buf(px * 40, .Card)?
+    let sums = d.buf(px * 16, .Card)?
+    let marks = d.buf(px * 40, .Card)?
+    let back = d.buf(px * 40, .Fetch)?
+    let f = s.frame(0)
+    Stage { d, star: s, verts, tris, mats, nums, lamps, owns, skins, whose, ntris: nt.to_u32(), bodies, places, views, tops, work, trees, paint, shot, sums, marks, back, wide, high, f, layers }
+}
+fn mid(a: [f32; 12], b: [f32; 12], t: f32) -> [f32; 12] { let r: [f32; 12] = [0.0; 12]; for i in 0..12u64 { r[i] = a[i] + (b[i] - a[i]) * t }; r }
+fn view_of(c: Cam, tree: u64, wide: u32, high: u32) -> sh.View {
+    let t = std.f32.tan(c.fov * 0.00872664626)
+    let k = t * wide.to_f32() / high.to_f32()
+    let m = c.m
+    sh.View { tlas: tree, ex: m[3], ey: m[7], ez: m[11], rx: m[0] * k, ry: m[4] * k, rz: m[8] * k, ux: m[1] * t, uy: m[5] * t, uz: m[9] * t, fx: -m[2], fy: -m[6], fz: -m[10], cone: 2.0 * t / high.to_f32(), pad: 0.0 }
+}
+/// Puts everything where it is in frame `i` and builds the trees for it. Returns milliseconds on the card.
+pub fn Stage.set(mut s: Stage, i: u64) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let f = s.star.frame(i)
+    let n = s.star.bodies
+    let still = f.cam[0].m == f.cam[1].m && s.star.b[f.open..f.open + n * 48] == s.star.b[f.shut..f.shut + n * 48]
+    s.nviews = if still { 1 } else { s.tops.len().to_u32() }
+    let info = s.star.part("BODY")
+    let parts = s.star.part("PART")
+    let bs: Vec<sh.Body> = Vec.with_capacity(n * s.nviews.to_u64())
+    let vs: Vec<sh.View> = []
+    let w = vk.Mem.on(s.places.0.map, s.places.0.size)
+    for v in 0..s.nviews.to_u64() {
+        let t = (v.to_f32() + 0.5) / s.nviews.to_f32()
+        vs.push(view_of(Cam { m: mid(f.cam[0].m, f.cam[1].m, t), fov: f.cam[0].fov + (f.cam[1].fov - f.cam[0].fov) * t }, s.tops[v].at, s.wide, s.high))
+        for k in 0..n {
+            let q: [f32; 12] = [0.0; 12]
+            for j in 0..12u64 { let a = s.star.f(f.open + k * 48 + j * 4); let b = s.star.f(f.shut + k * 48 + j * 4); q[j] = a + (b - a) * t; w.f(q[j]) }
+            let part = std.bytes.load_u32_le(info, k * 16).to_u64()
+            w.u(0xff000000)
+            w.u(if std.bytes.load_u32_le(info, k * 16 + 4) != 0 { 0x08000000 } else { 0 })
+            w.q(s.trees[part].at)
+            bs.push(sh.Body {
+                ax: q[0], ay: q[1], az: q[2], aw: q[3], bx: q[4], by: q[5], bz: q[6], bw: q[7], cx: q[8], cy: q[9], cz: q[10], cw: q[11]
+                first: std.bytes.load_u32_le(parts, part * 16 + 8), own: k.to_u32(), random: std.f32.from_bits(std.bytes.load_u32_le(info, k * 16 + 8)), index: std.f32.from_bits(std.bytes.load_u32_le(info, k * 16 + 12))
+            })
+        }
+    }
+    let size = bs.len() * 64
+    let _ = Lay.bodies(s.bodies.0.map, bs, size)
+    let _ = Lay.views(s.views.map, vs, vs.len() * 64)
+    let _ = vk.Sys.put8(s.owns.map, s.star.b[f.own..f.own + n * 16], n * 16)
+    let l = vk.Mem.on(s.lamps.map, s.lamps.size)
+    for v in 0..s.nviews.to_u64() { for k in 0..f.nlamps.to_u64() * 8 {
+        let (a, b) = (s.star.f(f.lamps.0 + k * 4), s.star.f(f.lamps.1 + k * 4))
+        l.f(a + (b - a) * (v.to_f32() + 0.5) / s.nviews.to_f32())
+    } }
+    let sky = s.star.sky(i)
+    let _ = vk.Sys.put32(s.paint.map, sky, sky.len() * 4)
+    s.d.begin()?
+    let a = s.d.mark()
+    s.d.repaint(0, s.paint)
+    s.d.send(s.bodies.0, 0, s.bodies.1, 0, size)
+    s.d.send(s.places.0, 0, s.places.1, 0, size)
+    s.d.barrier()
+    for v in 0..s.nviews.to_u64() { s.d.order_top(s.tops[v], s.work, s.places.1.at + v * n * 64, n.to_u32()) }
+    let b = s.d.mark()
+    s.d.finish()?
+    s.f = f
+    s.d.between(a, b)
+}
+pub fn Stage.shot_of(s: Stage, first: u32, count: u32) -> sh.Shot {
+    // one less the cosine, without losing its digits
+    let q = std.f32.sin(s.f.half * 0.00872664626)
+    sh.Shot {
+        views: s.views.at, verts: s.verts.at, tris: s.tris.at, mats: s.mats.at, bodies: s.bodies.1.at, lamps: s.lamps.at, owns: s.owns.at, nums: s.nums.at, skins: s.skins.at, whose: s.whose.at, sums: s.sums.at, marks: s.marks.at
+        sx: s.f.sun[0], sy: s.f.sun[1], sz: s.f.sun[2], sh: 2.0 * q * q, sr: s.f.light[0], sg: s.f.light[1], sb: s.f.light[2], sky: 1.0
+        wide: s.wide, high: s.high, first, count, depth: s.depth, nlamps: s.f.nlamps, nviews: s.nviews, nbodies: s.star.bodies.to_u32(), limit: s.limit, blur: s.blur, hold: s.hold, split: s.split, seed: s.seed, ntris: s.ntris
+        layers: s.layers.at, air: s.air, shade: s.shade, deep: count
+        ..sh.shot()
+    }
+}
+/// Averages the materials over all triangles, if they changed since the last time.
+pub fn Stage.bake(mut s: Stage, p: vk.Prog) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    if p.calls == 0 { return 0.0 }
+    let own = s.star.b[s.f.own..s.f.own + s.star.bodies * 16].to_vec()
+    if own == s.own_last { return 0.0 }
+    let q = s.shot_of(0, 1)
+    q.split = 4
+    q.seed = 5
+    s.own_last = own
+    let _ = Lay.shots(s.shot.map, [q], std.mem.size_of<sh.Shot>())
+    s.d.begin()?
+    let a = s.d.mark()
+    s.d.run(p, [(s.shot.at & 0xffffffff).to_u32(), (s.shot.at >> 32).to_u32()], 4096, (s.ntris + 4095) / 4096)
+    s.d.barrier()
+    let b = s.d.mark()
+    s.d.finish()?
+    s.d.between(a, b)
+}
+/// Traces `count` samples per pixel, at most `step` in one go so that the system stays usable; returns milliseconds on the card.
+pub fn Stage.trace(mut s: Stage, p: vk.Prog, count: u32, step: u32) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let done: u32 = 0
+    let ms: f64 = 0.0
+    while done < count {
+        let n = std.num.min(step, count - done)
+        let _ = Lay.shots(s.shot.map, [s.shot_of(done, n)], std.mem.size_of<sh.Shot>())
+        s.d.begin()?
+        let a = s.d.mark()
+        s.d.run(p, [(s.shot.at & 0xffffffff).to_u32(), (s.shot.at >> 32).to_u32()], s.wide, s.high)
+        s.d.barrier()
+        let b = s.d.mark()
+        s.d.finish()?
+        ms += s.d.between(a, b)
+        done += n
+    }
+    ms
+}
+/// A buffer of the card as it is, `each` bytes per pixel.
+pub fn Stage.raw(mut s: Stage, b: vk.Buf, each: u64) -> Vec<u8> needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {
+    let n = s.wide.to_u64() * s.high.to_u64() * each
+    s.d.begin()?
+    s.d.send(b, 0, s.back, 0, n)
+    s.d.finish()?
+    let r: Vec<u8> = Vec.filled(n, 0)
+    let _ = vk.Sys.get8(mut r, s.back.map, n)
+    r
+}
+/// The light of every pixel as three numbers, first row on top.
+pub fn Stage.fetch(mut s: Stage, light: vk.Buf, count: u32) -> Vec<f32> needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {
+    let px = s.wide.to_u64() * s.high.to_u64()
+    s.d.begin()?
+    s.d.send(light, 0, s.back, 0, px * 16)
+    s.d.finish()?
+    let raw: Vec<f32> = Vec.filled(px * 4, 0.0)
+    let _ = vk.Sys.get_f32(mut raw, s.back.map, px * 16)
+    let o: Vec<f32> = Vec.with_capacity(px * 3)
+    let k = 1.0 / count.to_f32()
+    for i in 0..px { o.push(raw[i * 4] * k); o.push(raw[i * 4 + 1] * k); o.push(raw[i * 4 + 2] * k) }
+    o
+}

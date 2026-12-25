@@ -1,0 +1,169 @@
+// Takes the noise out of the traced light: runs the network of core/net.blood with what tools/learn.py learned.
+namespace film
+
+struct Known { b: vk.Buf, ins: u32, outs: u32 }
+const NET: [str; 10] = ["net_meter", "net_see", "net_fold", "net_pool", "net_layer", "net_tell", "net_mean", "net_done", "net_grow", "net_last"]
+pub struct Cleaner {
+    progs: Vec<vk.Prog>
+    layers: Vec<Known>
+    /// Groups of four numbers in each of the five sizes.
+    g: [u32; 5]
+    shots: vk.Buf
+    met: vk.Buf
+    see: vk.Buf
+    fold: vk.Buf
+    /// On the way down: each size, and its smaller copy; on the way up.
+    down: Vec<vk.Buf>
+    pool: Vec<vk.Buf>
+    up: Vec<vk.Buf>
+    grown: Vec<vk.Buf>
+    last: vk.Buf
+    told: vk.Buf
+    mean: (vk.Buf, vk.Buf)
+    pub light: vk.Buf
+    wide: u32
+    high: u32
+    /// Milliseconds on the card for network and averages.
+    pub ms: [f64; 2] = [0.0; 2]
+}
+/// A number with 16 bits.
+fn thin(b: u32) -> u32 {
+    let sign = (b >> 16) & 0x8000
+    let e = ((b >> 23) & 255).to_i32() - 112
+    let m = b & 0x7fffff
+    if e >= 31 { return sign | 0x7bff }
+    if e > 0 { return sign + (((e.to_u32() << 23) | m) + 0x1000 >> 13) }
+    if e < -10 { return sign }
+    let s = (14 - e).to_u32()
+    sign + (((m | 0x800000) + (1 << (s - 1))) >> s)
+}
+/// Layer with 3 by 3 (or 1 by 1) neighbours: blocks of 16 by 16 numbers (in, out) for neighbour, block in, block out, as net_layer reads them; then what is added, as blocks with 16 equal rows.
+fn knowledge(mut d: vk.Dev, b: [u8], mut at: u64, ins: u32, outs: u32, side: u64) -> Known needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {
+    let (i, o) = (ins.to_u64(), outs.to_u64())
+    let (gi, go) = ((i + 15) / 16, (o + 15) / 16)
+    if std.bytes.load_u32_le(b, at).to_u64() != i * o * side * side { fail vk.Error { what: "the network file does not fit", code: ins.to_i32() } }
+    let first = at + 4
+    let more = first + i * o * side * side * 4
+    let r = std.bytes.Bytes.with_capacity((side * side * gi * go + go) * 512)
+    for t in 0..side * side { for q in 0..gi { for p in 0..go { for x in 0..16u64 { for y in 0..16u64 {
+        let (a, c) = (p * 16 + y, q * 16 + x)
+        r.push_u16_le(if a < o && c < i { thin(std.bytes.load_u32_le(b, first + ((a * i + c) * side * side + t) * 4)).to_u16() } else { 0 })
+    } } } } }
+    for p in 0..go { for x in 0..16u64 { for y in 0..16u64 { let a = p * 16 + y; r.push_u16_le(if a < o { thin(std.bytes.load_u32_le(b, more + 4 + a * 4)).to_u16() } else { 0 }) } } }
+    at = more + 4 + o * 4
+    Known { b: ship(mut d, std.bytes.Bytes.into_vec(move r))?, ins: gi.to_u32(), outs: go.to_u32() }
+}
+pub fn Cleaner.new(mut s: Stage, b: [u8]) -> Cleaner needs { std.Unsafe, std.sys.Fs, vk.Sys, vk.Call } fails { vk.Error, std.sys.IoError } {
+    let progs: Vec<vk.Prog> = []
+    for n in NET { progs.push(s.d.compute(std.sys.Fs.read("gen/$n.spv")?, [])?) }
+    let w = std.bytes.load_u32_le(b, 4)
+    let c: [u32; 5] = [w, w * 3 / 2, w * 2, w * 5 / 2, w * 3]
+    let at: u64 = 16
+    let ls: Vec<Known> = [knowledge(mut s.d, b, mut at, 64, c[0], 3)?]
+    for i in 0..4u64 { ls.push(knowledge(mut s.d, b, mut at, c[i], c[i + 1], 3)?) }
+    ls.push(knowledge(mut s.d, b, mut at, c[4], c[4], 3)?)
+    for i in 0..4u64 { ls.push(knowledge(mut s.d, b, mut at, c[i + 1] + c[i], c[i], 3)?) }
+    ls.push(knowledge(mut s.d, b, mut at, c[0], 64, 3)?)
+    ls.push(knowledge(mut s.d, b, mut at, 32, 45, 1)?)
+    let (wide, high) = ((s.wide + 31) / 32 * 32, (s.high + 31) / 32 * 32)
+    if wide != s.wide { fail vk.Error { what: "the width has to be a multiple of 32", code: 0 } }
+    let px = wide.to_u64() * high.to_u64()
+    let g: [u32; 5] = [c[0] / 4, c[1] / 4, c[2] / 4, c[3] / 4, c[4] / 4]
+    let down: Vec<vk.Buf> = []
+    let pool: Vec<vk.Buf> = []
+    let up: Vec<vk.Buf> = []
+    let grown: Vec<vk.Buf> = []
+    let room: [u64; 5] = [inner(wide, high, 1), inner(wide, high, 2), inner(wide, high, 3), inner(wide, high, 4), inner(wide, high, 5)]
+    for i in 0..5u64 {
+        down.push(s.d.buf(room[i] * g[i].to_u64() * 8, .Card)?)
+        up.push(s.d.buf(room[i] * g[i].to_u64() * 8, .Card)?)
+        if i < 4 { pool.push(s.d.buf(room[i + 1] * g[i].to_u64() * 8, .Card)?); grown.push(s.d.buf(room[i] * (g[i] + g[i + 1]).to_u64() * 8, .Card)?) }
+    }
+    let (fold, last) = (s.d.buf(room[0] * 128, .Card)?, s.d.buf(room[0] * 128, .Card)?)
+    // the empty pixels at the ends of the rows stay as they are now
+    s.d.begin()?
+    for b in down { s.d.fill(b, 0) }
+    for b in pool { s.d.fill(b, 0) }
+    for b in up { s.d.fill(b, 0) }
+    for b in grown { s.d.fill(b, 0) }
+    s.d.fill(fold, 0)
+    s.d.fill(last, 0)
+    s.d.finish()?
+    Cleaner {
+        progs, layers: ls, g, wide, high, down, pool, up, grown, fold, last
+        shots: s.d.buf(64 * 512, .Send)?, met: s.d.buf(px / 256 * 16 + 65536, .Card)?, see: s.d.buf(px * 32, .Card)?,
+        told: s.d.buf(px * 96, .Card)?, mean: (s.d.buf(px * 16, .Card)?, s.d.buf(px * 16, .Card)?), light: s.d.buf(px * 16, .Card)?
+    }
+}
+/// Room of a picture inside the network that is `1 << k` times smaller.
+fn inner(w: u32, h: u32, k: u32) -> u64 { ((w >> k) + 2).to_u64() * (h >> k).to_u64() }
+fn Cleaner.order(c: Cleaner, mut s: Stage, mut i: u64, p: u64, q: sh.Shot) needs { std.Unsafe, vk.Sys, vk.Call, Lay } {
+    let at = i * 512
+    i += 1
+    let _ = Lay.shots(c.shots.map + at, [q], std.mem.size_of<sh.Shot>())
+    let a = c.shots.at + at
+    // the programs with matrices work on 16 pixels of a row at a time
+    let (w, h) = if p == 4 || p == 5 { ((q.wide + 15) / 16 * 8, q.high * 8) } else { (q.wide, q.high) }
+    s.d.run(c.progs[p], [(a & 0xffffffff).to_u32(), (a >> 32).to_u32()], w, h)
+    s.d.barrier()
+}
+/// Light of `count` ways per pixel without its noise, in `c.light` with the share of surfaces as the fourth number.
+pub fn Cleaner.run(mut c: Cleaner, mut s: Stage, count: u32) needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let q = s.shot_of(0, count)
+    q.v0 = s.wide
+    q.v1 = s.high
+    // pixels of the picture as the network has it
+    q.v2 = c.wide * c.high
+    let i: u64 = 0
+    let (mw, mh) = ((s.wide + 15) / 16, (s.high + 15) / 16)
+    s.d.begin()?
+    c.order(mut s, mut i, 0, sh.Shot { wide: mw, high: mh, dst: c.met.at, ..q })
+    s.d.send(c.met, 0, s.back, 0, mw.to_u64() * mh.to_u64() * 16)
+    s.d.finish()?
+    let met: Vec<f32> = Vec.filled(mw.to_u64() * mh.to_u64() * 4, 0.0)
+    let _ = vk.Sys.get_f32(mut met, s.back.map, mw.to_u64() * mh.to_u64() * 16)
+    let (sum, n) = (0.0f64, 0.0f64)
+    for k in 0..met.len() / 4 { sum += met[k * 4].to_f64(); n += met[k * 4 + 1].to_f64() }
+    let e = if n > 0.0 { (0.3 / std.f64.exp(sum / n)).to_f32() } else { 1.0f32 }
+    // for the network `limit` is its brightness
+    q.limit = e
+    s.d.begin()?
+    let a = s.d.mark()
+    c.order(mut s, mut i, 1, sh.Shot { high: c.high, dst: c.see.at, veils: c.mean.0.at, ..q })
+    let (w, h) = (c.wide / 2, c.high / 2)
+    c.order(mut s, mut i, 2, sh.Shot { wide: w, high: h, layers: c.see.at, dst: c.fold.at, ..q })
+    c.layer(mut s, mut i, 0, q, w, h, c.fold.at, 0, c.down[0].at)
+    for k in 0..4u64 {
+        let (x, y) = (w >> (k + 1).to_u32(), h >> (k + 1).to_u32())
+        c.order(mut s, mut i, 3, sh.Shot { wide: x, high: y, v0: c.g[k], layers: c.down[k].at, dst: c.pool[k].at, ..q })
+        c.layer(mut s, mut i, 1 + k, q, x, y, c.pool[k].at, 0, c.down[k + 1].at)
+    }
+    c.layer(mut s, mut i, 5, q, w >> 4, h >> 4, c.down[4].at, 0, c.up[4].at)
+    for j in 0..4u64 {
+        let k = 3 - j
+        c.layer(mut s, mut i, 6 + k, q, w >> k.to_u32(), h >> k.to_u32(), c.up[k + 1].at, c.down[k].at, c.up[k].at)
+    }
+    c.layer(mut s, mut i, 10, q, w, h, c.up[0].at, 0, c.last.at)
+    c.order(mut s, mut i, 5, sh.Shot { high: c.high, layers: c.last.at, veils: c.see.at, part: c.layers[11].b.at, dst: c.told.at, ..q })
+    let b = s.d.mark()
+    let from = c.mean.0.at
+    let to = c.mean.1.at
+    for k in 0..5u32 {
+        c.order(mut s, mut i, 6, sh.Shot { high: c.high, layers: c.told.at, veils: from, dst: to, v0: sh.REACH[k.to_u64()], v1: k, ..q })
+        let was = from
+        from = to
+        to = was
+    }
+    c.order(mut s, mut i, 9, sh.Shot { high: c.high, layers: c.told.at, veils: from, dst: to, ..q })
+    c.order(mut s, mut i, 7, sh.Shot { layers: c.told.at, veils: to, dst: c.light.at, ..q })
+    let z = s.d.mark()
+    s.d.finish()?
+    c.ms = [s.d.between(a, b), s.d.between(b, z)]
+}
+/// With `two`, `one` is half as large and `two` belongs to it as further numbers.
+fn Cleaner.layer(c: Cleaner, mut s: Stage, mut i: u64, k: u64, q: sh.Shot, w: u32, h: u32, one: u64, two: u64, to: u64) needs { std.Unsafe, vk.Sys, vk.Call, Lay } {
+    let l = c.layers[k]
+    let from = one
+    if two != 0 { from = c.grown[k - 6].at; c.order(mut s, mut i, 8, sh.Shot { wide: w, high: h, v0: c.g[k - 5], v1: c.g[k - 6], layers: one, veils: two, dst: from, ..q }) }
+    c.order(mut s, mut i, 4, sh.Shot { wide: w, high: h, v0: l.ins, v1: l.outs, part: l.b.at, layers: from, dst: to, ..q })
+}

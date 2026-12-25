@@ -1,0 +1,204 @@
+// What lies in the memory of the card, in the same layout for the program that fills it. Every part is 4 or 8 bytes wide.
+namespace sh
+
+@repr(C) @derive(Copy) pub struct Vert { pub px: f32, pub py: f32, pub pz: f32, pub n: u32, pub u: f32, pub v: f32, pub c: u32 }
+@repr(C) @derive(Copy) pub struct Tri { pub a: u32, pub b: u32, pub c: u32, pub m: u32 }
+/// Colour, roughness, metal, own light. `tc`, `to`: places of the pictures for colour and for roughness and metal, 0 for none.
+/// `fam` above 0: a program from the film that finds all of this out, with its numbers from `at` on.
+@repr(C) @derive(Copy) pub struct Mat {
+    pub r: f32, pub g: f32, pub b: f32, pub rough: f32
+    pub er: f32, pub eg: f32, pub eb: f32, pub metal: f32
+    pub tc: u32, pub to: u32, pub fam: u32, pub at: u32
+}
+/// Where a body stands (rows of the matrix from its own space to the scene), its first triangle and two numbers of its own.
+@repr(C) @derive(Copy) pub struct Body {
+    pub ax: f32, pub ay: f32, pub az: f32, pub aw: f32
+    pub bx: f32, pub by: f32, pub bz: f32, pub bw: f32
+    pub cx: f32, pub cy: f32, pub cz: f32, pub cw: f32
+    pub first: u32, pub own: u32, pub random: f32, pub index: f32
+}
+/// Values that a film changes for a body while it runs: frost, soot, heat, time.
+@repr(C) @derive(Copy) pub struct Own { pub a: f32, pub b: f32, pub c: f32, pub d: f32 }
+/// What a material looks like on average over a triangle: for light that comes from there over other surfaces.
+@repr(C) @derive(Copy) pub struct Skin { pub base: u32, pub kind: u32, pub glow: u32, pub pad: u32 }
+/// Glowing ball that no camera sees.
+@repr(C) @derive(Copy) pub struct Lamp { pub x: f32, pub y: f32, pub z: f32, pub rad: f32, pub r: f32, pub g: f32, pub b: f32, pub pull: f32 }
+/// The camera and the tree of all bodies at one moment of the exposure. Vectors to the right and up reach the edge of the picture.
+@repr(C) @derive(Copy) pub struct View {
+    pub tlas: u64
+    pub ex: f32, pub ey: f32, pub ez: f32
+    pub rx: f32, pub ry: f32, pub rz: f32
+    pub ux: f32, pub uy: f32, pub uz: f32
+    pub fx: f32, pub fy: f32, pub fz: f32
+    pub cone: f32, pub pad: f32
+}
+/// One picture: sun, sizes and where everything lies.
+@repr(C) @derive(Copy) pub struct Shot {
+    pub views: u64, pub verts: u64, pub tris: u64, pub mats: u64, pub bodies: u64, pub lamps: u64, pub owns: u64, pub nums: u64, pub skins: u64, pub whose: u64, pub sums: u64, pub marks: u64
+    pub sx: f32, pub sy: f32, pub sz: f32, pub sh: f32
+    pub sr: f32, pub sg: f32, pub sb: f32, pub sky: f32
+    pub wide: u32, pub high: u32, pub first: u32, pub count: u32
+    pub depth: u32, pub nlamps: u32, pub nviews: u32, pub nbodies: u32
+    /// Most that light over more than one surface may add; how many ways the light takes from one point that the camera sees.
+    pub limit: f32, pub split: u32, pub seed: u32, pub ntris: u32
+    /// Effects: numbers of the air and of the effect that is drawn now, layers and veils (see draw.blood), what programs write.
+    pub air: u64, pub part: u64, pub layers: u64, pub veils: u64, pub dst: u64
+    /// First picture of the air, bodies of numbers of the effect, the one that shades from the sun; round of `rounds`.
+    pub pics: u32, pub v0: u32, pub v1: u32, pub v2: u32, pub v3: u32, pub v4: u32, pub shade: u32, pub deep: u32
+    pub round: u32, pub rounds: u32, pub jit: f32, pub spare: u32
+    /// How scattered a turn of a path has to be for blurring mirrors after it.
+    pub blur: f32
+    /// How many samples of a pixel share one evaluation of a pattern.
+    pub hold: u32
+}
+/// Sums of a pixel over its samples: light, its square, and what the noise filter wants to know of the first surface; `part` counts the samples that met one.
+@repr(C) @derive(Copy) pub struct Sum { pub r: f32, pub g: f32, pub b: f32, pub q: f32 }
+@repr(C) @derive(Copy) pub struct Mark { pub r: f32, pub g: f32, pub b: f32, pub nx: f32, pub ny: f32, pub nz: f32, pub z: f32, pub part: f32, pub rough: f32, pub metal: f32 }
+
+//! as pc.F.v[0]
+pub fn shot() -> Shot { Shot { views: 0, verts: 0, tris: 0, mats: 0, bodies: 0, lamps: 0, owns: 0, nums: 0, skins: 0, whose: 0, sums: 0, marks: 0, sx: 0.0, sy: 0.0, sz: 1.0, sh: 0.0, sr: 0.0, sg: 0.0, sb: 0.0, sky: 1.0, wide: 1, high: 1, first: 0, count: 1, depth: 1, nlamps: 0, nviews: 1, nbodies: 0, limit: 0.0, split: 1, seed: 0, ntris: 0, air: 0, part: 0, layers: 0, veils: 0, dst: 0, pics: 0, v0: 0, v1: 0, v2: 0, v3: 0, v4: 0, shade: 0, deep: 1, round: 0, rounds: 1, jit: 0.0, spare: 0, blur: 0.0, hold: 1 } }
+//! read pc.F.v[0].views
+pub fn view_at(i: u32) -> View { View { tlas: 0, ex: 0.0, ey: 0.0, ez: 0.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 0.0, uz: 1.0, fx: 0.0, fy: 1.0, fz: 0.0, cone: 0.0, pad: 0.0 } }
+//! read pc.F.v[0].verts
+pub fn vert(i: u32) -> Vert { Vert { px: 0.0, py: 0.0, pz: 0.0, n: 0, u: 0.0, v: 0.0, c: 0 } }
+//! read pc.F.v[0].tris
+pub fn tri(i: u32) -> Tri { Tri { a: 0, b: 0, c: 0, m: 0 } }
+//! read pc.F.v[0].mats
+pub fn mat(i: u32) -> Mat { Mat { r: 0.0, g: 0.0, b: 0.0, rough: 0.0, er: 0.0, eg: 0.0, eb: 0.0, metal: 0.0, tc: 0, to: 0, fam: 0, at: 0 } }
+//! read pc.F.v[0].bodies
+fn body(i: u32) -> Body { Body { ax: 1.0, ay: 0.0, az: 0.0, aw: 0.0, bx: 0.0, by: 1.0, bz: 0.0, bw: 0.0, cx: 0.0, cy: 0.0, cz: 1.0, cw: 0.0, first: 0, own: 0, random: 0.0, index: 0.0 } }
+/// Body `i` at moment `now`.
+@inline pub fn body_at(i: u32, now: u32) -> Body { body(now * shot().nbodies + i) }
+@inline pub fn turn(b: Body, d: simd<f32, 4>) -> simd<f32, 4> { v3(b.ax * x(d) + b.ay * y(d) + b.az * z(d), b.bx * x(d) + b.by * y(d) + b.bz * z(d), b.cx * x(d) + b.cy * y(d) + b.cz * z(d)) }
+@inline pub fn put(b: Body, p: simd<f32, 4>) -> simd<f32, 4> { turn(b, p) + v3(b.aw, b.bw, b.cw) }
+//! read pc.F.v[0].lamps
+fn lamp(i: u32) -> Lamp { Lamp { x: 0.0, y: 0.0, z: 0.0, rad: 0.0, r: 0.0, g: 0.0, b: 0.0, pull: 0.0 } }
+/// Lamp `i` at moment `now`: lamps on a ship move with it.
+@inline pub fn lamp_at(i: u32, now: u32) -> Lamp { lamp(now * shot().nlamps + i) }
+//! read pc.F.v[0].owns
+pub fn own_at(i: u32) -> Own { Own { a: 0.0, b: 0.0, c: 0.0, d: 0.0 } }
+//! read pc.F.v[0].skins
+pub fn skin_at(i: u32) -> Skin { Skin { base: 0, kind: 0, glow: 0, pad: 0 } }
+//! write pc.F.v[0].skins
+pub fn put_skin(i: u32, s: Skin) { }
+/// A body that shows triangle `i`.
+//! read pc.F.v[0].whose
+pub fn whose(i: u32) -> u32 { 0 }
+//! read pc.F.v[0].nums
+pub fn num(i: u32) -> f32 { 0.0 }
+//! read pc.F.v[0].sums
+pub fn sum_at(i: u32) -> Sum { Sum { r: 0.0, g: 0.0, b: 0.0, q: 0.0 } }
+//! write pc.F.v[0].sums
+pub fn put_sum(i: u32, s: Sum) { }
+//! read pc.F.v[0].marks
+pub fn mark_at(i: u32) -> Mark { Mark { r: 0.0, g: 0.0, b: 0.0, nx: 0.0, ny: 0.0, nz: 0.0, z: 0.0, part: 0.0, rough: 0.0, metal: 0.0 } }
+//! write pc.F.v[0].marks
+pub fn put_mark(i: u32, s: Mark) { }
+
+/// Picture number `i` at `p`; `lod` counts levels from the finest.
+//! as textureLod(tex[nonuniformEXT(#0)], #1, #2).rgb
+pub fn pick(i: u32, p: simd<f32, 2>, lod: f32) -> simd<f32, 4> { v3(0.0, 0.0, 0.0) }
+//! as float(textureSize(tex[nonuniformEXT(#0)], 0).x)
+pub fn width(i: u32) -> f32 { 1.0 }
+/// Light of the sky without the sun.
+//! as textureLod(tex[0], vec2(atan(#0.x, #0.y) * IPI * .5 + .5, acos(clamp(#0.z, -1., 1.)) * IPI), 0.).rgb
+pub fn sky(d: simd<f32, 4>) -> simd<f32, 4> { v3(0.0, 0.0, 0.0) }
+/// The same by turn and height as the pictures of the film have them.
+//! as textureLod(tex[0], vec2(1.25 - #0.x, 1. - #0.y), 0.).rgb
+pub fn sky_low(p: simd<f32, 2>) -> simd<f32, 4> { v3(0.0, 0.0, 0.0) }
+//! as textureLod(tex[#0], #1, #2)
+pub fn look(i: u32, p: simd<f32, 2>, lod: f32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+/// Average over a patch with the sides `dx` and `dy`.
+//! as textureGrad(tex[#0], #1, #2, #3)
+pub fn look_wide(i: u32, p: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+/// Size of the picture of the region.
+//! as vec2(textureSize(tex[pc.F.v[0].pics + 7u], 0))
+pub fn region_size() -> simd<f32, 2> { v2(1.0, 1.0) }
+/// Body of numbers `i` at `p`, 0 to 1 along each side.
+//! as textureLod(vol[#0], #1, 0.)
+pub fn vol(i: u32, p: simd<f32, 4>) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+/// Table of `mirror_sum`.
+//! as textureLod(tex[1], (vec2(#0, #1) * 31. + .5) / 32., 0.).rg
+pub fn mirror_table(nv: f32, rough: f32) -> simd<f32, 2> { v2(1.0, 0.0) }
+
+/// Where a ray ends; `t` is negative when it meets nothing.
+pub struct Hit { pub t: f32, pub u: f32, pub v: f32, pub body: u32, pub prim: u32 }
+//! uses solid
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(Buf_View(pc.F.v[0].views).v[now].tlas), gl_RayFlagsNoneEXT, 0xffu, o, 0., d, far_);
+//! raw   while (rayQueryProceedEXT(q)) if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT) { vec2 h = rayQueryGetIntersectionBarycentricsEXT(q, false);
+//! raw     if (solid(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), h.x, h.y, now, dice)) rayQueryConfirmIntersectionEXT(q); }
+//! raw   if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return Hit(-1., 0., 0., 0u, 0u);
+//! raw   vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, true);
+//! raw   return Hit(rayQueryGetIntersectionTEXT(q, true), b.x, b.y, uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)));
+pub fn cast(o: simd<f32, 4>, d: simd<f32, 4>, far: f32, now: u32, dice: u32) -> Hit { Hit { t: -1.0, u: 0.0, v: 0.0, body: 0, prim: 0 } }
+//! uses solid
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(Buf_View(pc.F.v[0].views).v[now].tlas), gl_RayFlagsTerminateOnFirstHitEXT, 0xffu, o, 0., d, far_);
+//! raw   while (rayQueryProceedEXT(q)) if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT) { vec2 h = rayQueryGetIntersectionBarycentricsEXT(q, false);
+//! raw     if (solid(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), h.x, h.y, now, dice)) rayQueryConfirmIntersectionEXT(q); }
+//! raw   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+pub fn free(o: simd<f32, 4>, d: simd<f32, 4>, far: f32, now: u32, dice: u32) -> bool { true }
+/// The same without looking for holes, for short ways.
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(Buf_View(pc.F.v[0].views).v[now].tlas), gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xffu, o, 0., d, far_);
+//! raw   while (rayQueryProceedEXT(q)) {}
+//! raw   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+pub fn clear(o: simd<f32, 4>, d: simd<f32, 4>, far: f32, now: u32) -> bool { true }
+/// Whether a surface with holes stops a ray here. Half open ones do it by chance.
+pub fn solid(b_: u32, prim: u32, u: f32, v: f32, now: u32, dice: u32) -> bool {
+    let b = body_at(b_, now)
+    let t = tri(b.first + prim)
+    let m = mat(t.m)
+    if m.fam == 0 { return true }
+    let v0 = vert(t.a)
+    let v1 = vert(t.b)
+    let v2_ = vert(t.c)
+    let k = 1.0 - u - v
+    let c = Ctx {
+        p: mul(v3(v0.px, v0.py, v0.pz), k) + mul(v3(v1.px, v1.py, v1.pz), u) + mul(v3(v2_.px, v2_.py, v2_.pz), v), n: v3(0.0, 0.0, 1.0)
+        uv: v3(v0.u * k + v1.u * u + v2_.u * v, v0.v * k + v1.v * u + v2_.v * v, 0.0), gu: v3(0.0, 0.0, 0.0), gv: v3(0.0, 0.0, 0.0), tint: unpack_tint(v0.c), own: own_at(b.own), random: b.random, index: b.index
+        size: 0.0, fine: 0.0, dice, body: b_, now, near: false
+    }
+    solid_up(m.fam, c, m.at) > unit(hash2(dice, prim))
+}
+
+/// Normal from two numbers of 16 bits on an octahedron.
+pub fn unpack_normal(c: u32) -> simd<f32, 4> {
+    let a = (c & 65535).to_f32() / 32767.5 - 1.0
+    let b = (c >> 16).to_f32() / 32767.5 - 1.0
+    let h = 1.0 - abs(a) - abs(b)
+    let t = max(-h, 0.0)
+    normalize(v3(a - side(a) * t, b - side(b) * t, h))
+}
+pub fn pack_normal(n: simd<f32, 4>) -> u32 {
+    let s = 1.0 / (abs(x(n)) + abs(y(n)) + abs(z(n)))
+    let a = x(n) * s
+    let b = y(n) * s
+    if z(n) < 0.0 {
+        let c = (1.0 - abs(b)) * side(a)
+        b = (1.0 - abs(a)) * side(b)
+        a = c
+    }
+    (sat(a * 0.5 + 0.5) * 65535.0 + 0.5).to_u32() | (sat(b * 0.5 + 0.5) * 65535.0 + 0.5).to_u32() << 16
+}
+/// Colour from 0 to 2 in 10 bits each.
+pub fn unpack_tint(c: u32) -> simd<f32, 4> { mul(v3((c & 1023).to_f32(), ((c >> 10) & 1023).to_f32(), ((c >> 20) & 1023).to_f32()), 2.0 / 1022.0) }
+pub fn pack_tint(c: simd<f32, 4>) -> u32 {
+    (sat(x(c) * 0.5) * 1022.0 + 0.5).to_u32() | (sat(y(c) * 0.5) * 1022.0 + 0.5).to_u32() << 10 | (sat(z(c) * 0.5) * 1022.0 + 0.5).to_u32() << 20
+}
+/// Light in 9 bits for each colour and 5 for a common power of two.
+pub fn pack_light(c: simd<f32, 4>) -> u32 {
+    let t = clamp(max(x(c), max(y(c), z(c))), 0.0, 65408.0)
+    if t < 6e-5 { return 0 }
+    let e = floor(log2(t)) + 1.0
+    let k = exp2(9.0 - e)
+    if t * k + 0.5 >= 512.0 { e += 1.0; k *= 0.5 }
+    (clamp(x(c) * k, 0.0, 511.0) + 0.5).to_u32() | (clamp(y(c) * k, 0.0, 511.0) + 0.5).to_u32() << 9 | (clamp(z(c) * k, 0.0, 511.0) + 0.5).to_u32() << 18 | (e + 15.0).to_u32() << 27
+}
+pub fn unpack_light(c: u32) -> simd<f32, 4> { mul(v3((c & 511).to_f32(), ((c >> 9) & 511).to_f32(), ((c >> 18) & 511).to_f32()), exp2((c >> 27).to_f32() - 24.0)) }
+/// Moves a start point off its surface by just more than the error of its numbers (Wächter and Binder 2019).
+pub fn lift(p: simd<f32, 4>, n: simd<f32, 4>) -> simd<f32, 4> { v3(lift1(x(p), x(n)), lift1(y(p), y(n)), lift1(z(p), z(n))) }
+@overflow(wrap) fn lift1(p: f32, n: f32) -> f32 {
+    if abs(p) < 0.03125 { return p + n * 0.0000152587890625 }
+    let k = (abs(n) * 256.0).to_u32()
+    // bits further from zero when the point moves outwards
+    if (p < 0.0) == (n < 0.0) { from_bits(bits(p) + k) } else { from_bits(bits(p) - k) }
+}

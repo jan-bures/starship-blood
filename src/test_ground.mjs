@@ -1,0 +1,3 @@
+import { buildTower, buildChopsticks, buildQD } from './tower.js'; import { buildPad } from './mount.js'; import { MAT } from './matdefs.js';
+const seen = new Map(); let tot = 0; const walk = n => { if (n.geo) { const g = n.geo; if (!seen.has(g)) { seen.set(g, 1); const bad = g.P.filter(v => !Number.isFinite(v)).length, miss = g.mats.filter(k => k !== 'default' && !MAT[k]); console.log(n.name.padEnd(24), String(g.faces).padStart(7), bad ? 'NaN ' + bad : '', miss.length ? 'missing ' + miss : ''); tot += g.faces; } } n.kids.forEach(walk); };
+for (const n of [buildTower(), buildChopsticks(), buildQD(), buildPad()]) walk(n); console.log('total', tot);

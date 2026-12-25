@@ -1,0 +1,82 @@
+// Renders a benchmark scene (see starship/bench/export.py) with Retina and writes linear pictures and times.
+//   nave.exe SCENEDIR OUTDIR NAME width height steps samples raw|clean fast|exact frames [bounces [compute|rays|ser]]
+// Pictures go to OUTDIR/NAME_<frame>.pfm (none if NAME is -, for clean times; more frames than the shot has start over), one line of times per frame to standard output.
+namespace cortos.nave
+
+priv fn u32_en(b: Vec<u8>, i: u64) -> u32 {
+    b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
+}
+
+priv fn panorama(b: Vec<u8>) -> motor.Panorama {
+    let p = motor.Panorama { ancho: u32_en(b, 0), alto: u32_en(b, 4) }
+    let n = p.ancho.to_u64() * p.alto.to_u64()
+    p.pixeles = Vec.with_capacity(n)
+    for i in 0..n { p.pixeles.push(u32_en(b, 8 + i * 4)) }
+    p
+}
+
+priv struct Toma { n: u32, c: motor.Camara }
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error } {
+    let a = std.os.args()
+    if a.len() < 10 {
+        std.sys.Stdio.eprintln("usage: SCENEDIR OUTDIR NAME width height steps samples raw|clean fast|exact frames [bounces [compute|rays|ser]]")
+        return 2
+    }
+    let t0 = std.perf.now_ns()
+    let e = motor.Escena.nueva()
+    e.panorama = panorama(std.sys.Fs.read("${a[0]}/sky.pan")?)
+    let tomas: Vec<Toma> = []
+    for linea in std.sys.Fs.read_text("${a[0]}/shot.txt")?.split("\n") {
+        let v: Vec<f32> = []
+        let c: Vec<str> = []
+        for x in linea.trim().split(" ") { if x.len() > 0 { c.push(x.clone()) } }
+        for i in 1..c.len() { v.push(std.num.parse_f32(c[i])?) }
+        if v.len() < 7 { continue }
+        if c[0] == "sun" {
+            e.cielo.sol = math.Vec3.new(v[0], v[1], v[2])
+            e.cielo.luz_sol = math.Vec3.new(v[3], v[4], v[5])
+            e.cielo.radio_sol = v[6]
+        } else {
+            tomas.push(Toma { n: v[0].to_u32(), c: motor.Camara { ojo: math.Vec3.new(v[1], v[2], v[3]), mira: math.Vec3.new(v[4], v[5], v[6]), giro: v[7], fov: v[8] } })
+        }
+    }
+    let archivo = std.sys.Fs.read("${a[0]}/scene.glb")?
+    let g = motor.glb.Glb.abre(archivo, mut e) catch { motor.glb.Error { que } => {
+        std.sys.Stdio.eprintln("GLB: $que")
+        return 1
+    } }
+    e.camara = tomas[0].c
+    let t1 = std.perf.now_ns()
+    let aj = motor.Ajustes {
+        ancho: std.num.parse_u32(a[3])?, alto: std.num.parse_u32(a[4])?, trozos: std.num.parse_u32(a[5])?, muestras: std.num.parse_u32(a[6])?,
+        limpiar: a[7] == "clean", exacto: a[8] == "exact", camino: if a.len() > 11 { if a[11] == "compute" { motor.gpu.Camino.Calculo } else if a[11] == "rays" { motor.gpu.Camino.Rayos } else { motor.gpu.Camino.Ser } } else { motor.gpu.Camino.Automatico },
+        obturador: 0.0, filtro_pixel: .Harris,
+        rebotes: if a.len() > 10 { std.num.parse_u32(a[10])? } else { 12u32 },
+    }
+    let cuantas = std.num.parse_u32(a[9])?.to_u64()
+    provide { std.Unsafe } {
+        provide { motor.nativo.Win, motor.nativo.Llama } {
+            try {
+                let r = motor.Render.nuevo(aj, e, motor.Shaders.lee("shaders")?)?
+                let t2 = std.perf.now_ns()
+                std.sys.Stdio.write_out("read ${(t1 - t0) / 1000000} upload ${(t2 - t1) / 1000000} memory ${r.g.reservado_local / 1048576} objects ${e.objetos.len()} gpu ${r.g.nombre}\n")?
+                for i in 0..cuantas {
+                    let q = tomas[i % tomas.len()]
+                    let i0 = std.perf.now_ns()
+                    let t = r.fotograma(mut e, q.n, { s, mut x => x.camara = q.c })?
+                    let i1 = std.perf.now_ns()
+                    if a[2] != "-" { std.sys.Fs.write("${a[1]}/${a[2]}_${10000 + q.n}.pfm", r.pfm()?)? }
+                    std.sys.Stdio.write_out("frame ${q.n} trace ${t.trazado} clean ${t.limpieza} develop ${t.revelado} engine ${t.total} wall ${(i1 - i0) / 1000000}\n")?
+                }
+                0
+            } catch {
+                motor.gpu.Error { donde, codigo } => {
+                    std.sys.Stdio.eprintln("$donde ($codigo)")
+                    1
+                }
+                _ => ?
+            }
+        }
+    }
+}

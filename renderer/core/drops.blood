@@ -1,0 +1,264 @@
+// The water deluge of the pad: about three million drops on their ways through the air, thrown in gusts from the deck of the mount and up both ramps of the trench.
+// No drop is stored: its number and the time say where it is. Every drop is painted onto the pixels it covers, all of them at once.
+namespace sh
+
+pub struct Spray {
+    pub t: f32 // uT
+    pub life: f32 // uLf
+    pub part: f32 // uPar
+    pub on: Four // uOn
+    pub wind: simd<f32, 2> // uWd
+    pub power: f32 // uPow
+    pub blow: f32 // uBl
+    pub open: f32 // uEx
+    pub px: f32 // uPxm
+    pub ship: Four // uVh
+}
+//! at pc.F.v[0].part
+pub fn sp() -> Spray { Spray { t: 0.0, life: 0.0, part: 0.0, on: four(0.0, 0.0, 0.0, 0.0), wind: all2(0.0), power: 0.0, blow: 0.0, open: 0.0, px: 0.0, ship: four(0.0, 0.0, 0.0, 0.0) } }
+//! has layout(buffer_reference, scalar, buffer_reference_align = 4) buffer Buf_add { uint v[]; }
+//! raw   atomicAdd(Buf_add(pc.F.v[0].dst).v[i], s);
+pub fn add_word(i: u32, s: u32) { }
+//! read pc.F.v[0].veils
+fn word_at(i: u32) -> u32 { 0 }
+
+@overflow(wrap) fn stir(x_: u32) -> u32 { let s_ = x_ * 747796405 + 2891336453; let y_ = ((s_ >> ((s_ >> 28) + 4)) ^ s_) * 277803737; (y_ >> 22) ^ y_ }
+fn chance(mut s: u32) -> f32 { s = stir(s); (s >> 8).to_f32() / 16777216.0 }
+/// Numbers around zero that lie like a bell.
+fn bell(mut s: u32) -> f32 { let a = chance(mut s); let b = chance(mut s); sqrt(-2.0 * log(max(a, 1e-6))) * cos(TAU * b) }
+fn bell3(mut s: u32) -> simd<f32, 4> { let a = bell(mut s); let b = bell(mut s); let c = bell(mut s); v3(a, b, c) }
+/// From the axes of the trench to those of the site.
+fn trench(a: f32, b: f32) -> simd<f32, 4> { v3(-0.80902 * a - 0.58779 * b, 0.58779 * a - 0.80902 * b, 0.0) }
+
+/// Place, speed, size, depth, how much it is mist, and how fast the air slows it.
+pub struct Drop { pub p: simd<f32, 4>, pub v: simd<f32, 4>, pub s: f32, pub a: f32, pub g: f32, pub k: f32 }
+/// Neighbours in the list form a parcel: thrown together from one nozzle, then drawn apart because small drops slow down sooner.
+@overflow(wrap) pub fn drop_at(id: u32) -> Drop {
+    let r = Drop { p: all3(0.0), v: all3(0.0), s: 0.0, a: 0.0, g: 0.0, k: 0.0 }
+    let pid = id / 300
+    let seed = stir(pid * 7919 + 13)
+    let ph = chance(mut seed)
+    let c = (sp().t - sp().on.x + 60.0) / sp().life - ph
+    let cy = floor(c)
+    let age = (c - cy) * sp().life
+    let turn_ = (cy + 4096.0).to_u32()
+    let s1 = stir(seed + turn_ * 104729)
+    let s2 = stir(id / 14 * 2654435 + turn_ * 7727)
+    let s3 = stir(id * 1640531 + turn_ * 9157)
+    let lt = chance(mut s2)
+    age = age - lt * 0.20 - chance(mut s3) * 0.045
+    let tb = sp().t - age
+    if age < 0.0 { return r }
+    let deck = chance(mut s1) < 0.60
+    let on = if deck { sp().on.x + 0.5 } else { sp().on.x - 0.4 }
+    if tb < on || tb > sp().on.y { return r }
+    let sd = if chance(mut s1) < 0.5 { -1.0 } else { 1.0 }
+    let press = mix(0.50, 1.0, smoothstep(0.0, 1.5, tb - on)) * sp().power
+    let loose = chance(mut s1)
+    loose = if loose < 0.10 { 2.2 } else { 0.40 + 0.9 * loose }
+    let p0 = all3(0.0)
+    let d = all3(0.0)
+    let fast: f32 = 0.0
+    if deck {
+        let a = clamp(bell(mut s1) * 0.33, -0.95, 0.95)
+        let nz = floor(a / 0.13 + 0.5) * 0.13
+        a = mix(nz, a, 0.35)
+        let o = trench(sin(a), cos(a) * sd)
+        let gu = grain(v3(nz * 3.1 + sd * 7.0, tb * 2.3, 1.7))
+        let ge = grain(v3(nz * 2.3 + sd * 5.0, tb * 1.4, 9.1))
+        let th = mix(0.26, 0.74, ge) + bell(mut s1) * 0.045
+        fast = (21.0 + 14.0 * gu) * mix(0.45, 1.0, smoothstep(0.2, 0.95, abs(cos(a))))
+        p0 = mul(o, 6.5 + 3.5 * chance(mut s1)) + v3(0.0, 0.0, 16.7)
+        d = mul(o, cos(th)) + v3(0.0, 0.0, sin(th))
+    } else {
+        let u = (chance(mut s1) - 0.5) * 14.4
+        let nz = floor(u / 1.1 + 0.5) * 1.1
+        u = mix(nz, u, 0.4)
+        let gu = grain(v3(nz * 0.9 + sd * 9.0, tb * 2.1, 4.4))
+        let ge = grain(v3(nz * 0.7 - sd * 3.0, tb * 1.3, 2.2))
+        let th = mix(0.42, 0.86, ge) + bell(mut s1) * 0.05
+        fast = 13.0 + 10.0 * gu
+        let vv = 40.0 + 13.0 * chance(mut s1)
+        let fa = u * 0.022 + bell(mut s1) * 0.05
+        p0 = trench(u, vv * sd) + v3(0.0, 0.0, max(-6.0, -11.5 + (vv - 31.0) * 0.54) + 0.4)
+        d = mul(trench(sin(fa), cos(fa) * sd), cos(th)) + v3(0.0, 0.0, sin(th))
+    }
+    fast = fast * press
+    let ra = chance(mut s2)
+    let rk = clamp(ra + (chance(mut s3) - 0.5) * 0.10, 0.0, 1.0)
+    let k = 0.10 + 1.1 * pow(rk, 1.8)
+    d = normalize(d + mul(bell3(mut s2), 0.020 * loose))
+    d = normalize(d + mul(bell3(mut s3), 0.0035))
+    let more = 1.0 + bell(mut s2) * 0.035 * loose
+    let v0 = mul(d, fast * (more + bell(mut s3) * 0.006))
+    p0 = p0 + mul(bell3(mut s2), 0.16 * loose)
+    let g = 9.81 * mix(1.0, 0.42, smoothstep(0.25, 1.0, k))
+    let e = exp(-k * age)
+    let wi = v3(x2(sp().wind) * 0.8, y2(sp().wind) * 0.8, -g / k)
+    r.p = p0 + mul(v0 - wi, (1.0 - e) / k) + mul(wi, age)
+    r.v = mul(v0 - wi, e) + wi
+    let q = mul(r.p, 0.21) + v3(0.0, 0.0, -0.5 * sp().t) + all3((pid % 7).to_f32() * 0.13)
+    let tu = age * (0.12 + 0.55 * k)
+    r.p = r.p + mul(v3(grain(q), grain(q + all3(31.7)), grain(q + all3(71.3))) - all3(0.5), 2.6 * tu)
+    q = mul(q, 3.1)
+    r.p = r.p + mul(v3(grain(q), grain(q + all3(31.7)), grain(q + all3(71.3))) - all3(0.5), 0.9 * tu)
+    // the exhaust blows it away
+    let bl = sp().blow
+    if bl > 0.0 {
+        let o = v3(x(r.p), y(r.p), 0.0)
+        o = mul(o, 1.0 / max(length(o), 1.0))
+        r.p = r.p + mul(o, bl * bl * (6.0 + 20.0 * k)) + v3(0.0, 0.0, bl * bl * 5.0 * k)
+        r.v = r.v + mul(o, bl * 20.0)
+    }
+    let m = smoothstep(0.22, 0.75, k)
+    r.g = m
+    r.k = k
+    let z3 = chance(mut s3)
+    r.s = mix(0.018 + 0.030 * z3, 0.085 + 0.20 * z3 * z3, m) * (1.0 + mix(0.10, 0.50, m) * age)
+    r.a = mix(1.0, 0.50, m) * mix(1.0, 0.30, smoothstep(0.4, 5.0, age) * m) * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(sp().life - 1.2, sp().life - 0.2, age)) * smoothstep(1.4, 2.6, z(r.p)) * sp().part
+    r
+}
+
+/// A coarse body of the water for its own shadow, 80 by 80 by 20 cells of 3 m: every fourth drop of `deep`.
+pub fn spray_cells(px: u32, py: u32) {
+    let i = py * shot().wide + px
+    if i >= shot().deep / 4 { return }
+    let r = drop_at(i * 4 + i / 40 % 4)
+    if r.a <= 0.0 { return }
+    let q = mul(r.p, 1.0 / 3.0) + v3(40.0, 40.0, 0.0)
+    if x(q) < 1.5 || y(q) < 1.5 || z(q) < 0.0 || x(q) > 78.5 || y(q) > 78.5 || z(q) >= 20.0 { return }
+    let w = (r.a * r.s * r.s * 2.0 * 4.0 / 27.0 * 0.25 * 0.30 * 16777216.0).to_u32()
+    let at = z(q).to_u32() * 6400 + (y(q) - 0.5).to_u32() * 80 + (x(q) - 0.5).to_u32()
+    add_word(at, w)
+    add_word(at + 1, w)
+    add_word(at + 80, w)
+    add_word(at + 81, w)
+}
+pub fn spray_body(px: u32, py: u32) { put_half(py * shot().wide + px, Half4 { a: half2(word_at(py * shot().wide + px).to_f32() / 16777216.0, 0.0), b: 0 }) }
+fn wet(p: simd<f32, 4>) -> f32 {
+    let q = mul(p, 1.0 / 3.0) + v3(40.0, 40.0, 0.0)
+    if x(q) < 0.0 || y(q) < 0.0 || z(q) < 0.0 || x(q) > 80.0 || y(q) > 80.0 || z(q) > 20.0 { return 0.0 }
+    vol(shot().v0, v3(clamp(x(q), 1.0, 79.0) / 80.0, clamp(y(q), 1.0, 79.0) / 80.0, clamp(z(q), 0.5, 19.499) / 20.0)).x
+}
+
+/// Every pixel holds how far its layers are, 3 words, and what the drops before each of them add up to, 4 words for each.
+pub fn spray_none(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    for c in 0..3u32 { put_word(at * 15 + c, bits(layer_far(at, c))) }
+    for c in 3..15u32 { put_word(at * 15 + c, 0) }
+}
+/// Paints drop `py * wide + px` of `deep` onto a picture of `v1` by `v2`.
+pub fn spray_paint(px: u32, py: u32) {
+    let id = py * shot().wide + px
+    if id >= shot().deep { return }
+    let r = drop_at(id)
+    if r.a <= 0.002 * sp().part || sp().part <= 0.0 { return }
+    let e = view_at(shot().round * shot().nviews / shot().rounds)
+    let eye = v3(e.ex, e.ey, e.ez)
+    let f = v3(e.fx, e.fy, e.fz)
+    let rx = v3(e.rx, e.ry, e.rz)
+    let ry = v3(e.ux, e.uy, e.uz)
+    let to = r.p - air().o - eye
+    let D = length(to)
+    let vd = mul(to, 1.0 / D)
+    let deep = dot(to, f)
+    if deep < 0.2 { return }
+    let w2 = shot().v1.to_f32() * 0.5
+    let h2 = shot().v2.to_f32() * 0.5
+    let kx = w2 / dot(rx, rx)
+    let ky = h2 / dot(ry, ry)
+    let cx = w2 + dot(to, rx) * kx / deep
+    let cy = h2 - dot(to, ry) * ky / deep
+    // no smaller than a pixel, but thinner then; drawn out along its way while the film is open
+    let s = max(r.s, sp().px * D * 0.62)
+    let k = r.s / s
+    let al = r.v - mul(vd, dot(r.v, vd))
+    let la = length(al)
+    al = if la > 0.01 { mul(al, 1.0 / la) } else { v3(0.0, 0.0, 1.0) }
+    let sd = normalize(cross(al, vd))
+    let ln = max(s * (1.0 + 1.5 * r.g * smoothstep(1.0, 9.0, la)), s * 0.8 + la * sp().open)
+    let a = r.a * k * k * s / ln
+    // both half axes in pixels
+    let ax = dot(sd, rx) * kx * s / deep
+    let ay = -dot(sd, ry) * ky * s / deep
+    let bx = dot(al, rx) * kx * ln / deep
+    let by = -dot(al, ry) * ky * ln / deep
+    let det = ax * by - ay * bx
+    if abs(det) < 1e-6 { return }
+    let ex = sqrt(ax * ax + bx * bx)
+    let ey = sqrt(ay * ay + by * by)
+    if !(ex < 400.0 && ey < 400.0) { return }
+    if cx + ex < 0.0 || cy + ey < 0.0 || cx - ex >= shot().v1.to_f32() || cy - ey >= shot().v2.to_f32() { return }
+    // light: shadow of the water around it and of the vehicle
+    let od: f32 = 0.0
+    let t: f32 = 1.4
+    let l: f32 = 2.6
+    let sun = air().sun
+    for i in 0..8u32 { od += wet(r.p + mul(sun, t)) * l; t += l; l *= 1.42 }
+    let ou: f32 = 0.0
+    t = 1.5
+    l = 3.0
+    for i in 0..5u32 { ou += wet(r.p + v3(0.0, 0.0, t)) * l; t += l; l *= 1.5 }
+    let hx = x(r.p) - sp().ship.x
+    let hy = y(r.p) - sp().ship.y
+    let n = sqrt(x(sun) * x(sun) + y(sun) * y(sun))
+    let back = -(hx * x(sun) + hy * y(sun)) / n
+    let off = abs(hx * y(sun) - hy * x(sun)) / n
+    let up = z(r.p) + back / n * z(sun)
+    if back > 0.0 { od += 5.0 * smoothstep(5.2, 4.0, off) * smoothstep(sp().ship.z - 1.0, sp().ship.z + 1.0, up) * smoothstep(sp().ship.w + 4.0, sp().ship.w - 4.0, up) }
+    let mu = dot(air().up, sun)
+    let cs = dot(vd, sun)
+    let Es = mul(sun_at(0.05, mu), air().power)
+    let p0 = mix(phase(cs, 0.70), phase(cs, -0.12), 0.46)
+    let p1 = mix(phase(cs, 0.4), 0.0795775, 0.5)
+    let glint = mix(1.0 + 1.4 * fract((id % 16384).to_f32() * 0.61803), 1.0, r.g)
+    let c = mul(Es, 2.9 * (exp(-od) * p0 * glint + 0.66 * exp(-od * 0.30) * p1 + 0.62 * exp(-od * 0.045) * 0.0795775)) + mul(sky_on(mu), 0.36 * (0.16 + 0.84 * exp(-ou * 0.45))) + mul(Es, max(mu, 0.0)) * v3(0.012, 0.010, 0.007)
+    c = c * mix3(v3(0.93, 0.97, 1.0), all3(1.0), r.g)
+    // wide ones only on every n-th pixel, another choice in every round
+    let step_ = umax(clamp(floor(min(ex, ey) / 6.0), 1.0, 4.0).to_u32(), 1)
+    let x0 = max(cx - ex, 0.0).to_u32()
+    let y0 = max(cy - ey, 0.0).to_u32()
+    let x1 = umin((max(cx + ex, 0.0)).to_u32(), shot().v1 - 1)
+    let y1 = umin((max(cy + ey, 0.0)).to_u32(), shot().v2 - 1)
+    let pick_ = hash2(id, shot().round)
+    let part = (step_ * step_).to_f32() * a * 1.6
+    let j = y0 + pick_ % step_
+    while j <= y1 {
+        let i = x0 + (pick_ >> 8) % step_
+        while i <= x1 {
+            let u = i.to_f32() + 0.5 - cx
+            let v = j.to_f32() + 0.5 - cy
+            let qx = (u * by - v * bx) / det
+            let qy = (v * ax - u * ay) / det
+            let r2 = qx * qx + qy * qy
+            if r2 < 1.0 {
+                let w = part * (1.0 - r2) * (1.0 - r2)
+                let at = (j * shot().v1 + i) * 15
+                for q in 0..3u32 {
+                    if from_bits(spray_far(at + q)) > D {
+                        add_word(at + 3 + q * 4, (x(c) * w * 4096.0).to_u32())
+                        add_word(at + 4 + q * 4, (y(c) * w * 4096.0).to_u32())
+                        add_word(at + 5 + q * 4, (z(c) * w * 4096.0).to_u32())
+                        add_word(at + 6 + q * 4, (w * 65536.0).to_u32())
+                    }
+                }
+            }
+            i += step_
+        }
+        j += step_
+    }
+}
+//! read pc.F.v[0].dst
+fn spray_far(i: u32) -> u32 { 0 }
+/// Lays the water over what was drawn before.
+pub fn spray_lay(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    for c in 0..3u32 {
+        let w = spray_far(at * 15 + 6 + c * 4).to_f32() / 65536.0
+        if w > 1e-5 {
+            let t = exp(-w)
+            let k = (1.0 - t) / w / 4096.0
+            lay(at * 3 + c, four(spray_far(at * 15 + 3 + c * 4).to_f32() * k, spray_far(at * 15 + 4 + c * 4).to_f32() * k, spray_far(at * 15 + 5 + c * 4).to_f32() * k, t), 1.0)
+        }
+    }
+}

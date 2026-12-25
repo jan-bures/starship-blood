@@ -1,0 +1,210 @@
+// The network that removes noise. It never paints: for every pixel it says which neighbours belong to it, and the light becomes their average.
+// tools/learn.py teaches it; what is done here has to be the same as there. Numbers have 16 bits.
+// The pictures inside the network have an empty pixel at both ends of every row, so that neighbours can be read without asking.
+namespace sh
+
+/// Ways of the neighbours, from far to near, and how many numbers describe a pixel.
+pub const REACH: [u32; 5] = [16, 8, 4, 2, 1]
+
+//! read pc.F.v[0].layers
+fn one_at(i: u32) -> Half4 { Half4 { a: 0, b: 0 } }
+//! read pc.F.v[0].veils
+fn two_at(i: u32) -> Half4 { Half4 { a: 0, b: 0 } }
+//! read pc.F.v[0].sums
+pub fn clean_at(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! as unpackHalf2x16(#0)
+fn wide2(a: u32) -> simd<f32, 2> { v2(0.0, 0.0) }
+//! as dot(#0, #1)
+fn along4(a: Four, b: Four) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+@inline fn open4(h: Half4) -> Four { let p = wide2(h.a); let q = wide2(h.b); four(x2(p), y2(p), x2(q), y2(q)) }
+@inline fn shut4(c: Four) -> Half4 { Half4 { a: half2(c.x, c.y), b: half2(c.z, c.w) } }
+@inline fn less4(a: f32) -> f32 { log(1.0 + a) }
+/// How bright a square of 16 by 16 pixels is that belongs to surfaces: sum of logarithms and number.
+pub fn net_meter(px: u32, py: u32) {
+    let s: f32 = 0.0
+    let n: f32 = 0.0
+    let many = shot().count.to_f32()
+    for j in 0..16u32 { for i in 0..16u32 {
+        let qx = px * 16 + i
+        let qy = py * 16 + j
+        if qx < shot().v0 && qy < shot().v1 {
+            let at = qy * shot().v0 + qx
+            if mark_at(at).part > 0.5 * many { let c = sum_at(at); s += (c.r + c.g + c.b) / (3.0 * many); n += 1.0 }
+        }
+    } }
+    put_four(py * shot().wide + px, if n > 0.0 { four(log(s / n + 1e-5) * n, n, 0.0, 0.0) } else { four(0.0, 0.0, 0.0, 0.0) })
+}
+/// Colour of a surface that its light is divided by.
+fn paint_of(m: Mark, n: f32) -> simd<f32, 4> { let p = m.part / n; v3(m.r / n + 0.05 * p + 1e-3, m.g / n + 0.05 * p + 1e-3, m.b / n + 0.05 * p + 1e-3) }
+/// What the network sees of a pixel (4 groups at `dst`) and what will be averaged (2 groups at `veils`). `lens` is how much brighter the picture is made for it.
+pub fn net_see(px: u32, py: u32) {
+    let at = min_u(py, shot().v1 - 1) * shot().wide + px
+    let n = shot().count.to_f32()
+    let ways = n / shot().split.to_f32()
+    let e = shot().limit
+    let c = sum_at(at)
+    let m = mark_at(at)
+    let s = v3(min(c.r / n * e, 6e4), min(c.g / n * e, 6e4), min(c.b / n * e, 6e4))
+    let p = m.part / n
+    let k = 1.0 / max(m.part, 1.0)
+    let l = (x(s) + y(s) + z(s)) * 0.33333333
+    let a = paint_of(m, n)
+    let i = v3(x(s) / x(a), y(s) / y(a), z(s) / z(a))
+    let bright = luma(v3(c.r / n, c.g / n, c.b / n))
+    let d = sqrt(max(c.q / n - bright * bright, 0.0) / ways) * e
+    let to = (py * shot().wide + px) * 4
+    put_half(to, shut4(four(less4(x(i)), less4(y(i)), less4(z(i)), less4(4.0 * l))))
+    put_half(to + 1, shut4(four(less4(4.0 * d), m.r / n, m.g / n, m.b / n)))
+    put_half(to + 2, shut4(four(m.nx * k, m.ny * k, m.nz * k, m.z * k * 0.15)))
+    put_half(to + 3, shut4(four(p, m.rough * k, m.metal * k, log2(ways) * 0.25)))
+    let v = (py * shot().wide + px) * 2
+    put_two(v, shut4(four(min(x(i) * p, 6e4), min(y(i) * p, 6e4), min(z(i) * p, 6e4), p)))
+    put_two(v + 1, shut4(four(x(s), y(s), z(s), 0.0)))
+}
+//! write pc.F.v[0].veils
+fn put_two(i: u32, s: Half4) { }
+/// Place of a pixel in a picture inside the network.
+@inline fn inner(px: u32, py: u32, wide: u32) -> u32 { py * (wide + 2) + px + 1 }
+/// Four pixels become one with four times the numbers: number c of the pixel (dx, dy) goes to group c, place dy * 2 + dx.
+pub fn net_fold(px: u32, py: u32) {
+    let w = shot().wide * 2
+    for g in 0..4u32 {
+        let a = open4(one_at((py * 2 * w + px * 2) * 4 + g))
+        let b = open4(one_at((py * 2 * w + px * 2 + 1) * 4 + g))
+        let c = open4(one_at(((py * 2 + 1) * w + px * 2) * 4 + g))
+        let d = open4(one_at(((py * 2 + 1) * w + px * 2 + 1) * 4 + g))
+        let to = inner(px, py, shot().wide) * 16 + g * 4
+        put_half(to, shut4(four(a.x, b.x, c.x, d.x)))
+        put_half(to + 1, shut4(four(a.y, b.y, c.y, d.y)))
+        put_half(to + 2, shut4(four(a.z, b.z, c.z, d.z)))
+        put_half(to + 3, shut4(four(a.w, b.w, c.w, d.w)))
+    }
+}
+/// The largest of four pixels, `v0` groups of four numbers.
+pub fn net_pool(px: u32, py: u32) {
+    let w = shot().wide * 2
+    let n = shot().v0
+    let at = inner(px * 2, py * 2, w)
+    for g in 0..n {
+        let a = open4(one_at(at * n + g))
+        let b = open4(one_at((at + 1) * n + g))
+        let c = open4(one_at((at + w + 2) * n + g))
+        let d = open4(one_at((at + w + 3) * n + g))
+        put_half(inner(px, py, shot().wide) * n + g, shut4(four(max(max(a.x, b.x), max(c.x, d.x)), max(max(a.y, b.y), max(c.y, d.y)), max(max(a.z, b.z), max(c.z, d.z)), max(max(a.w, b.w), max(c.w, d.w)))))
+    }
+}
+/// Twice as large (`v0` groups of four), with the picture from the way down behind it (`v1` groups).
+pub fn net_grow(px: u32, py: u32) {
+    let w = shot().wide
+    let n = shot().v0
+    let m = shot().v1
+    let one = inner(px / 2, py / 2, w / 2) * n
+    let two = inner(px, py, w) * m
+    let to = inner(px, py, w) * (n + m)
+    for g in 0..n { put_half(to + g, one_at(one + g)) }
+    for g in 0..m { put_half(to + n + g, two_at(two + g)) }
+}
+/// One layer for 16 pixels of a row: from `v0` times 16 numbers of the 3 by 3 neighbours to `v1` times 16.
+/// The matrix is pixels by numbers, so that what was learned is read once for all 16.
+//! has layout(buffer_reference, scalar, buffer_reference_align = 2) buffer Buf_thin { float16_t v[]; }
+//! raw   const uint w = pc.F.v[0].wide, h = pc.F.v[0].high, K = pc.F.v[0].v0, N = pc.F.v[0].v1, x0 = min(gx * 16u, w - 16u), y0 = gy; Buf_thin src = Buf_thin(pc.F.v[0].layers), own = Buf_thin(pc.F.v[0].part), dst = Buf_thin(pc.F.v[0].dst);
+//! raw   coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> c[6]; for (uint o = 0u; o < N; o++) coopMatLoad(c[o], own.v, (9u * K * N + o) * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+//! raw   for (uint t = 0u; t < 9u; t++) { uint y = y0 + t / 3u - 1u; if (y >= h) continue; uint at = (y * (w + 2u) + x0 + t % 3u) * K * 16u;
+//! raw     for (uint k = 0u; k < K; k++) { coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a; coopMatLoad(a, src.v, at + k * 16u, K * 16u, gl_CooperativeMatrixLayoutRowMajor);
+//! raw       for (uint o = 0u; o < N; o++) { coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b; coopMatLoad(b, own.v, ((t * K + k) * N + o) * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); c[o] = coopMatMulAdd(a, b, c[o]); } } }
+//! raw   for (uint o = 0u; o < N; o++) { for (int i = 0; i < c[o].length(); i++) c[o][i] = max(c[o][i], 0.hf); coopMatStore(c[o], dst.v, ((y0 * (w + 2u) + x0 + 1u) * N + o) * 16u, N * 16u, gl_CooperativeMatrixLayoutRowMajor); }
+pub fn net_layer(gx: u32, gy: u32) { }
+/// Every pixel gets its description (2 groups of four, close together because the averages read those of many neighbours) and, behind the descriptions of all `v2` pixels, how picky it is at each distance, how much of itself it keeps, two shares, and the shares of the 25 nearest pixels (10 groups). First picture: the last layer at half the size, 64 numbers; second: what `net_see` wrote.
+//! has layout(buffer_reference, scalar, buffer_reference_align = 2) buffer Buf_thin { float16_t v[]; }
+//! has shared float16_t both[768]
+//! raw   const uint w = pc.F.v[0].wide, x0 = gx * 16u, id = gl_LocalInvocationIndex; Buf_thin last = Buf_thin(pc.F.v[0].layers), seen = Buf_thin(pc.F.v[0].veils), own = Buf_thin(pc.F.v[0].part), dst = Buf_thin(pc.F.v[0].dst);
+//! raw   for (uint i = id; i < 512u; i += 32u) { uint p = i >> 5, n = i & 31u, x = x0 + p; both[i] = n < 16u ? last.v[((gy / 2u) * (w / 2u + 2u) + x / 2u + 1u) * 64u + n * 4u + (gy & 1u) * 2u + (x & 1u)] : seen.v[(gy * w + x) * 16u + n - 16u]; }
+//! raw   barrier();
+//! raw   coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> c[3]; for (uint o = 0u; o < 3u; o++) { coopMatLoad(c[o], own.v, (6u + o) * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+//! raw     for (uint k = 0u; k < 2u; k++) { coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a; coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b; coopMatLoad(a, both, k * 16u, 32u, gl_CooperativeMatrixLayoutRowMajor); coopMatLoad(b, own.v, (k * 3u + o) * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); c[o] = coopMatMulAdd(a, b, c[o]); } }
+//! raw   barrier(); for (uint o = 0u; o < 3u; o++) coopMatStore(c[o], both, o * 16u, 48u, gl_CooperativeMatrixLayoutRowMajor); barrier();
+//! raw   for (uint i = id; i < 768u; i += 32u) { uint n = i % 48u, at = gy * w + x0 + i / 48u; if (n < 8u) dst.v[at * 8u + n] = both[i]; else dst.v[pc.F.v[0].v2 * 8u + at * 40u + n - 8u] = both[i]; }
+pub fn net_tell(gx: u32, gy: u32) { }
+fn of4(c: Four, i: u32) -> f32 { if i == 0 { c.x } else { if i == 1 { c.y } else { if i == 2 { c.z } else { c.w } } } }
+/// Number `i` of what `net_tell` said about pixel `at`, counted behind the description.
+fn told(at: u32, i: u32) -> f32 { of4(open4(one_at(shot().v2 * 2 + at * 10 + i / 4)), i % 4) }
+@inline fn logit(a: f32) -> f32 { 1.0 / (1.0 + exp(-a)) }
+/// Averages over the 25 neighbours at distance `v0`, step number `v1`. First picture: what `net_tell` wrote; second: the light (2 groups).
+pub fn net_mean(px: u32, py: u32) {
+    let w = shot().wide
+    let at = py * w + px
+    let a = open4(one_at(at * 2))
+    let b = open4(one_at(at * 2 + 1))
+    let far = shot().v0.to_i32()
+    let picky = log(1.0 + exp(told(at, shot().v1)))
+    let s = four(0.0, 0.0, 0.0, 0.0)
+    let t = s
+    let all: f32 = 0.0
+    for j in 0..5i32 { for i in 0..5i32 {
+        let qx = clamp_i(px.to_i32() + (i - 2) * far, 0, w.to_i32() - 1).to_u32()
+        let qy = clamp_i(py.to_i32() + (j - 2) * far, 0, shot().high.to_i32() - 1).to_u32()
+        let q = qy * w + qx
+        let k: f32 = 0.0
+        if i == 2 && j == 2 { k = logit(told(at, 5 + shot().v1) + 2.0) } else {
+            let c = open4(one_at(q * 2))
+            let d = open4(one_at(q * 2 + 1))
+            let e = four(c.x - a.x, c.y - a.y, c.z - a.z, c.w - a.w)
+            let f = four(d.x - b.x, d.y - b.y, d.z - b.z, d.w - b.w)
+            k = exp(-(along4(e, e) + along4(f, f)) * picky)
+        }
+        if k > 1e-5 {
+            let c = open4(two_at(q * 2))
+            let d = open4(two_at(q * 2 + 1))
+            s = four(s.x + c.x * k, s.y + c.y * k, s.z + c.z * k, s.w + c.w * k)
+            t = four(t.x + d.x * k, t.y + d.y * k, t.z + d.z * k, 0.0)
+            all += k
+        }
+    } }
+    let g = 1.0 / (all + 1e-6)
+    put_half(at * 2, shut4(four(s.x * g, s.y * g, s.z * g, s.w * g)))
+    put_half(at * 2 + 1, shut4(four(t.x * g, t.y * g, t.z * g, 0.0)))
+}
+/// The last average, over the 25 nearest pixels, each with the share that the network gives it: along an edge the pixels that belong together do not look alike.
+pub fn net_last(px: u32, py: u32) {
+    let w = shot().wide
+    let at = py * w + px
+    let k: [f32; 25] = [0.0; 25]
+    let most: f32 = -1e9
+    for g in 0..7u32 {
+        let c = open4(one_at(shot().v2 * 2 + at * 10 + 3 + g))
+        for j in 0..4u32 { let i = g * 4 + j; if i < 25 { k[i] = of4(c, j) + (if i == 12 { 5.0 } else { 0.0 }); most = max(most, k[i]) } }
+    }
+    let s = four(0.0, 0.0, 0.0, 0.0)
+    let t = s
+    let all: f32 = 0.0
+    for i in 0..25u32 {
+        let e = exp(k[i] - most)
+        if e > 1e-4 {
+            let qx = clamp_i(px.to_i32() + (i % 5).to_i32() - 2, 0, w.to_i32() - 1).to_u32()
+            let qy = clamp_i(py.to_i32() + (i / 5).to_i32() - 2, 0, shot().high.to_i32() - 1).to_u32()
+            let c = open4(two_at((qy * w + qx) * 2))
+            let d = open4(two_at((qy * w + qx) * 2 + 1))
+            s = four(s.x + c.x * e, s.y + c.y * e, s.z + c.z * e, s.w + c.w * e)
+            t = four(t.x + d.x * e, t.y + d.y * e, t.z + d.z * e, 0.0)
+            all += e
+        }
+    }
+    let g = 1.0 / all
+    put_half(at * 2, shut4(four(s.x * g, s.y * g, s.z * g, s.w * g)))
+    put_half(at * 2 + 1, shut4(four(t.x * g, t.y * g, t.z * g, 0.0)))
+}
+/// Puts colour and light together again: light without noise and the share of the pixel that belongs to surfaces.
+pub fn net_done(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    let n = shot().count.to_f32()
+    let m = mark_at(at)
+    let p = m.part / n
+    let c = open4(two_at(at * 2))
+    let d = open4(two_at(at * 2 + 1))
+    let a = paint_of(m, n)
+    let k = logit(told(at, 10))
+    let g = k / (c.w + 1e-4)
+    let kp = logit(told(at, 11))
+    let e = 1.0 / shot().limit
+    put_four(at, four((c.x * x(a) * g + d.x * (1.0 - k)) * e, (c.y * y(a) * g + d.y * (1.0 - k)) * e, (c.z * z(a) * g + d.z * (1.0 - k)) * e, clamp(c.w * kp + p * (1.0 - kp), 0.0, 1.0)))
+}

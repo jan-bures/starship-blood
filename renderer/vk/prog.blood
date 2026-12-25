@@ -1,0 +1,382 @@
+// Programs for the card, pictures and the trees in which rays look for triangles.
+namespace vk
+
+/// A program; `table` is the entry that a ray program is started from.
+@derive(Copy) pub struct Prog { id: u64, table: u64 = 0, pub calls: u64 = 0 }
+
+fn Dev.module(mut d: Dev, code: [u8]) -> u64 needs { std.Unsafe, Sys, Call } fails { Error } {
+    let b = d.buf(code.len(), .Send)?
+    let _ = Sys.put8(b.map, code, code.len())
+    let ci = d.m.st(16, 0)
+    d.m.u(0)
+    d.m.q(code.len())
+    d.m.q(b.map)
+    let out = d.m.zeros(8)
+    ok("vkCreateShaderModule", Call.c4(d.fun("vkCreateShaderModule"), d.dev, ci, 0, out))?
+    let id = peek64(out)
+    d.drop(b)
+    id
+}
+/// `set`: values of the constants with the numbers 0, 1, 2, ... (`//! choice` in the shader files).
+fn Dev.stage(mut d: Dev, md: u64, set: [u32], kind: u32) -> u64 needs { std.Unsafe, Sys } {
+    let name = d.m.text("main")
+    let data = d.m.here(4)
+    d.m.us(set)
+    let map = d.m.here(8)
+    for i in 0..set.len() { d.m.us([i.to_u32(), i.to_u32() * 4]); d.m.q(4) }
+    let sp = d.m.here(8)
+    d.m.u(set.len().to_u32())
+    d.m.q(map)
+    d.m.q(set.len() * 4)
+    d.m.q(data)
+    let s = d.m.st(18, 0)
+    d.m.us([0, kind])
+    d.m.q(md)
+    d.m.q(name)
+    d.m.q(sp)
+    s
+}
+pub fn Dev.compute(mut d: Dev, code: [u8], set: [u32]) -> Prog needs { std.Unsafe, Sys, Call } fails { Error } {
+    let md = d.module(code)?
+    let s = d.stage(md, set, 32)
+    let p = d.m.st(29, 0)
+    d.m.u(0)
+    let at = d.m.here(8)
+    for i in 0..6u64 { d.m.q(peek64(s + i * 8)) }
+    assert d.m.here(8) == at + 48
+    d.m.q(d.layout)
+    d.m.q(0)
+    d.m.u(0)
+    let out = d.m.zeros(8)
+    ok("vkCreateComputePipelines", Call.c6(d.fun("vkCreateComputePipelines"), d.dev, 0, 1, p, 0, out))?
+    Prog { id: peek64(out) }
+}
+/// A ray program that does all its work in the first stage; it may ask the programs `calls` by their number.
+pub fn Dev.rays(mut d: Dev, code: [u8], set: [u32], calls: [Vec<u8>]) -> Prog needs { std.Unsafe, Sys, Call } fails { Error } {
+    let n = calls.len() + 1
+    let ms: Vec<u64> = [d.module(code)?]
+    for c in calls { ms.push(d.module(c)?) }
+    d.m.clear()
+    let ss: Vec<u64> = []
+    for i in 0..n { let s = d.stage(ms[i], set[0..if i == 0 { set.len() } else { 0 }], if i == 0 { 256 } else { 0x2000 }); ss.push(s) }
+    let none: u32 = 0xffffffff
+    let g0: u64 = 0
+    for i in 0..n {
+        let g = d.m.st(1000150016, 0)
+        d.m.us([0, i.to_u32(), none, none, none])
+        d.m.q(0)
+        if i == 0 { g0 = g }
+        assert g == g0 + i * 48
+    }
+    let s0 = d.m.here(8)
+    for s in ss { for i in 0..6u64 { d.m.q(peek64(s + i * 8)) } }
+    let p = d.m.st(1000150015, 0)
+    d.m.us([0, n.to_u32()])
+    d.m.q(s0)
+    d.m.u(n.to_u32())
+    d.m.q(g0)
+    d.m.u(1)
+    d.m.q(0)
+    d.m.q(0)
+    d.m.q(0)
+    d.m.q(d.layout)
+    d.m.q(0)
+    d.m.u(0)
+    let out = d.m.zeros(8)
+    ok("vkCreateRayTracingPipelinesKHR", Call.c7(d.fun("vkCreateRayTracingPipelinesKHR"), d.dev, 0, 0, 1, p, 0, out))?
+    let id = peek64(out)
+    let t = d.buf(n * 64, .Send)?
+    for i in 0..n { ok("vkGetRayTracingShaderGroupHandlesKHR", Call.c6(d.fun("vkGetRayTracingShaderGroupHandlesKHR"), d.dev, id, i, 1, 32, t.map + i * 64))? }
+    Prog { id, table: t.at, calls: n - 1 }
+}
+/// Runs a program over `w` by `h` places; `data` goes along (at most 64 bytes).
+pub fn Dev.run(mut d: Dev, p: Prog, data: [u32], w: u32, h: u32) needs { std.Unsafe, Sys, Call } {
+    let bind: u64 = if p.table != 0 { 1000165000 } else { 1 }
+    let _ = Call.c3(d.fun("vkCmdBindPipeline"), d.cmd, bind, p.id)
+    let s = d.m.here(8)
+    d.m.q(d.set)
+    let _ = Call.c8(d.fun("vkCmdBindDescriptorSets"), d.cmd, bind, d.layout, 0, 1, s, 0, 0)
+    let c = d.m.zeros(64)
+    let _ = Sys.put32(c, data, data.len() * 4)
+    let _ = Call.c6(d.fun("vkCmdPushConstants"), d.cmd, d.layout, 0x2000 | 256 | 32, 0, 64, c)
+    if p.table == 0 { let _ = Call.c4(d.fun("vkCmdDispatch"), d.cmd, ((w + 7) / 8).to_u64(), ((h + 7) / 8).to_u64(), 1); return }
+    let r = d.m.here(8)
+    d.m.q(p.table)
+    d.m.q(64)
+    d.m.q(64)
+    let z = d.m.zeros(24)
+    let c_ = d.m.here(8)
+    d.m.q(if p.calls > 0 { p.table + 64 } else { 0 })
+    d.m.q(if p.calls > 0 { 64 } else { 0 })
+    d.m.q(p.calls * 64)
+    let _ = Call.c8(d.fun("vkCmdTraceRaysKHR"), d.cmd, r, z, z, c_, w.to_u64(), h.to_u64(), 1)
+}
+
+fn Dev.turn(mut d: Dev, img: u64, first: u32, count: u32, from: u32, to: u32) needs { std.Unsafe, Call } {
+    let b = d.m.st(45, 0)
+    d.m.us([0x10000, 0x18000, from, to, 0xffffffff, 0xffffffff])
+    d.m.q(img)
+    d.m.us([1, first, count, 0, 1])
+    let _ = Call.c10(d.fun("vkCmdPipelineBarrier"), d.cmd, 0x10000, 0x10000, 0, 0, 0, 0, 0, 1, b)
+}
+/// Formats: 43 colour in sRGB, 37 four numbers of 8 bits, 123 light in 9+9+9+5 bits, 103 two, 100 one and 109 four numbers of 32 bits.
+/// Puts a picture on the card and returns its place in the table; `edge`: 0 repeats, 2 stops at the rim.
+pub fn Dev.picture(mut d: Dev, w: u32, h: u32, format: u32, src: Buf, small: bool, edge: u32) -> u32 needs { std.Unsafe, Sys, Call } fails { Error } {
+    let levels: u32 = 1
+    if small { while (std.num.max(w, h) >> levels) > 0 { levels += 1 } }
+    d.m.clear()
+    let ci = d.m.st(14, 0)
+    d.m.us([0, 1, format, w, h, 1, levels, 1, 1, 0, 7, 0, 0])
+    d.m.q(0)
+    d.m.u(0)
+    let out = d.m.zeros(8)
+    ok("vkCreateImage", Call.c4(d.fun("vkCreateImage"), d.dev, ci, 0, out))?
+    let img = peek64(out)
+    let need = d.m.zeros(24)
+    let _ = Call.c3(d.fun("vkGetImageMemoryRequirements"), d.dev, img, need)
+    let r = d.reserve(need, img, .Card, false)?
+    ok("vkBindImageMemory", Call.c4(d.fun("vkBindImageMemory"), d.dev, img, r.0, 0))?
+    d.begin()?
+    d.turn(img, 0, levels, 0, 7)
+    let c = d.m.here(8)
+    d.m.q(0)
+    d.m.us([0, 0, 1, 0, 0, 1, 0, 0, 0, w, h, 1])
+    let _ = Call.c6(d.fun("vkCmdCopyBufferToImage"), d.cmd, src.id, img, 7, 1, c)
+    for i in 1..levels {
+        d.turn(img, i - 1, 1, 7, 6)
+        let b = d.m.here(4)
+        d.m.us([1, i - 1, 0, 1, 0, 0, 0, std.num.max(w >> (i - 1), 1), std.num.max(h >> (i - 1), 1), 1])
+        d.m.us([1, i, 0, 1, 0, 0, 0, std.num.max(w >> i, 1), std.num.max(h >> i, 1), 1])
+        let _ = Call.c8(d.fun("vkCmdBlitImage"), d.cmd, img, 6, img, 7, 1, b, 1)
+    }
+    if levels > 1 { d.turn(img, 0, levels - 1, 6, 5) }
+    d.turn(img, levels - 1, 1, 7, 5)
+    d.finish()?
+    d.m.clear()
+    let vi = d.m.st(15, 0)
+    d.m.u(0)
+    d.m.q(img)
+    d.m.us([1, format, 0, 0, 0, 0, 1, 0, levels, 0, 1])
+    let o2 = d.m.zeros(8)
+    ok("vkCreateImageView", Call.c4(d.fun("vkCreateImageView"), d.dev, vi, 0, o2))?
+    let view_ = peek64(o2)
+    let si = d.m.st(31, 0)
+    d.m.us([0, 1, 1, 1, edge, if format == 123 { 2 } else { edge }, edge])
+    d.m.f(0.0)
+    d.m.u(0)
+    d.m.f(1.0)
+    d.m.us([0, 0])
+    d.m.f(0.0)
+    d.m.f(16.0)
+    d.m.us([0, 0])
+    ok("vkCreateSampler", Call.c4(d.fun("vkCreateSampler"), d.dev, si, 0, o2))?
+    let ii = d.m.here(8)
+    d.m.q(peek64(o2))
+    d.m.q(view_)
+    d.m.u(5)
+    let w_ = d.m.st(35, 0)
+    d.m.q(d.set)
+    d.m.us([0, d.seen, 1, 1])
+    d.m.q(ii)
+    d.m.q(0)
+    d.m.q(0)
+    let _ = Call.c5(d.fun("vkUpdateDescriptorSets"), d.dev, 1, w_, 0, 0)
+    d.pics.push((img, w, h))
+    d.seen += 1
+    d.seen - 1
+}
+/// New content for a picture without smaller copies.
+pub fn Dev.repaint(mut d: Dev, i: u32, src: Buf) needs { std.Unsafe, Call } {
+    let (img, w, h) = d.pics[i.to_u64()]
+    d.turn(img, 0, 1, 5, 7)
+    let c = d.m.here(8)
+    d.m.q(0)
+    d.m.us([0, 0, 1, 0, 0, 1, 0, 0, 0, w, h, 1])
+    let _ = Call.c6(d.fun("vkCmdCopyBufferToImage"), d.cmd, src.id, img, 7, 1, c)
+    d.turn(img, 0, 1, 7, 5)
+}
+
+/// Body of numbers in the second table: 3 dimensions, fading between its places.
+@derive(Copy) pub struct Solid { img: u64 = 0, view_: u64 = 0, mem: u64 = 0, room: u64 = 0, w: u32 = 0, h: u32 = 0, deep: u32 = 0, format: u32 = 0 }
+/// Makes place `slot` of the table a body of this size. Formats: 9 one, 16 two and 37 four numbers of 8 bits, 97 four of 16 bits with a power.
+pub fn Dev.solid(mut d: Dev, slot: u32, w: u32, h: u32, deep: u32, format: u32, repeats: bool) needs { std.Unsafe, Sys, Call } fails { Error } {
+    let s = d.solids[slot.to_u64()]
+    if s.w == w && s.h == h && s.deep == deep && s.format == format { return }
+    d.m.clear()
+    if s.img != 0 {
+        let _ = Call.c3(d.fun("vkDestroyImageView"), d.dev, s.view_, 0)
+        let _ = Call.c3(d.fun("vkDestroyImage"), d.dev, s.img, 0)
+    }
+    let ci = d.m.st(14, 0)
+    d.m.us([0, 2, format, w, h, deep, 1, 1, 1, 0, 6, 0, 0])
+    d.m.q(0)
+    d.m.u(0)
+    let out = d.m.zeros(8)
+    ok("vkCreateImage", Call.c4(d.fun("vkCreateImage"), d.dev, ci, 0, out))?
+    s.img = peek64(out)
+    let need = d.m.zeros(24)
+    let _ = Call.c3(d.fun("vkGetImageMemoryRequirements"), d.dev, s.img, need)
+    let size = peek64(need)
+    if size > s.room {
+        if s.mem != 0 { let _ = Call.c3(d.fun("vkFreeMemory"), d.dev, s.mem, 0); d.on_card -= s.room }
+        // clouds grow: some room for the next pictures
+        poke64(need, size + size / 4)
+        let r = d.reserve(need, s.img, .Card, false)?
+        s.mem = r.0
+        s.room = r.1
+    }
+    ok("vkBindImageMemory", Call.c4(d.fun("vkBindImageMemory"), d.dev, s.img, s.mem, 0))?
+    let vi = d.m.st(15, 0)
+    d.m.u(0)
+    d.m.q(s.img)
+    d.m.us([2, format, 0, 0, 0, 0, 1, 0, 1, 0, 1])
+    ok("vkCreateImageView", Call.c4(d.fun("vkCreateImageView"), d.dev, vi, 0, out))?
+    s.view_ = peek64(out)
+    let ii = d.m.here(8)
+    d.m.q(if repeats { d.looks[1] } else { d.looks[0] })
+    d.m.q(s.view_)
+    d.m.u(5)
+    let w_ = d.m.st(35, 0)
+    d.m.q(d.set)
+    d.m.us([1, slot, 1, 1])
+    d.m.q(ii)
+    d.m.q(0)
+    d.m.q(0)
+    let _ = Call.c5(d.fun("vkUpdateDescriptorSets"), d.dev, 1, w_, 0, 0)
+    s.w = w
+    s.h = h
+    s.deep = deep
+    s.format = format
+    d.solids[slot.to_u64()] = s
+}
+/// Orders the numbers from `at` in `src` into body `slot`.
+pub fn Dev.pour(mut d: Dev, slot: u32, src: Buf, at: u64) needs { std.Unsafe, Call } {
+    let s = d.solids[slot.to_u64()]
+    d.turn(s.img, 0, 1, 0, 7)
+    let c = d.m.here(8)
+    d.m.q(at)
+    d.m.us([0, 0, 1, 0, 0, 1, 0, 0, 0, s.w, s.h, s.deep])
+    let _ = Call.c6(d.fun("vkCmdCopyBufferToImage"), d.cmd, src.id, s.img, 7, 1, c)
+    d.turn(s.img, 0, 1, 7, 5)
+}
+
+/// A tree of triangles or of bodies.
+@derive(Copy) pub struct Tree { pub id: u64, pub at: u64, buf: Buf, room: u64 }
+/// What a tree is built from: corners with their step, and tight triples of 32 bits.
+@derive(Copy) pub struct Shape { pub corners: u64, pub step: u64, pub count: u32, pub triples: u64, pub tris: u32 }
+
+fn Dev.geometry(mut d: Dev, s: Shape, bodies: u64) -> u64 needs { std.Unsafe } {
+    let g = d.m.st(1000150006, 0)
+    if bodies != 0 {
+        d.m.u(2)
+        let a = d.m.st(1000150004, 0)
+        d.m.u(0)
+        d.m.q(bodies)
+        // the place for the data is as large as the largest kind
+        while d.m.here(8) < a + 64 { d.m.q(0) }
+    } else {
+        d.m.u(0)
+        let a = d.m.st(1000150005, 0)
+        d.m.u(106)
+        d.m.q(s.corners)
+        d.m.q(s.step)
+        d.m.us([s.count - 1, 1])
+        d.m.q(s.triples)
+        d.m.q(0)
+        assert d.m.here(8) == a + 64
+    }
+    d.m.u(1) // opaque
+    let _ = d.m.here(8)
+    g
+}
+fn Dev.build_info(mut d: Dev, g: u64, top: bool, flags: u32, dst: u64, room: u64) -> u64 needs { std.Unsafe } {
+    let b = d.m.st(1000150000, 0)
+    d.m.us([if top { 0 } else { 1 }, flags, 0])
+    d.m.q(0)
+    d.m.q(dst)
+    d.m.u(1)
+    d.m.q(g)
+    d.m.q(0)
+    d.m.q(room)
+    b
+}
+fn Dev.new_tree(mut d: Dev, size: u64, top: bool) -> Tree needs { std.Unsafe, Sys, Call } fails { Error } {
+    let buf = d.buf(size, .Card)?
+    let ci = d.m.st(1000150017, 0)
+    d.m.u(0)
+    d.m.q(buf.id)
+    d.m.q(0)
+    d.m.q(size)
+    d.m.u(if top { 0 } else { 1 })
+    d.m.q(0)
+    let out = d.m.zeros(8)
+    ok("vkCreateAccelerationStructureKHR", Call.c4(d.fun("vkCreateAccelerationStructureKHR"), d.dev, ci, 0, out))?
+    let id = peek64(out)
+    let ai = d.m.st(1000150002, 0)
+    d.m.q(id)
+    Tree { id, at: Call.r2(d.fun("vkGetAccelerationStructureDeviceAddressKHR"), d.dev, ai), buf, room: 0 }
+}
+pub fn Dev.drop_tree(mut d: Dev, t: Tree) needs { std.Unsafe, Call } {
+    let _ = Call.c3(d.fun("vkDestroyAccelerationStructureKHR"), d.dev, t.id, 0)
+    d.drop(t.buf)
+}
+fn Dev.tree_sizes(mut d: Dev, b: u64, n: u32) -> (u64, u64) needs { std.Unsafe, Sys, Call } {
+    let c = d.m.here(4)
+    d.m.u(n)
+    let s = d.m.zeros(40)
+    poke(s, 1000150020)
+    let _ = Call.c5(d.fun("vkGetAccelerationStructureBuildSizesKHR"), d.dev, 1, b, c, s)
+    (peek64(s + 16), peek64(s + 32))
+}
+fn Dev.order_build(mut d: Dev, b: u64, n: u32) needs { std.Unsafe, Call } {
+    let r = d.m.here(8)
+    d.m.us([n, 0, 0, 0])
+    let rr = d.m.here(8)
+    d.m.q(r)
+    let _ = Call.c4(d.fun("vkCmdBuildAccelerationStructuresKHR"), d.cmd, 1, b, rr)
+}
+/// Tree of triangles, made for fast looking up and pressed together.
+pub fn Dev.tree(mut d: Dev, s: Shape) -> Tree needs { std.Unsafe, Sys, Call } fails { Error } {
+    d.m.clear()
+    let g = d.geometry(s, 0)
+    let (size, room) = d.tree_sizes(d.build_info(g, false, 6, 0, 0), s.tris)
+    let t = d.new_tree(size, false)?
+    let work = d.buf(room + 256, .Card)?
+    d.begin()?
+    let g2 = d.geometry(s, 0)
+    let b = d.build_info(g2, false, 6, t.id, (work.at + 255) / 256 * 256)
+    d.order_build(b, s.tris)
+    d.barrier()
+    let _ = Call.c4(d.fun("vkCmdResetQueryPool"), d.cmd, d.sizes, 0, 1)
+    let ids = d.m.here(8)
+    d.m.q(t.id)
+    let _ = Call.c6(d.fun("vkCmdWriteAccelerationStructuresPropertiesKHR"), d.cmd, 1, ids, 1000150000, d.sizes, 0)
+    d.finish()?
+    d.drop(work)
+    let p = d.m.zeros(8)
+    let _ = Call.c8(d.fun("vkGetQueryPoolResults"), d.dev, d.sizes, 0, 1, 8, p, 8, 1 | 2)
+    let c = d.new_tree(peek64(p), false)?
+    d.begin()?
+    let ci = d.m.st(1000150010, 0)
+    d.m.q(t.id)
+    d.m.q(c.id)
+    d.m.u(1)
+    let _ = Call.c2(d.fun("vkCmdCopyAccelerationStructureKHR"), d.cmd, ci)
+    d.finish()?
+    d.drop_tree(t)
+    c
+}
+/// Room for a tree over `n` bodies (64 bytes each at `bodies`); `order_top` fills it for every picture.
+pub fn Dev.top(mut d: Dev, bodies: u64, n: u32) -> (Tree, Buf) needs { std.Unsafe, Sys, Call } fails { Error } {
+    d.m.clear()
+    let g = d.geometry(Shape { corners: 0, step: 0, count: 0, triples: 0, tris: 0 }, bodies)
+    let (size, room) = d.tree_sizes(d.build_info(g, true, 4, 0, 0), n)
+    let t = d.new_tree(size, true)?
+    (t, d.buf(room + 256, .Card)?)
+}
+pub fn Dev.order_top(mut d: Dev, t: Tree, work: Buf, bodies: u64, n: u32) needs { std.Unsafe, Call } {
+    let g = d.geometry(Shape { corners: 0, step: 0, count: 0, triples: 0, tris: 0 }, bodies)
+    let b = d.build_info(g, true, 4, t.id, (work.at + 255) / 256 * 256)
+    d.order_build(b, n)
+    d.barrier()
+}

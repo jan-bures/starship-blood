@@ -1,0 +1,345 @@
+// Patterns for surfaces: noise, cells, pictures, bumps, dirt in corners. Formulas and random numbers follow Blender Cycles, so that a material looks the same here, down to the single stain.
+namespace sh
+
+/// What a material may ask for: the point in the space of its body, and the ray that sees it.
+pub struct Ctx {
+    pub p: simd<f32, 4>
+    pub n: simd<f32, 4>
+    pub uv: simd<f32, 4>
+    /// How the picture coordinates grow over the triangle, per metre in each direction.
+    pub gu: simd<f32, 4>
+    pub gv: simd<f32, 4>
+    pub tint: simd<f32, 4>
+    pub own: Own
+    pub random: f32
+    pub index: f32
+    /// Width of the ray at this point in metres, and lengths of the picture coordinates per metre.
+    pub size: f32
+    pub fine: f32
+    pub dice: u32
+    pub body: u32
+    pub now: u32
+    /// Seen by the camera itself: small bumps, corners and rounded edges count.
+    pub near: bool
+}
+/// A finished surface. `through` is 1 for leaves that let light pass.
+pub struct Look {
+    pub base: simd<f32, 4>
+    pub rough: f32
+    pub metal: f32
+    pub n: simd<f32, 4>
+    pub spec: f32
+    pub glow: simd<f32, 4>
+    pub through: f32
+}
+/// Question to the program of a material, and its answer.
+pub struct Ask {
+    pub body: u32, pub prim: u32, pub u: f32, pub v: f32, pub size: f32, pub now: u32, pub dice: u32, pub near: u32, pub at: u32
+    pub base: simd<f32, 4>, pub n: simd<f32, 4>, pub glow: simd<f32, 4>, pub rough: f32, pub metal: f32, pub spec: f32, pub through: f32
+}
+//! raw   asked = a; executeCallableEXT(fam - 1u, 0); return asked;
+pub fn ask(fam: u32, a: Ask) -> Ask { a }
+/// Width of the ray at the point whose material is being worked out: noise much finer than this only averages out, so nobody needs to compute it.
+//! has float foot = 0.
+//! has float many = 0.
+//! raw   foot = a; many = b;
+fn see_as(a: f32, b: f32) { let _ = a + b }
+/// 1 when this point stands for many samples of the pixel.
+//! has float many = 0.
+//! as many
+@inline fn stands_for_many() -> f32 { 0.0 }
+//! has float foot = 0.
+//! as foot
+@inline fn seen_as() -> f32 { 0.0 }
+pub fn ask_ctx(a: Ask) -> Ctx {
+    see_as(a.size, if a.near == 2 { 1.0 } else { 0.0 })
+    let b = body_at(a.body, a.now)
+    let t = tri(b.first + a.prim)
+    let v0 = vert(t.a)
+    let v1 = vert(t.b)
+    let v2_ = vert(t.c)
+    let k = 1.0 - a.u - a.v
+    let p0 = v3(v0.px, v0.py, v0.pz)
+    let e1 = v3(v1.px, v1.py, v1.pz) - p0
+    let e2 = v3(v2_.px, v2_.py, v2_.pz) - p0
+    let c = cross(e1, e2)
+    let q = 1.0 / max(dot(c, c), 1e-30)
+    let b1 = mul(cross(e2, c), q)
+    let b2 = mul(cross(c, e1), q)
+    Ctx {
+        p: p0 + mul(e1, a.u) + mul(e2, a.v), n: a.n
+        uv: v3(v0.u * k + v1.u * a.u + v2_.u * a.v, v0.v * k + v1.v * a.u + v2_.v * a.v, 0.0)
+        gu: mul(b1, v1.u - v0.u) + mul(b2, v2_.u - v0.u), gv: mul(b1, v1.v - v0.v) + mul(b2, v2_.v - v0.v)
+        tint: mul(unpack_tint(v0.c), k) + mul(unpack_tint(v1.c), a.u) + mul(unpack_tint(v2_.c), a.v)
+        own: own_at(b.own), random: b.random, index: b.index, size: a.size
+        fine: sqrt(abs((v1.u - v0.u) * (v2_.v - v0.v) - (v2_.u - v0.u) * (v1.v - v0.v)) / max(length(cross(e1, e2)), 1e-12)), dice: a.dice, body: a.body, now: a.now, near: a.near != 0
+    }
+}
+pub fn answer(a: Ask, l: Look) -> Ask { Ask { body: a.body, prim: a.prim, u: a.u, v: a.v, size: a.size, now: a.now, dice: a.dice, near: a.near, at: a.at, base: l.base, n: l.n, glow: l.glow, rough: l.rough, metal: l.metal, spec: l.spec, through: l.through } }
+/// The same place a little further on, seen as closely as `size`.
+@inline pub fn moved(c: Ctx, d: simd<f32, 4>, size: f32) -> Ctx { Ctx { p: c.p + d, n: c.n, uv: c.uv + v3(dot(c.gu, d), dot(c.gv, d), 0.0), gu: c.gu, gv: c.gv, tint: c.tint, own: c.own, random: c.random, index: c.index, size, fine: c.fine, dice: c.dice, body: c.body, now: c.now, near: c.near } }
+@inline pub fn roll(c: Ctx, i: u32) -> f32 { unit(hash2(c.dice, i + 100)) }
+
+@inline pub fn over(a: f32, b: f32) -> f32 { if b == 0.0 { 0.0 } else { a / b } }
+@inline pub fn less(a: f32, b: f32) -> f32 { if a < b { 1.0 } else { 0.0 } }
+@inline pub fn unit3(a: simd<f32, 4>) -> simd<f32, 4> { mul(a, 1.0 / max(length(a), 1e-20)) }
+@inline pub fn pow3(a: simd<f32, 4>, g: f32) -> simd<f32, 4> { v3(pow(max(x(a), 0.0), g), pow(max(y(a), 0.0), g), pow(max(z(a), 0.0), g)) }
+@inline pub fn turn_z(p: simd<f32, 4>, c: f32, s: f32) -> simd<f32, 4> { v3(x(p) * c - y(p) * s, x(p) * s + y(p) * c, z(p)) }
+/// Moves a value from the range a..b to c..d and stops at its ends.
+@inline pub fn remap(v: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { if a == b { c } else { c + (d - c) * sat((v - a) / (b - a)) } }
+@inline pub fn soft_remap(v: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { if a == b { return c }; let t = sat((v - a) / (b - a)); c + (d - c) * t * t * (3.0 - 2.0 * t) }
+
+@inline fn rot(a: u32, k: u32) -> u32 { a << k | a >> (32 - k) }
+@overflow(wrap) pub fn jenkins(x_: u32, y_: u32, z_: u32) -> u32 {
+    let a: u32 = 0xdeadbf08 + x_
+    let b: u32 = 0xdeadbf08 + y_
+    let c: u32 = 0xdeadbf08 + z_
+    c ^= b
+    c -= rot(b, 14)
+    a ^= c
+    a -= rot(c, 11)
+    b ^= a
+    b -= rot(a, 25)
+    c ^= b
+    c -= rot(b, 16)
+    a ^= c
+    a -= rot(c, 4)
+    b ^= a
+    b -= rot(a, 14)
+    c ^= b
+    c - rot(b, 24)
+}
+@inline fn slope(h_: u32, a: f32, b: f32, c: f32) -> f32 {
+    let h = h_ & 15
+    let u = if h < 8 { a } else { b }
+    let w = if h == 12 || h == 14 { a } else { c }
+    let v = if h < 4 { b } else { w }
+    (if (h & 1) != 0 { -u } else { u }) + (if (h & 2) != 0 { -v } else { v })
+}
+@inline fn fade(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+/// Whole number below `a`, wrapped to 32 bits.
+//! as uint(int(floor(#0)))
+@inline fn cell(a: f32) -> u32 { (std.f32.floor(a) + 8388608.0).to_u32() }
+/// Perlin's noise, about -1 to 1.
+@overflow(wrap) pub fn perlin(p: simd<f32, 4>) -> f32 {
+    let i = cell(x(p))
+    let j = cell(y(p))
+    let k = cell(z(p))
+    let a = fract(x(p))
+    let b = fract(y(p))
+    let c = fract(z(p))
+    let u = fade(a)
+    let v = fade(b)
+    let w = fade(c)
+    let r0 = mix(mix(slope(jenkins(i, j, k), a, b, c), slope(jenkins(i + 1, j, k), a - 1.0, b, c), u), mix(slope(jenkins(i, j + 1, k), a, b - 1.0, c), slope(jenkins(i + 1, j + 1, k), a - 1.0, b - 1.0, c), u), v)
+    let r1 = mix(mix(slope(jenkins(i, j, k + 1), a, b, c - 1.0), slope(jenkins(i + 1, j, k + 1), a - 1.0, b, c - 1.0), u), mix(slope(jenkins(i, j + 1, k + 1), a, b - 1.0, c - 1.0), slope(jenkins(i + 1, j + 1, k + 1), a - 1.0, b - 1.0, c - 1.0), u), v)
+    0.982 * mix(r0, r1, w)
+}
+/// Sum of noises, each twice as fine; 0 to 1. `wide`: width of the ray in cells of the coarsest noise. Noises whose cells are smaller than the ray fade out.
+pub fn noise_sum(p: simd<f32, 4>, detail: u32, rough: f32, wide: f32) -> f32 {
+    let s: f32 = 0.0
+    let amp: f32 = 1.0
+    let all: f32 = 0.0
+    let q = p
+    let w = wide
+    for i in 0..(detail + 1) {
+        if w < 1.5 { s += perlin(q) * amp * sat((1.5 - w) * 1.25) }
+        all += amp
+        amp *= rough
+        q = mul(q, 2.0)
+        w *= 2.0
+    }
+    0.5 * s / all + 0.5
+}
+pub fn noise(p: simd<f32, 4>, scale: f32, detail: u32, rough: f32) -> f32 { noise_sum(mul(p, scale), detail, rough, seen_as() * abs(scale)) }
+pub fn noise3(p: simd<f32, 4>, scale: f32, detail: u32, rough: f32) -> simd<f32, 4> {
+    let q = mul(p, scale)
+    let w = seen_as() * abs(scale)
+    v3(noise_sum(q, detail, rough, w), noise_sum(q + v3(165.44528, 162.76821, 193.4084), detail, rough, w), noise_sum(q + v3(155.58092, 177.15463, 138.14003), detail, rough, w))
+}
+pub fn noise_warped(p: simd<f32, 4>, scale: f32, detail: u32, rough: f32, far: f32) -> f32 {
+    let q = mul(p, scale)
+    noise_sum(q + mul(v3(perlin(q + v3(186.03128, 114.95595, 154.4475)), perlin(q + v3(199.84, 162.29259, 154.04823)), perlin(q + v3(111.63384, 157.3694, 199.08811))), far), detail, rough, seen_as() * abs(scale))
+}
+pub fn white(p: simd<f32, 4>) -> f32 { jenkins(bits(x(p)), bits(y(p)), bits(z(p))).to_f32() * 2.3283064e-10 }
+pub fn wave_y(p: simd<f32, 4>, scale: f32, far: f32, detail: u32, fine: f32, rough: f32) -> f32 {
+    let q = mul(p, scale)
+    0.5 + 0.5 * sin(y(q) * 20.0 + far * (noise_sum(mul(q, fine), detail, rough, seen_as() * abs(scale * fine)) * 2.0 - 1.0) - 1.57079633)
+}
+/// Three random numbers for a cell (Jarzynski and Olano 2020).
+@overflow(wrap) fn scatter(i: u32, j: u32, k: u32) -> simd<f32, 4> {
+    let a = i * 1664525 + 1013904223
+    let b = j * 1664525 + 1013904223
+    let c = k * 1664525 + 1013904223
+    a += b * c
+    b += c * a
+    c += a * b
+    a ^= signed_shift(a)
+    b ^= signed_shift(b)
+    c ^= signed_shift(c)
+    a += b * c
+    b += c * a
+    c += a * b
+    mul(v3((a & 0x7fffffff).to_f32(), (b & 0x7fffffff).to_f32(), (c & 0x7fffffff).to_f32()), 4.656613e-10)
+}
+//! as uint(int(#0) >> 16)
+@inline fn signed_shift(a: u32) -> u32 { if a >> 31 != 0 { a >> 16 | 0xffff0000 } else { a >> 16 } }
+/// The nearest of the points that are strewn over space: distance, its random colour, its place.
+pub struct Cell { pub d: f32, pub c: simd<f32, 4>, pub p: simd<f32, 4> }
+@overflow(wrap) pub fn cells(p_: simd<f32, 4>, scale: f32, loose: f32) -> Cell {
+    let p = mul(p_, scale)
+    let f = v3(floor(x(p)), floor(y(p)), floor(z(p)))
+    let q = p - f
+    let r = Cell { d: 1e9, c: v3(0.0, 0.0, 0.0), p: v3(0.0, 0.0, 0.0) }
+    for i in 0..27u32 {
+        let o = v3((i % 3).to_f32() - 1.0, (i / 3 % 3).to_f32() - 1.0, (i / 9).to_f32() - 1.0)
+        let c = scatter(cell(x(f) + x(o)), cell(y(f) + y(o)), cell(z(f) + z(o)))
+        let w = o + mul(c, loose)
+        let d = length(w - q)
+        if d < r.d { r.d = d; r.c = c; r.p = w }
+    }
+    r.p = mul(r.p + f, 1.0 / scale)
+    r
+}
+/// Distance to the nearest border between cells. From afar, where cracks between them are thinner than a pixel, it goes over into the value that gives a crack of 0.07 its average.
+@overflow(wrap) pub fn cell_edge(p_: simd<f32, 4>, scale: f32, loose: f32) -> f32 {
+    let far = sat(seen_as() * abs(scale) * 6.0 - 0.6)
+    if far >= 1.0 { return 0.0503 }
+    let p = mul(p_, scale)
+    let f = v3(floor(x(p)), floor(y(p)), floor(z(p)))
+    let q = p - f
+    let best: f32 = 1e9
+    let near = v3(0.0, 0.0, 0.0)
+    for i in 0..27u32 {
+        let o = v3((i % 3).to_f32() - 1.0, (i / 3 % 3).to_f32() - 1.0, (i / 9).to_f32() - 1.0)
+        let w = o + mul(scatter(cell(x(f) + x(o)), cell(y(f) + y(o)), cell(z(f) + z(o))), loose) - q
+        let d = dot(w, w)
+        if d < best { best = d; near = w }
+    }
+    let e: f32 = 1e9
+    for i in 0..27u32 {
+        let o = v3((i % 3).to_f32() - 1.0, (i / 3 % 3).to_f32() - 1.0, (i / 9).to_f32() - 1.0)
+        let w = o + mul(scatter(cell(x(f) + x(o)), cell(y(f) + y(o)), cell(z(f) + z(o))), loose) - q
+        let s = w - near
+        if dot(s, s) > 0.0001 { e = min(e, dot(mul(near + w, 0.5), normalize(s))) }
+    }
+    mix(e, 0.0503, far)
+}
+
+/// Picture `t` by picture coordinates; `k`: their length per metre.
+pub fn flat_pick(t: u32, p: simd<f32, 4>, c: Ctx, k: f32) -> simd<f32, 4> { pick(t, v2(x(p), 1.0 - y(p)), log2(max(c.size * k * width(t), 1.0)) - 1.0) }
+/// Picture laid on from three sides, blended where the surface turns.
+pub fn box_pick(t: u32, p: simd<f32, 4>, c: Ctx, k: f32, blend: f32) -> simd<f32, 4> {
+    let s = c.n
+    let a = abs3(s)
+    let n = mul(a, 1.0 / max(x(a) + y(a) + z(a), 1e-9))
+    let l = 0.5 * (1.0 + blend)
+    let w = v3(0.0, 0.0, 0.0)
+    if x(n) > l * (x(n) + y(n)) && x(n) > l * (x(n) + z(n)) { w = v3(1.0, 0.0, 0.0) } else { if y(n) > l * (x(n) + y(n)) && y(n) > l * (y(n) + z(n)) { w = v3(0.0, 1.0, 0.0) } else { if z(n) > l * (x(n) + z(n)) && z(n) > l * (y(n) + z(n)) { w = v3(0.0, 0.0, 1.0) } else {
+        if blend > 0.0 {
+            if z(n) < (1.0 - l) * (y(n) + x(n)) { let q = sat((x(n) / (x(n) + y(n)) - 0.5 * (1.0 - blend)) / blend); w = v3(q, 1.0 - q, 0.0) } else {
+            if x(n) < (1.0 - l) * (y(n) + z(n)) { let q = sat((y(n) / (y(n) + z(n)) - 0.5 * (1.0 - blend)) / blend); w = v3(0.0, q, 1.0 - q) } else {
+            if y(n) < (1.0 - l) * (x(n) + z(n)) { let q = sat((x(n) / (x(n) + z(n)) - 0.5 * (1.0 - blend)) / blend); w = v3(q, 0.0, 1.0 - q) } else {
+                w = mul(mul(n, 2.0 - l) + all3(l - 1.0), 1.0 / (2.0 * l - 1.0))
+            } } }
+        } else { w = v3(1.0, 0.0, 0.0) }
+    } } }
+    let lod = log2(max(c.size * k * width(t), 1.0)) - 1.0
+    let r = v3(0.0, 0.0, 0.0)
+    if x(w) > 0.0 { r = r + mul(pick(t, v2(if x(s) < 0.0 { 1.0 - y(p) } else { y(p) }, 1.0 - z(p)), lod), x(w)) }
+    if y(w) > 0.0 { r = r + mul(pick(t, v2(if y(s) > 0.0 { 1.0 - x(p) } else { x(p) }, 1.0 - z(p)), lod), y(w)) }
+    if z(w) > 0.0 { r = r + mul(pick(t, v2(if z(s) > 0.0 { 1.0 - y(p) } else { y(p) }, 1.0 - x(p)), lod), z(w)) }
+    r
+}
+@inline pub fn tex_no(a: f32) -> u32 { (a + 0.5).to_u32() }
+
+/// How far apart the heights of bumps are measured. Over the width of a pixel their difference is the average slope there: calm, when one point stands for many.
+@inline pub fn bump_step(c: Ctx, part: f32) -> f32 { max(c.size * (if stands_for_many() > 0.0 { max(part, WIDE) } else { part }), 1e-6) }
+const WIDE: f32 = 1.0
+/// The two directions in which Cycles measures the height of bumps. They matter: the slopes come out a little stronger between the two.
+pub fn step_frame(n: simd<f32, 4>) -> Frame3 {
+    let a = v3(z(n) - y(n), x(n) - z(n), y(n) - x(n))
+    if dot(a, a) < 1e-9 { a = v3(z(n) - y(n), x(n) + z(n), -y(n) - x(n)) }
+    let t = normalize(a)
+    Frame3 { t, b: cross(n, t) }
+}
+/// Normal of a surface that is raised by h at a point and by hx, hy one step `g` further along the frame `f` of the surface without bumps; `n` may be bumped already.
+pub fn bumped(n: simd<f32, 4>, h: f32, hx: f32, hy: f32, g: f32, far: f32, strength: f32, f: Frame3) -> simd<f32, 4> {
+    let rx = cross(f.b, n)
+    let ry = cross(n, f.t)
+    let q = dot(f.t, rx)
+    let r = normalize(mul(n, abs(q)) - mul(mul(rx, hx - h) + mul(ry, hy - h), side(q) * far / g))
+    if strength >= 1.0 { r } else { normalize(mix3(n, r, max(strength, 0.0))) }
+}
+/// Share of the directions round the normal that are free for `far` metres.
+pub fn open_share(c: Ctx, far: f32) -> f32 {
+    if !c.near { return 1.0 }
+    let b = body_at(c.body, c.now)
+    let n = normalize(turn(b, c.n))
+    let o = put(b, c.p) + mul(n, max(c.size * 0.01, 2e-5))
+    let f = frame3(n)
+    let s: f32 = 0.0
+    for i in 0..3u32 {
+        let q = disc(v2(unit(hash2(c.dice, i * 2 + 40)), unit(hash2(c.dice, i * 2 + 41))))
+        if clear(o, normalize(from_frame(f, n, v3(x2(q), y2(q), sqrt(max(1.0 - dot2(q, q), 0.0))))), far, c.now) { s += 1.0 }
+    }
+    s * 0.33333333
+}
+/// Normal of the surface with edges rounded by `rad` metres: average over the surface in a small ball.
+pub fn bevel(c: Ctx, rad: f32) -> simd<f32, 4> {
+    if !c.near || c.size > rad * 6.0 { return c.n }
+    let b = body_at(c.body, c.now)
+    let f = frame3(c.n)
+    let s = v3(0.0, 0.0, 0.0)
+    for i in 0..4u32 {
+        let u = unit(hash2(c.dice, i * 3 + 60))
+        // the ray comes along one of three axes
+        let a = c.n
+        let p = f.t
+        let q = f.b
+        if u > 0.5 { if u < 0.75 { a = f.t; p = f.b; q = c.n } else { a = f.b; p = c.n; q = f.t } }
+        let e = cubic(unit(hash2(c.dice, i * 3 + 61))) * rad
+        let up = sqrt(max(rad * rad - e * e, 0.0))
+        let g = TAU * unit(hash2(c.dice, i * 3 + 62))
+        let o = c.p + mul(a, up) + mul(p, e * cos(g)) + mul(q, e * sin(g))
+        s = s + round_hits(c, o, a, up * 2.0, e, rad, f)
+    }
+    if dot(s, s) < 1e-12 { c.n } else { normalize(s) }
+}
+/// Solves 10x³ - 15x⁴ + 6x⁵ = u.
+fn cubic(u: f32) -> f32 {
+    let q = u
+    for i in 0..4u32 {
+        let a = 1.0 - q
+        let g = 30.0 * q * q * a * a
+        if g > 1e-6 { q = sat(q - (((6.0 * q - 15.0) * q + 10.0) * q * q * q - u) / g) }
+    }
+    q
+}
+fn weigh(c: Ctx, prim: u32, u: f32, v: f32, t: f32, o: simd<f32, 4>, a: simd<f32, 4>, e: f32, rad: f32, f: Frame3) -> simd<f32, 4> {
+    let k = tri(body_at(c.body, c.now).first + prim)
+    let v0 = vert(k.a)
+    let v1 = vert(k.b)
+    let v2_ = vert(k.c)
+    let p0 = v3(v0.px, v0.py, v0.pz)
+    let g = normalize(cross(v3(v1.px, v1.py, v1.pz) - p0, v3(v2_.px, v2_.py, v2_.pz) - p0))
+    let n = normalize(mul(unpack_normal(v0.n), 1.0 - u - v) + mul(unpack_normal(v1.n), u) + mul(unpack_normal(v2_.n), v))
+    let p = o - mul(a, t)
+    let r = length(p - c.p)
+    if r >= rad { return v3(0.0, 0.0, 0.0) }
+    let wn = 0.5 * abs(dot(c.n, g))
+    let wt = 0.25 * abs(dot(f.t, g))
+    let wb = 0.25 * abs(dot(f.b, g))
+    let ww = if dot(a, c.n) > 0.9 { wn } else { if dot(a, f.t) > 0.9 { wt } else { wb } }
+    let k3 = (rad - r) / max(rad - e, 1e-9)
+    mul(n, ww / max(wn * wn + wt * wt + wb * wb, 1e-9) * k3 * k3 * k3)
+}
+//! uses weigh
+//! uses body_at
+//! uses put
+//! raw   Body b = body_at(c.body, c.now); vec3 s = vec3(0.);
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(Buf_View(pc.F.v[0].views).v[c.now].tlas), gl_RayFlagsNoOpaqueEXT, 0xffu, put(b, o), 0., normalize(turn(b, -a)), far_);
+//! raw   while (rayQueryProceedEXT(q)) { if (uint(rayQueryGetIntersectionInstanceIdEXT(q, false)) == c.body) { vec2 h = rayQueryGetIntersectionBarycentricsEXT(q, false);
+//! raw     s += weigh(c, uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), h.x, h.y, rayQueryGetIntersectionTEXT(q, false), o, a, e, rad, f); } }
+//! raw   return s;
+fn round_hits(c: Ctx, o: simd<f32, 4>, a: simd<f32, 4>, far: f32, e: f32, rad: f32, f: Frame3) -> simd<f32, 4> { c.n }

@@ -1,0 +1,7 @@
+Package {
+    name: "vk"
+    ffi: Ffi {
+        symbols: ["LoadLibraryA", "GetProcAddress", "calloc", "memcpy", "memset", "@indirect"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

@@ -1,0 +1,69 @@
+// Words of a shader file. Comments vanish, except the ones that start with `//!`: they tell the translator something.
+namespace shade
+
+@derive(Copy, Eq) pub enum K { Name, Num, Op, Note, End }
+pub struct Tok { pub k: K, pub s: str, pub line: u32, pub file: u32, pub nl: bool }
+/// What is wrong and where.
+pub struct Bad { pub why: str, pub file: u32, pub line: u32 }
+
+priv fn letter(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+const TWO: [str; 19] = ["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "<<", ">>", "=>"]
+const THREE: [str; 3] = ["..=", "<<=", ">>="]
+
+pub fn lex(src: str, file: u32, mut out: Vec<Tok>) fails { Bad } {
+    let b: [u8] = src
+    let n = b.len()
+    let i: u64 = 0
+    let line: u32 = 1
+    let nl = true
+    while i < n {
+        let c = b[i]
+        if c == 10 { line += 1; nl = true; i += 1; continue }
+        if c == 32 || c == 9 || c == 13 || c == 59 { if c == 59 { nl = true }; i += 1; continue }
+        if c == 47 && i + 1 < n && b[i + 1] == 47 {
+            let e = i
+            while e < n && b[e] != 10 { e += 1 }
+            if i + 2 < n && b[i + 2] == 33 { out.push(Tok { k: .Note, s: src[i + 3..e].trim(), line, file, nl }) }
+            i = e
+            continue
+        }
+        let a = i
+        if letter(c) {
+            while i < n && (letter(b[i]) || digit(b[i])) { i += 1 }
+            out.push(Tok { k: .Name, s: src[a..i].clone(), line, file, nl })
+        } else if digit(c) {
+            if c == 48 && i + 1 < n && b[i + 1] == 120 {
+                i += 2
+                while i < n && (letter(b[i]) || digit(b[i])) { i += 1 }
+            } else {
+                while i < n && (digit(b[i]) || b[i] == 95) { i += 1 }
+                if i + 1 < n && b[i] == 46 && digit(b[i + 1]) {
+                    i += 1
+                    while i < n && (digit(b[i]) || b[i] == 95) { i += 1 }
+                }
+                if i < n && b[i] == 101 {
+                    i += 1
+                    if i < n && (b[i] == 45 || b[i] == 43) { i += 1 }
+                    while i < n && digit(b[i]) { i += 1 }
+                }
+                while i < n && (letter(b[i]) || digit(b[i])) { i += 1 }
+            }
+            out.push(Tok { k: .Num, s: src[a..i].clone().replace("_", ""), line, file, nl })
+        } else if c == 34 {
+            i += 1
+            while i < n && b[i] != 34 { i += if b[i] == 92 { 2u64 } else { 1 } }
+            i += 1
+            out.push(Tok { k: .Op, s: "\"", line, file, nl })
+        } else {
+            let l: u64 = 1
+            if i + 1 < n { for t in TWO { if src[i..i + 2] == t { l = 2 } } }
+            if i + 2 < n && b[i + 2] < 128 { for t in THREE { if src[i..i + 3] == t { l = 3 } } }
+            if c >= 128 { fail Bad { why: "letter outside ASCII", file, line } }
+            i += l
+            out.push(Tok { k: .Op, s: src[a..i].clone(), line, file, nl })
+        }
+        nl = false
+    }
+    out.push(Tok { k: .End, s: "", line, file, nl: true })
+}

@@ -1,0 +1,4 @@
+// check.js - mesh sanity helpers used by the tests
+export const vol = g => { let v = 0, i = 0; for (const s of g.FS) { for (let k = 1; k < s - 1; k++) { const p = [g.FV[i], g.FV[i + k], g.FV[i + k + 1]].map(q => g.P.slice(q * 3, q * 3 + 3)); v += (p[0][0] * (p[1][1] * p[2][2] - p[1][2] * p[2][1]) - p[0][1] * (p[1][0] * p[2][2] - p[1][2] * p[2][0]) + p[0][2] * (p[1][0] * p[2][1] - p[1][1] * p[2][0])) / 6; } i += s; } return v; };
+export const badEdges = g => { const m = new Map(); let i = 0; for (const s of g.FS) { for (let k = 0; k < s; k++) { const e = g.FV[i + k] + '>' + g.FV[i + (k + 1) % s]; m.set(e, (m.get(e) || 0) + 1); } i += s; } let bad = 0; for (const [e, c] of m) { const [a, b] = e.split('>'); if (!m.has(b + '>' + a) || c > 1) bad++; } return bad; };
+export const nan = g => g.P.some(x => !Number.isFinite(x));
