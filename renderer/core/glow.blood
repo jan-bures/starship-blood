@@ -84,7 +84,7 @@ pub fn ship_hull(p: simd<f32, 4>) -> f32 {
     if ((y2(t) > 0.0) && (y2(t) > (r * 0.6))) { (length2(t) - 0.7) } else { (length2(v2(r + 20.31, z(p) - 38.4)) - 24.81) }
 }
 pub fn flap_aft(z_: f32) -> f32 {
-    if ((z_ < -0.1) || (z_ > 13.8)) { 0.0 } else { (if (z_ < 8.15) { 3.145 } else { ((3.145 * (13.8 - z_)) / 5.65) }) }
+    if ((z_ < -0.1) || (z_ > 12.6)) { 0.0 } else { (if (z_ < 7.7) { 3.145 } else { ((3.145 * (12.6 - z_)) / 4.9) }) }
 }
 pub fn flap_fore(z_: f32) -> f32 {
     if ((z_ < 41.87) || (z_ > 48.6)) { 0.0 } else { (if (z_ < 43.97) { (2.69 + (0.31 * (z_ - 41.87))) } else { ((3.34 * (48.6 - z_)) / 4.63) }) }
@@ -100,7 +100,7 @@ pub fn skirt(p: simd<f32, 4>, ay: f32) -> simd<f32, 2> {
     let R0 = max(R, 0.8)
     let M: f32 = 1.5
     let L: f32 = 1.7
-    let u = flap_aft(zs) * smoothstep(13.8, 10.0, zs)
+    let u = flap_aft(zs) * smoothstep(12.6, 9.0, zs)
     let f = (3.0 * smoothstep(40.2, 44.2, zs)) * smoothstep(49.0, 45.0, zs)
     if (zs > -0.1) && (zs < 15.5) {
         R = mix(4.5, 5.22, smoothstep(15.5, 12.5, zs)) + (u * pa().fa.x)
@@ -163,7 +163,7 @@ pub fn glow(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32) -> Four {
         let m = v3(x(p), ay, z(p))
         let eb = ship_hull(p)
         if z(p) < 16.0 {
-            eb = min(eb, plank(m, v3(0.0, 5.255, 0.0), four_xy(pa().fa), max(flap_aft(clamp(z(p), 0.0, 13.7)), 0.01), 0.0, 13.8))
+            eb = min(eb, plank(m, v3(0.0, 5.255, 0.0), four_xy(pa().fa), max(flap_aft(clamp(z(p), 0.0, 12.5)), 0.01), 0.0, 12.6))
         }
         if z(p) > 36.0 {
             eb = min(eb, plank(m, v3(-0.55, 4.18 - (0.316 * (z(p) - 43.25)), 0.0), four_zw(pa().fa), max(flap_fore(clamp(z(p), 41.9, 48.5)), 0.01), 41.87, 48.6))

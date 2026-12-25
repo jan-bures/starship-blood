@@ -4,8 +4,9 @@ namespace sh
 pub const Re_: f32 = 6371.0
 pub const Rt_: f32 = 6471.0
 pub const PI_: f32 = 3.14159265
-@inline pub fn bR_() -> simd<f32, 4> { v3(5.802e-3, 13.558e-3, 33.1e-3) }
-@inline pub fn aO_() -> simd<f32, 4> { v3(0.650e-3, 1.881e-3, 0.085e-3) }
+// weights of the colours a camera sees, not of single wavelengths: with those the rim of the Earth turns violet
+@inline pub fn bR_() -> simd<f32, 4> { v3(6.5e-3, 14.2e-3, 31.4e-3) }
+@inline pub fn aO_() -> simd<f32, 4> { v3(1.75e-3, 1.45e-3, 0.12e-3) }
 pub const gM_: f32 = 0.80
 
 pub fn dith(j: f32, k: f32) -> f32 {
@@ -171,6 +172,9 @@ pub fn near_land(r: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>, mut dt: f3
     let p0 = ((i - all2(0.5)) + (w1 / a0)) / N
     let p1 = ((i + all2(1.5)) + (w3 / a1)) / N
     let b = mul(mul(four_xyz(look(shot().pics + 7, p0, 0.0)), x2(a0)) + mul(four_xyz(look(shot().pics + 7, v2(x2(p1), y2(p0)), 0.0)), x2(a1)), y2(a0)) + mul(mul(four_xyz(look(shot().pics + 7, v2(x2(p0), y2(p1)), 0.0)), x2(a0)) + mul(four_xyz(look(shot().pics + 7, p1, 0.0)), x2(a1)), y2(a1))
+    // the picture was softened by the satellite and by the curve above: bring its edges back
+    let soft = four_xyz(look(shot().pics + 7, (x_ + all2(0.5)) / N, 1.6))
+    b = max3(b + mul(b - soft, 1.1 + 1.2 * dt), mul(b, 0.5))
     mix3(s, mul(b, 1.0 - (0.5 * dt)), mg)
 }
 pub fn places(e: simd<f32, 4>, gx: simd<f32, 4>, gy: simd<f32, 4>) -> Four {
@@ -200,6 +204,18 @@ pub fn ground(P: simd<f32, 4>, q0: simd<f32, 2>, gx: simd<f32, 4>, gy: simd<f32,
         if w > 0.0 {
             let dt: f32 = 0.0
             let s = near_land(r, four_xy(pl) / rs, four_zw(pl) / rs, mut dt)
+            // a sharp picture of South Texas and the sea off it (flight/gulf_hi.py) lies over the wide one
+            if air().gk.w > 0.0 {
+                let ts = v2(5.44, 3.2)
+                let h = (v2(lon, lat) - v2(-99.04, 23.7)) / ts
+                let hm = min2(h, all2(1.0) - h)
+                let hw = smoothstep(0.0, 0.12, min(x2(hm), y2(hm)))
+                if hw > 0.0 {
+                    let hp = four_xyz(look_wide(shot().pics + 8, h, four_xy(pl) / ts, four_zw(pl) / ts))
+                    s = mix3(s, hp + mul(air().reg_k, 0.8) * (all3(1.0) - hp), hw)
+                    dt = dt * (1.0 - hw)
+                }
+            }
             let lm = dot(s, v3(0.3, 0.6, 0.1))
             let wh = smoothstep(0.20 + (dt * 0.22), 0.48 + (dt * 0.10), lm - (0.9 * (max(x(s), max(y(s), z(s))) - min(x(s), min(y(s), z(s))))))
             let hz = mul(mul(air().reg_k, 0.8), 1.0 - (0.6 * wh))
@@ -366,6 +382,17 @@ pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32,
         let H = normalize(air().sun - d)
         let nh = max(0.0, dot(P, H))
         let rg: f32 = 0.024
+        // from high up the wind shows: rough and smooth patches and long slicks break up the glint of the sun
+        let far = smoothstep(2.0, 12.0, air().height)
+        let calm: f32 = 1.0
+        if far > 0.0 {
+            let k = mul2(q, 0.001)
+            let e = v2(dot2(k, v2(0.80, 0.60)), dot2(k, v2(-0.60, 0.80)))
+            let wide = wisps(mul2(k, 0.035) + all2(11.0))
+            let long = wisps(v2(x2(e) * 0.045, y2(e) * 0.30) + all2(wide * 1.5))
+            rg = rg * mix(1.0, mix(0.55, 1.9, smoothstep(0.34, 0.66, wide)), far)
+            calm = mix(1.0, mix(0.30, 0.66, smoothstep(0.34, 0.68, long)), far)
+        }
         let D = rg / (PI_ * pow(((nh * nh) * (rg - 1.0)) + 1.0, 2.0))
         let F0: f32 = 0.02
         let F = F0 + (((1.0 - F0) * pow(1.0 - nv, 5.0)) * 0.8)
@@ -381,7 +408,7 @@ pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32,
             sk = sk + sky_low(v2(az + ((mod(k.to_f32() * 5.0, 14.0) - 6.5) * 0.014), (asin(min(0.98, (rz * (0.7 + (0.1 * fk))) + (0.045 * fk))) / PI_) + 0.5))
         }
         sk = mul(sk, 1.0 / 14.0)
-        c = mix3(c, (mul(c, 1.0 - F) + mul(sk, F)) + mul(mul(mul(mul(mul(mul(mul(Es, 1.0 / max(ms, 0.02)), step(0.0, ms)), D), Fh), 0.25), 1.0 / max(nv, 0.06)), min(1.0, nv * 12.0)), a.w)
+        c = mix3(c, (mul(c, 1.0 - F) + mul(sk, F)) + mul(mul(mul(mul(mul(mul(mul(Es, 1.0 / max(ms, 0.02)), step(0.0, ms)), D), Fh), 0.25 * calm), 1.0 / max(nv, 0.06)), min(1.0, nv * 12.0)), a.w)
     }
     if air().gk.z > 0.0 {
         let e = v3(dot(air().gx, P), dot(air().gy, P), dot(air().gz, P))
@@ -398,6 +425,50 @@ pub fn haze(d: simd<f32, 4>, D: f32, j: f32, mut Tr: simd<f32, 4>) -> simd<f32, 
         return all3(0.0)
     }
     march(air().height, air().up, d, air().sun, 0.0, D * 0.001, 4, j, mut Tr)
+}
+/// Thin smoke that drifts over the pad after the engines ran, in torn veils without an edge: light in rgb, what comes through in w. `drift` is how much one metre of it takes away, how high it stands, which share of the place it covers, and the time.
+pub fn veils(ro: simd<f32, 4>, d: simd<f32, 4>, D: f32, j: f32) -> Four {
+    let k = air().drift
+    if k.x <= 0.0 { return four(0.0, 0.0, 0.0, 1.0) }
+    let b = crate(ro, d, v3(-900.0, -900.0, 0.0), v3(900.0, 900.0, k.y * 3.2))
+    let t0 = max(x2(b), 0.0)
+    let t1 = min(y2(b), D)
+    if t1 <= t0 { return four(0.0, 0.0, 0.0, 1.0) }
+    let N: u32 = 26
+    let sun = air().sun
+    let mu = dot(air().up, sun)
+    let cs = dot(d, sun)
+    let Es = mul(sun_at(0.05, mu), air().power)
+    let p = 0.45 * (1.0 - 0.42) / pow(max(1.0 + 0.42 - 2.0 * 0.6481 * cs, 0.02), 1.5) + 0.62
+    let sky = sky_on(mu)
+    let L = all3(0.0)
+    let T: f32 = 1.0
+    // steps grow with the distance: near the lens the veils pass close
+    let g = pow((t1 + 12.0) / (t0 + 12.0), 1.0 / N.to_f32())
+    let a = t0 + 12.0
+    for i in 0..N {
+        let e = a * g
+        let t = a + (e - a) * dith(j, 9.0 + i.to_f32()) - 12.0
+        let w = e - a
+        a = e
+        let q = ro + mul(d, t)
+        let c = q + mul(v3(3.4, 5.2, -0.8), k.w)
+        let f0 = grain(mul(c, 0.0085))
+        let f1 = grain(mul(c + mul(v3(1.6, -1.1, 0.7), k.w) + all3(f0 * 30.0), 0.024))
+        let f2 = grain(mul(c + all3(f1 * 14.0), 0.075))
+        let f3 = grain(mul(c + all3(f2 * 4.0), 0.21))
+        let n = f0 * 0.44 + f1 * 0.30 + f2 * 0.17 + f3 * 0.09
+        let edge = 0.72 - 0.30 * k.z
+        let s = k.x * smoothstep(edge, edge + 0.17, n) * exp(-max(z(q), 0.0) / k.y) * smoothstep(620.0, 170.0, length2(xy(q)))
+        if s <= 1e-6 { continue }
+        let deep = exp(-s * 34.0)
+        let l = mul(Es, 0.0795775 * (p * (0.35 + 0.65 * deep) + 0.55)) + mul(sky, 0.30)
+        let o = exp(-s * w)
+        L = L + mul(l, T * (1.0 - o))
+        T = T * o
+        if T < 0.01 { break }
+    }
+    four(x(L), y(L), z(L), T)
 }
 pub fn beyond(d: simd<f32, 4>, ddx: simd<f32, 4>, ddy: simd<f32, 4>, j: f32) -> simd<f32, 4> {
     let mu = dot(air().up, d)

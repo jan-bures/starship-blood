@@ -12,17 +12,16 @@ Unofficial model built from public photographs. Some hidden parts are estimated.
 
 | Folder | Content |
 | --- | --- |
-| [`web/`](web/README.md) | The interactive page. Geometry, light bake, mesh format, renderer and controls in Blood, compiled to WebAssembly. One HTML file that also runs on a phone. |
+| [`web/`](web/README.md) | The model itself (`web/geo/`, used by the page and the film), and the interactive page: light bake, mesh format, renderer and controls. All in Blood, compiled to WebAssembly. One HTML file that also runs on a phone. |
 | [`renderer/`](renderer/README.md) | The path tracer that draws the film: Vulkan ray tracing, sky, smoke, exhaust, plasma, lens and noise removal, all in Blood. Includes its own translator from Blood to GLSL. |
 | [`flight/`](docs/flight.md) | The film: flight path, engines, 45 shots, gas simulations, overlay, sound and the final cut. JavaScript, C and Python. |
-| [`src/`](docs/spec.md) | The model for Blender: geometry, materials, heat shield, hull painting and scene scripts in JavaScript and Python. The film uses the same modules. |
+| [`src/`](docs/spec.md) | Materials of the film, hull painting, and the script that puts the model into a Blender scene |
 | [`bench/`](bench/README.md) | Speed and quality of the renderer compared with Blender Cycles and Retina |
-| `viewer/` | The first version of the page, with three.js. The film still uses its mesh code. |
 | `docs/` | Dimensions and sources of the model, notes on the film, publishing the page |
 
 ## From the model to the film
 
-1. `src/` builds the scene in Blender.
+1. `web/build/tools model` writes the model, and `src/bl_film.js` puts it into a Blender scene, from which the renderer takes meshes and materials.
 2. `flight/src/` says for every moment where the vehicles are, which engines burn and where the camera looks. `flight/sim/smoke.c` and `flight/cfd.mjs` compute smoke and exhaust.
 3. `renderer/tools/` writes both into scene files, and `renderer/film/` draws the frames: about 1.3 s each in 1920 x 1080 on an RTX 4070 Ti.
 4. `flight/assemble.mjs` joins the shots with the overlay and the sound.
@@ -45,7 +44,7 @@ The film needs large files that are not here. They can be downloaded again or co
 | `textures/grunge/` | Smears, dust and scratches from ambientCG, CC0; the names are in `docs/spec.md` |
 | `textures/hull/` | Painted by `python src/paint_hull.py` |
 | `flight/data/` | `python flight/fetch_earth.py`, `python flight/fetch_hls.py` (USGS and NASA) |
-| Blender scenes | `rebuild.sh` and `bl_film.sh`, with Blender and a Baku session named `starship` |
+| Blender scenes | `bl_film.sh`, with Blender and a Baku session named `starship` |
 | Simulations, frames, films | See `docs/flight.md` |
 
 ## Credits
@@ -55,7 +54,7 @@ The film needs large files that are not here. They can be downloaded again or co
 - Ground around the pad: aerial photographs of the USGS National Agriculture Imagery Program, public domain
 - Earth: we acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)
 - Typeface: [B612](https://github.com/polarsys/b612), SIL Open Font License 1.1 (`web/assets/font/OFL.txt`)
-- First viewer and effects of the film: [three.js](https://threejs.org), MIT License
+- Effects of the film: [three.js](https://threejs.org), MIT License
 
 Photographs and recordings of the real vehicles were used for measuring and comparison only and are not included.
 

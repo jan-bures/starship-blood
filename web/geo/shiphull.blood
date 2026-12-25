@@ -57,7 +57,7 @@ priv fn shipblack_run(s: f64, pts: [V2]) -> Vec<V3> {
 /// Rounded black edge along the thermal protection and the painted strip behind the aft flap roots.
 pub fn ship_black() -> Geo {
     let g = Geo.new("Ship_BlackPaint")
-    let r1: [V2; 9] = [v2(95.0, 7.3), v2(104.0, 7.3), v2(113.0, 6.6), v2(115.5, 6.6), v2(115.5, 21.7), v2(104.0, 21.7), v2(104.0, 36.42), v2(131.4, 37.75), v2(131.4, 39.86)]
+    let r1: [V2; 9] = [v2(101.5, 11.98), v2(101.5, 7.42), v2(112.0, 6.6), v2(117.8, 6.6), v2(117.8, 12.0), v2(113.8, 12.48), v2(113.8, 36.91), v2(131.4, 37.75), v2(131.4, 39.86)]
     let r2: [V2; 6] = [v2(131.4, 39.84), v2(131.4, 41.62), v2(111.0, 42.41), v2(105.0, 44.5), v2(106.0, 47.45), v2(180.0, 47.45)]
     g.m("black_paint")
     for side in [-1.0f64, 1.0] {

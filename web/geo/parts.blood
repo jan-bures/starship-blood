@@ -79,7 +79,7 @@ pub fn port(mut g: Geo, r: f64, az: f64, z: f64, big: f64, o: Port = Port {}) {
     }
 }
 /// `off` below 0 means the pipe radius plus 5 cm.
-pub struct Vpipe { off: f64 = -1.0, mat: str = "steel_tube", seg: u64 = 20, cap0: bool = true, cap1: bool = true, first: f64 = 1.0, sp: f64 = 1.83, clamps: bool = true, cm: str = "steel_cast" }
+pub struct Vpipe { off: f64 = -1.0, mat: str = "steel_tube", seg: u64 = 20, cap0: bool = true, cap1: bool = true, first: f64 = 1.0, sp: f64 = 1.83, clamps: bool = true, cm: str = "steel_cast", fold: bool = false }
 /// Vertical pipe on the hull with saddle clamps.
 pub fn vpipe(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, rad: f64, o: Vpipe = Vpipe {}) {
     let off = if o.off < 0.0 { rad + 0.05 } else { o.off }
@@ -91,7 +91,20 @@ pub fn vpipe(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, rad: f64, o: Vpipe =
         g.m(o.mat)
         g.cyl(cylp(big, az, z - 0.05), cylp(big, az, z + 0.05), rad * 1.09, rad * 1.09, o.seg)
         if o.clamps {
-            g.with(radial(r, az, z + 0.25)) { h =>
+            if o.fold { for q in [0.25f64, 0.25 + o.sp / 2.0] {
+                if z + q > z1 - 0.3 { continue }
+                // folded plate from the hull to the pipe, wider in the middle
+                g.with(radial(r, az, z + q)) { h =>
+                    h.m("steel_bright")
+                    let s: [V2; 6] = [v2(0.0, -rad * 0.9), v2(off * 0.50, -rad * 1.75), v2(off * 0.96, -rad * 1.2), v2(off * 0.96, rad * 1.2), v2(off * 0.50, rad * 1.75), v2(0.0, rad * 0.9)]
+                    h.prism(s, -0.11, 0.11)
+                    h.box(0.012, 0.0, 0.0, 0.024, rad * 3.0, 0.30)
+                    h.m("steel_cast")
+                    for y in [-1.0f64, 1.0] { for u in [-0.11f64, 0.11] { h.cyl(v3(0.02, y * rad * 1.25, u), v3(0.045, y * rad * 1.25, u), 0.014, 0.013, 6) } }
+                    h.box(off * 0.50, 0.0, 0.0, 0.012, rad * 3.6, 0.235)
+                }
+            } }
+            if !o.fold { g.with(radial(r, az, z + 0.25)) { h =>
                 h.m(o.cm)
                 h.cbox(off * 0.5, 0.0, 0.0, off + rad * 0.4, rad * 2.9, 0.09, 0.01)
                 for y in [-1.0f64, 1.0] {
@@ -100,7 +113,7 @@ pub fn vpipe(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, rad: f64, o: Vpipe =
                     for q in [-0.06f64, 0.06] { h.cyl(v3(0.02, y * rad * 1.8, q), v3(0.035, y * rad * 1.8, q), 0.011, 0.01, 6) }
                     h.m(o.cm)
                 }
-            }
+            } }
         }
         z += o.sp
     }
@@ -140,6 +153,55 @@ pub fn raceway(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, w: f64, d: f64, se
             h.m("steel_cast")
             h.box(d * 0.5 + 0.008, 0.0, c + 0.006, d + 0.03, w + 0.03, 0.035)
         }
+    }
+}
+/// Its cross-section: height over the hull and across, `o` further out.
+priv fn arch_prof(w: f64, d: f64, o: f64) -> Vec<V2> {
+    let p: Vec<V2> = [v2(0.022 + o, -w / 2.0 - 0.12), v2(0.022 + o, -w / 2.0 - 0.02)]
+    for i in 0..=16u64 {
+        let y = -1.0 + i.to_f64() / 8.0
+        p.push(v2(0.03 + o + (d - 0.03) * (1.0 - y.abs().pow(2.3)).max(0.0).pow(0.80), y * (w / 2.0 + o * 0.6)))
+    }
+    p.push(v2(0.022 + o, w / 2.0 + 0.02))
+    p.push(v2(0.022 + o, w / 2.0 + 0.12))
+    p
+}
+/// Arched cable cover with a flange on both sides, as on the upper half of the booster: one long bright sheet, a raised strap over every joint, a row of standing studs with crossbars along both flanges.
+pub fn arch_cover(mut g: Geo, r: f64, az: f64, z0: f64, z1: f64, w: f64, d: f64, seg: f64 = 1.83) {
+    let n = jround((z1 - z0) / seg).max(1.0)
+    let l = (z1 - z0) / n
+    g.with(radial(r, az, 0.0)) { h =>
+        for i in 0..n.to_u64() {
+            let a = z0 + i.to_f64() * l
+            h.mk("steel_bright", 0.92 + 0.10 * ((i * 7919 % 13).to_f64() / 13.0))
+            let p = arch_prof(w, d, 0.0)
+            let m = p.len()
+            let k0 = h.p.len().to_u32()
+            for q in p { h.v(q.x, q.y, a) }
+            for q in p { h.v(q.x, q.y, a + l) }
+            for k in 0..m - 1 { let k_ = k.to_u32(); h.fuv([k0 + k_, k0 + k_ + 1, k0 + k_ + 1 + m.to_u32(), k0 + k_ + m.to_u32()], [v2(p[k].y, a), v2(p[k + 1].y, a), v2(p[k + 1].y, a + l), v2(p[k].y, a + l)]) }
+            h.m("steel_bright")
+            let e = arch_prof(w, d, 0.016)
+            for zz in [a + 0.02, a + l - 0.055] {
+                let b0 = h.p.len().to_u32()
+                let me = m.to_u32()
+                for q in p { h.v(q.x - 0.002, q.y, zz) }
+                for q in e { h.v(q.x, q.y, zz) }
+                for q in e { h.v(q.x, q.y, zz + 0.035) }
+                for q in p { h.v(q.x - 0.002, q.y, zz + 0.035) }
+                for k in 0..me - 1 { for s in 0..3u32 { h.f([b0 + s * me + k, b0 + s * me + k + 1, b0 + (s + 1) * me + k + 1, b0 + (s + 1) * me + k]) } }
+            }
+            for y in [-1.0f64, 1.0] {
+                for k in 0..12u64 {
+                    let zz = a + (k.to_f64() + 0.5) * l / 12.0
+                    let yy = y * (w / 2.0 + 0.068)
+                    h.cyl(v3(0.022, yy, zz), v3(0.040, yy, zz), 0.017, 0.017, 6, Cyl { cap0: false })
+                    h.cyl(v3(0.040, yy, zz), v3(0.082, yy, zz), 0.007, 0.007, 6, Cyl { cap0: false })
+                    h.box(0.086, yy, zz, 0.010, 0.052, 0.018)
+                }
+            }
+        }
+        h.shade(1.0)
     }
 }
 /// D-shaped profile of a duct: x = height above the hull, y = across.

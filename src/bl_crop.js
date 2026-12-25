@@ -1,3 +1,0 @@
-// bl_crop.js - camera CROP = window {"box":[x0,y0,x1,y1]} of the photo-matched camera PHOTO (pixels of the 7529 x 5022 frame)
-const p = D.objects.get('PHOTO'), [x0, y0, x1, y1] = params.box, w = x1 - x0, h = y1 - y0, m = Math.max(w, h); let c = D.objects.get('CROP'); if (!c) { c = D.objects.new('CROP', D.cameras.new('CROP')); C.scene.collection.objects.link(c); }
-c.matrix_world = p.matrix_world; c.data.sensor_fit = 'AUTO'; c.data.sensor_width = 36; const f = p.data.lens / p.data.sensor_width * 7529; c.data.lens = f / m * 36; c.data.shift_x = ((x0 + x1) / 2 - 7529 / 2) / m + p.data.shift_x * 7529 / m; c.data.shift_y = -((y0 + y1) / 2 - 5022 / 2) / m + p.data.shift_y * 7529 / m; c.data.clip_start = 1; c.data.clip_end = 6000;

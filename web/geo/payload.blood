@@ -1,0 +1,568 @@
+namespace geo
+
+// Inside of the payload bay, the dispenser and the flat satellites (own design after public pictures of the V3 satellites).
+// Twelve rows of two satellites, one behind the other, long side to the door; the stack stands above the slot and moves down.
+
+const BAY_Z0: f64 = 31.95
+const BAY_Z1: f64 = 44.5
+const BAY_R: f64 = 4.40
+const BAY_SLOT: f64 = 34.92
+const BAY_H: f64 = 0.88
+const BAY_HALF: f64 = 54.0
+const SAT_L: f64 = 6.04
+const SAT_W: f64 = 2.90
+const SAT_T: f64 = 0.30
+const SAT_N: u64 = 24
+
+priv fn pay_cr(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 { 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t) }
+/// Catmull-Rom curve through the points, n pieces for each section.
+priv fn pay_smooth(p: [V3], n: u64) -> Vec<V3> {
+    let o: Vec<V3> = []
+    for i in 0..p.len() - 1 {
+        let a = p[if i == 0 { 0 } else { i - 1 }]
+        let b = p[i]
+        let c = p[i + 1]
+        let d = p[std.num.min(p.len() - 1, i + 2)]
+        for k in 0..n {
+            let t = k.to_f64() / n.to_f64()
+            o.push(v3(pay_cr(a.x, b.x, c.x, d.x, t), pay_cr(a.y, b.y, c.y, d.y, t), pay_cr(a.z, b.z, c.z, d.z, t)))
+        }
+    }
+    o.push(p[p.len() - 1])
+    o
+}
+priv fn pay_wire(mut g: Geo, mat: str, q: [V3], rad: f64, n: u64) {
+    g.m(mat)
+    g.tube(pay_smooth(q, 7), rad, n)
+}
+priv fn pay_pick(mut r: Rng, a: f64, b: f64) -> f64 { a + (b - a) * r.next() }
+
+/// Smooth housing: rounded outline, rounded top edge, slightly tapered.
+priv fn pay_rbox(mut h: Geo, a: f64, b: f64, z0: f64, z1: f64, rc: f64, rr: f64, tp: f64) {
+    let ls: Vec<V2> = [v2(0.0, z0), v2(0.0, z0 + (z1 - rr - z0) / 2.0)]
+    for k in 0..9u64 {
+        let f = k.to_f64() * 11.25 * D2R
+        ls.push(v2(rr * (1.0 - f.cos()), z1 - rr + rr * f.sin()))
+    }
+    let o: Vec<Vec<V3>> = []
+    for l in ls {
+        let s = tp * (l.y - z0) / (z1 - z0)
+        let ring: Vec<V3> = [v3(p.x, p.y, l.y) for p in round_rect(a - 2.0 * l.x - s, b - 2.0 * l.x - s, (rc - l.x).max(0.006), 10)]
+        o.push(move ring)
+    }
+    let n = o[0].len()
+    h.m("sat_black")
+    h.patch(n, ls.len() - 1, false) { u, v => o[jround(v * (ls.len() - 1).to_f64()).to_u64()][jround(u * n.to_f64()).to_u64() % n] }
+    h.poly(o[o.len() - 1])
+}
+/// Ribbed wheel lying along y.
+priv fn pay_ribbed(mut g: Geo, p: V3, l: f64, rad: f64, mat: str) {
+    g.with(mt(p.x, p.y, p.z).mul(rx(90.0))) { h =>
+        let pr: Vec<V2> = [v2(0.0, -l / 2.0 - 0.02), v2(rad * 0.62, -l / 2.0 - 0.02), v2(rad * 0.62, -l / 2.0), v2(rad, -l / 2.0)]
+        for i in 0..13u64 {
+            let a = -l / 2.0 + 0.035 + (l - 0.07) * i.to_f64() / 13.0
+            let b = (l - 0.07) / 13.0
+            pr.push(v2(rad, a))
+            pr.push(v2(rad, a + b * 0.52))
+            pr.push(v2(rad * 0.90, a + b * 0.60))
+            pr.push(v2(rad * 0.90, a + b * 0.94))
+        }
+        pr.push(v2(rad, l / 2.0 - 0.035))
+        pr.push(v2(rad, l / 2.0))
+        pr.push(v2(rad * 0.62, l / 2.0))
+        pr.push(v2(rad * 0.62, l / 2.0 + 0.02))
+        pr.push(v2(0.0, l / 2.0 + 0.02))
+        h.m(mat)
+        h.revolve(pr, 40)
+        h.m("dark_hole")
+        h.cyl(v3(0.0, 0.0, l / 2.0 + 0.012), v3(0.0, 0.0, l / 2.0 + 0.0215), rad * 0.30, rad * 0.30, 20)
+        h.cyl(v3(0.0, 0.0, -l / 2.0 - 0.0215), v3(0.0, 0.0, -l / 2.0 - 0.012), rad * 0.30, rad * 0.30, 20)
+        h.m("steel_bright")
+        h.torus(rad * 0.47, 0.008, l / 2.0 + 0.021, 28, 6)
+        h.torus(rad * 0.47, 0.008, -l / 2.0 - 0.021, 28, 6)
+    }
+}
+const PAY_PANEL: [str; 3] = ["sat_panel", "sat_panel_b", "sat_panel_c"]
+
+/// Satellite of the third generation after the pictures of the deployment: long and flat, a mirror-like blue antenna side made of panels, a dark thin edge, both short ends crowded with wheels, boxes, brackets and cables.
+/// x: long axis (parallel to the door; in the bay the satellite is turned by 90 degrees about z), y: width, z: thickness, antenna side up.
+pub fn satellite() -> Geo {
+    let g = Geo.new("Satellite")
+    let r = Rng.new(5)
+    let w = SAT_W
+    let x1 = SAT_L / 2.0 - 0.46
+    let hw = w / 2.0
+    let zt = SAT_T / 2.0
+    // core and frame
+    g.m("sat_dark")
+    g.cbox(0.0, 0.0, 0.0, 2.0 * x1, w - 0.10, SAT_T * 0.46, 0.012)
+    g.m("sat_frame")
+    for s in [-1.0f64, 1.0] {
+        g.cbox(0.0, s * (hw - 0.022), zt - 0.030, 2.0 * x1, 0.044, 0.052, 0.006)
+        g.cbox(0.0, s * (hw - 0.022), -zt + 0.030, 2.0 * x1, 0.044, 0.052, 0.006)
+        g.cbox(s * (x1 - 0.022), 0.0, zt - 0.030, 0.044, w, 0.052, 0.006)
+        g.cbox(s * (x1 - 0.022), 0.0, -zt + 0.030, 0.044, w, 0.052, 0.006)
+    }
+    // ribs between the rails
+    g.m("sat_dark")
+    for s in [-1.0f64, 1.0] {
+        for i in 0..=22u64 { g.cbox(-x1 + 0.03 + i.to_f64() * (2.0 * x1 - 0.06) / 22.0, s * (hw - 0.03), 0.0, if i % 4 != 0 { 0.026 } else { 0.070 }, 0.05, SAT_T - 0.10, 0.004) }
+    }
+    for s in [-1.0f64, 1.0] {
+        g.m("sat_frame")
+        for i in 0..9u64 {
+            let x = -x1 + 0.32 + i.to_f64() * (2.0 * x1 - 0.64) / 8.0
+            g.cbox(x, s * (hw + 0.012), pay_pick(mut r, -0.04, 0.04), 0.10, 0.05, 0.11, 0.008)
+            g.m("steel_bright")
+            g.cyl(v3(x, s * (hw + 0.03), 0.0), v3(x, s * (hw + 0.062), 0.0), 0.020, 0.016, 10)
+            g.m("sat_frame")
+        }
+        g.m("black_paint")
+        for i in 0..13u64 {
+            let x = pay_pick(mut r, -x1 + 0.2, x1 - 0.2)
+            let z = pay_pick(mut r, -0.05, 0.05)
+            let a = pay_pick(mut r, 0.10, 0.34)
+            g.cbox(x, s * (hw - 0.07), z, a, 0.06, pay_pick(mut r, 0.06, 0.13), 0.01)
+        }
+        g.m("white_paint")
+        for i in 0..5u64 {
+            let x = pay_pick(mut r, -x1 + 0.2, x1 - 0.2)
+            let z = pay_pick(mut r, -0.05, 0.05)
+            g.cbox(x, s * (hw - 0.055), z, pay_pick(mut r, 0.05, 0.12), 0.07, 0.05, 0.008)
+        }
+        let way: Vec<V3> = []
+        for i in 0..24u64 {
+            let f = i.to_f64()
+            way.push(v3(-x1 + 0.1 + f * (2.0 * x1 - 0.2) / 23.0, s * (hw - 0.045 + 0.012 * (f * 1.7).sin()), 0.05 + 0.018 * (f * 2.3).sin()))
+        }
+        pay_wire(mut g, "cable_white", way, 0.007, 6)
+    }
+    pay_antenna(mut g, mut r, x1, hw, zt)
+    pay_array(mut g, x1, hw, zt)
+    for e in [-1.0f64, 1.0] { pay_end(mut g, mut r, e, x1 * e, hw) }
+    g
+}
+priv fn pay_field(mut g: Geo, x0: f64, x1: f64, y0: f64, y1: f64, zp: f64, k: u64) {
+    g.m(PAY_PANEL[k % 3])
+    g.cbox((x0 + x1) / 2.0, (y0 + y1) / 2.0, zp, x1 - x0 - 0.014, y1 - y0 - 0.014, 0.020, 0.003)
+}
+/// Antenna side: three large fields in the middle, narrow notched strips on both sides, thin black joints.
+priv fn pay_antenna(mut g: Geo, mut r: Rng, x1: f64, hw: f64, zt: f64) {
+    let w = 2.0 * hw
+    let zp = zt + 0.004
+    let y1 = 0.82
+    let k = 0u64
+    let xs: [f64; 4] = [-x1 + 0.02, -x1 + 0.02 + (2.0 * x1 - 0.04) / 3.0, -x1 + 0.02 + (2.0 * x1 - 0.04) * 2.0 / 3.0, x1 - 0.02]
+    for i in 0..3u64 {
+        let c = (xs[i] + xs[i + 1]) / 2.0
+        pay_field(mut g, xs[i], c, -y1, 0.0, zp, k)
+        pay_field(mut g, c, xs[i + 1], -y1, 0.0, zp, k + 1)
+        pay_field(mut g, xs[i], c, 0.0, y1, zp, k + 2)
+        pay_field(mut g, c, xs[i + 1], 0.0, y1, zp, k + 3)
+        k += 4
+    }
+    for s in [-1.0f64, 1.0] {
+        let cut: Vec<f64> = [xs[0]]
+        while cut[cut.len() - 1] < x1 - 0.75 { cut.push(cut[cut.len() - 1] + pay_pick(mut r, 0.55, 1.15)) }
+        cut.push(xs[3])
+        for i in 0..cut.len() - 1 {
+            let nt = if i % 2 == 1 { 0.10 } else { 0.0 }
+            let a = s * (y1 + 0.012)
+            let b = s * (hw - 0.05 - nt)
+            let l = cut[i + 1] - cut[i]
+            pay_field(mut g, cut[i], cut[i + 1], a.min(b), a.max(b), zp, k + (if r.next() < 0.4 { 1 } else { 0 }))
+            k += 1
+            if nt > 0.0 {
+                g.m("sat_dark")
+                g.cbox((cut[i] + cut[i + 1]) / 2.0, s * (hw - 0.085), zt - 0.004, l * 0.8, 0.06, 0.018, 0.004)
+                g.m("steel_bright")
+                for j in 0..3u64 {
+                    let x = cut[i] + l * (0.2 + 0.3 * j.to_f64())
+                    g.cyl(v3(x, s * (hw - 0.085), zt), v3(x, s * (hw - 0.085), zt + 0.012), 0.010, 0.009, 6)
+                }
+            }
+        }
+    }
+    g.m("sat_line")
+    for i in 1..60u64 { g.box(-x1 + 2.0 * x1 * i.to_f64() / 60.0, 0.0, zp + 0.0104, 0.0035, 2.0 * y1 - 0.02, 0.0006) }
+    for i in 1..19u64 { g.box(0.0, -y1 + 2.0 * y1 * i.to_f64() / 19.0, zp + 0.0104, 2.0 * x1 - 0.06, 0.0035, 0.0006) }
+    g.m("black_paint")
+    for i in 1..3u64 { g.box(xs[i], 0.0, zp + 0.009, 0.020, w - 0.14, 0.004) }
+    g.box(0.0, 0.0, zp + 0.009, 2.0 * x1 - 0.06, 0.010, 0.004)
+    for s in [-1.0f64, 1.0] {
+        g.box(0.0, s * (y1 + 0.006), zp + 0.009, 2.0 * x1 - 0.06, 0.014, 0.004)
+        g.m("sat_frame")
+        for x in [-1.55f64, 0.0, 1.55] { g.cbox(x, s * 0.60, zp + 0.014, 0.050, 0.030, 0.010, 0.003) }
+        g.m("black_paint")
+    }
+}
+/// Other side: the folded solar array, dark cells in frames, two folds on top of each other, hinges and hold-downs.
+priv fn pay_array(mut g: Geo, x1: f64, hw: f64, zt: f64) {
+    let w = 2.0 * hw
+    for f in [v2(-zt - 0.012, 0.0), v2(-zt - 0.046, 0.06)] {
+        let z = f.x
+        let o = f.y
+        g.m("sat_cells")
+        g.cbox(o, 0.0, z, 2.0 * x1 - 0.16, w - 0.30, 0.012, 0.002)
+        g.m("sat_frame")
+        for s in [-1.0f64, 1.0] {
+            g.cbox(o, s * (hw - 0.14), z, 2.0 * x1 - 0.12, 0.030, 0.024, 0.004)
+            g.cbox(o + s * (x1 - 0.07), 0.0, z, 0.030, w - 0.26, 0.024, 0.004)
+        }
+    }
+    g.m("sat_line")
+    for i in 1..36u64 { g.box(-x1 + 2.0 * x1 * i.to_f64() / 36.0 + 0.06, 0.0, -zt - 0.0525, 0.004, w - 0.32, 0.0006) }
+    for i in 1..16u64 { g.box(0.06, -hw + w * i.to_f64() / 16.0, -zt - 0.0525, 2.0 * x1 - 0.20, 0.004, 0.0006) }
+    g.m("steel_bright")
+    for x in [-2.1f64, -0.7, 0.7, 2.1] {
+        for s in [-1.0f64, 1.0] {
+            g.cbox(x, s * (hw - 0.13), -zt - 0.04, 0.12, 0.06, 0.06, 0.008)
+            g.cyl(v3(x, s * (hw - 0.17), -zt - 0.075), v3(x, s * (hw - 0.09), -zt - 0.075), 0.015, 0.015, 10)
+        }
+    }
+}
+priv fn pay_o(e: f64, q: f64, d: f64, y: f64, z: f64) -> V3 { v3(q + e * d, y, z) }
+/// Short end (e = -1 or 1 at x = q): carrier, four ribbed wheels in two pairs, boxes, laser heads, sensors, brackets and cables.
+priv fn pay_end(mut g: Geo, mut r: Rng, e: f64, q: f64, hw: f64) {
+    let w = 2.0 * hw
+    g.m("sat_dark")
+    g.cbox(q + e * 0.20, 0.0, -0.045, 0.40, w - 0.34, 0.13, 0.012)
+    g.m("sat_dark")
+    g.cbox(q + e * 0.405, 0.0, -0.085, 0.022, w - 0.30, 0.09, 0.005)
+    g.m("sat_frame")
+    g.cbox(q + e * 0.405, 0.0, -0.034, 0.034, w - 0.30, 0.018, 0.004)
+    g.m("dark_hole")
+    for i in 0..18u64 { g.cyl(pay_o(e, q, 0.4165, -1.2 + i.to_f64() * 0.141, -0.085), pay_o(e, q, 0.4175, -1.2 + i.to_f64() * 0.141, -0.085), 0.022, 0.022, 16) }
+    g.m("steel_bright")
+    for i in 0..17u64 { g.cyl(pay_o(e, q, 0.416, -1.13 + i.to_f64() * 0.141, -0.06), pay_o(e, q, 0.426, -1.13 + i.to_f64() * 0.141, -0.06), 0.009, 0.008, 6) }
+    let sorts: [str; 5] = ["black_paint", "sat_frame", "black_block", "steel_bright", "sat_gold"]
+    for i in 0..9u64 {
+        let y = -1.16 + i.to_f64() * 0.285 + pay_pick(mut r, -0.05, 0.05)
+        let a = pay_pick(mut r, 0.07, 0.17)
+        let b = pay_pick(mut r, 0.05, 0.10)
+        let z = pay_pick(mut r, -0.10, 0.0)
+        g.m(sorts[i % 5])
+        g.cbox(q + e * (0.425 + b / 2.0), y, z, b, a, pay_pick(mut r, 0.05, 0.10), 0.008)
+    }
+    pay_camera(mut g, e, q)
+    g.m("sat_dark")
+    for i in 0..15u64 { g.cbox(q + e * 0.20, -hw + 0.24 + i.to_f64() * (w - 0.48) / 14.0, 0.034, 0.38, 0.022, 0.030, 0.003) }
+    for t in [v3(-0.98, 0.10, 0.15), v3(-0.98, 0.10, 0.345), v3(0.92, 0.10, 0.15), v3(0.92, 0.10, 0.345)] {
+        pay_ribbed(mut g, pay_o(e, q, t.z, t.x, t.y), 0.40, 0.082, if r.next() < 0.5 { "steel_gold" } else { "steel_bright" })
+        g.m("sat_dark")
+        g.cbox(q + e * t.z, t.x, 0.025, 0.13, 0.30, 0.05, 0.006)
+    }
+    let boxes: [[f64; 5]; 5] = [[0.20, -0.46, 0.30, 0.40, if e > 0.0 { 0.17 } else { 0.115 }], [0.24, 0.02, 0.34, 0.34, if e > 0.0 { 0.21 } else { 0.075 }], [0.18, 0.44, 0.26, 0.28, 0.14], [0.24, 1.26, 0.22, 0.18, 0.16], [0.22, -1.30, 0.26, 0.16, 0.13]]
+    for t in boxes {
+        let d = t[0]
+        let y = t[1]
+        let a = t[2]
+        let b = t[3]
+        let c = t[4]
+        g.m("black_paint")
+        g.cbox(q + e * d, y, 0.025 + c / 2.0, a, b, c, 0.012)
+        g.m("steel_bright")
+        for u in [-1.0f64, 1.0] {
+            for v in [-1.0f64, 1.0] { g.cyl(v3(q + e * d + u * a * 0.42, y + v * b * 0.42, 0.025 + c), v3(q + e * d + u * a * 0.42, y + v * b * 0.42, 0.033 + c), 0.010, 0.009, 6) }
+        }
+        g.m("sat_line")
+        for i in 0..5u64 { g.cbox(q + e * d - a * 0.3 + i.to_f64() * a * 0.15, y, 0.029 + c, a * 0.05, b * 0.62, 0.008, 0.002) }
+    }
+    // laser terminal: housing with a round window that looks along the orbit
+    g.with(mt(q + e * 0.22, if e > 0.0 { 0.20 } else { -0.90 }, 0.235).mul(rz(e * 25.0))) { h =>
+        h.m("black_block")
+        h.cbox(0.0, 0.0, 0.05, 0.26, 0.24, 0.19, 0.045)
+        h.m("steel_bright")
+        h.cyl(v3(e * 0.125, 0.0, 0.06), v3(e * 0.150, 0.0, 0.06), 0.074, 0.070, 36)
+        h.m("dark_panel")
+        h.cyl(v3(e * 0.148, 0.0, 0.06), v3(e * 0.153, 0.0, 0.06), 0.058, 0.058, 36)
+        h.m("sat_frame")
+        h.cyl(v3(0.0, 0.0, -0.07), v3(0.0, 0.0, -0.04), 0.11, 0.10, 30)
+    }
+    g.m("sat_blue")
+    for y in [-0.70f64, 0.66, 1.12] {
+        g.with(mt(q + e * 0.12, y, 0.05)) { h =>
+            h.cbox(-0.055, 0.0, 0.05, 0.018, 0.05, 0.12, 0.004)
+            h.cbox(0.055, 0.0, 0.05, 0.018, 0.05, 0.12, 0.004)
+            h.cbox(0.0, 0.0, 0.112, 0.128, 0.05, 0.018, 0.004)
+        }
+    }
+    g.m("sat_blue")
+    g.cbox(q + e * 0.34, -0.14, 0.066, 0.10, 0.06, 0.05, 0.006)
+    // terminal strip
+    g.m("white_paint")
+    for i in 0..7u64 { g.cbox(q + e * 0.385, -0.30 + i.to_f64() * 0.052, 0.06, 0.030, 0.030, 0.05, 0.004) }
+    g.m("sat_frame")
+    g.cbox(q + e * 0.385, -0.144, 0.030, 0.036, 0.42, 0.014, 0.003)
+    for k in 0..7u64 {
+        let i = k.to_f64()
+        pay_wire(mut g, "hose_black", [pay_o(e, q, 0.38, -0.30 + i * 0.052, 0.088), pay_o(e, q, 0.33, -0.27 + i * 0.046, 0.15), pay_o(e, q, 0.24, -0.20 + i * 0.03, 0.17 + 0.006 * i), pay_o(e, q, 0.12, -0.14 + i * 0.02, 0.10), pay_o(e, q, 0.02, -0.1 + i * 0.02, 0.06)], 0.0065, 6)
+    }
+    pay_wire(mut g, "cable_white", [pay_o(e, q, 0.05, -1.25, 0.04), pay_o(e, q, 0.12, -1.12, 0.12), pay_o(e, q, 0.24, -0.76, 0.20), pay_o(e, q, 0.36, -0.62, 0.13), pay_o(e, q, 0.37, -0.44, 0.07)], 0.015, 10)
+    pay_wire(mut g, "cable_white", [pay_o(e, q, 0.04, 0.54, 0.05), pay_o(e, q, 0.18, 0.62, 0.20), pay_o(e, q, 0.30, 0.70, 0.24), pay_o(e, q, 0.40, 0.68, 0.10), pay_o(e, q, 0.41, 0.60, 0.0)], 0.013, 10)
+    pay_wire(mut g, "steel_braid", [pay_o(e, q, 0.06, 1.32, 0.05), pay_o(e, q, 0.18, 1.18, 0.19), pay_o(e, q, 0.24, 1.10, 0.22), pay_o(e, q, 0.30, 0.82, 0.22), pay_o(e, q, 0.35, 0.56, 0.12), pay_o(e, q, 0.30, 0.40, 0.06)], 0.011, 8)
+    for i in 0..9u64 {
+        let y = pay_pick(mut r, -1.2, 1.2)
+        let y2 = y + pay_pick(mut r, -0.35, 0.35)
+        let mat = if r.next() < 0.5 { "hose_black" } else if r.next() < 0.5 { "cable_white" } else { "steel_braid" }
+        let a = pay_o(e, q, pay_pick(mut r, 0.02, 0.12), y, 0.04)
+        let bd = pay_pick(mut r, 0.10, 0.26)
+        let b = pay_o(e, q, bd, (2.0 * y + y2) / 3.0, pay_pick(mut r, 0.10, 0.17))
+        let cd = pay_pick(mut r, 0.20, 0.36)
+        let c = pay_o(e, q, cd, (y + 2.0 * y2) / 3.0, pay_pick(mut r, 0.10, 0.17))
+        let d = pay_o(e, q, pay_pick(mut r, 0.28, 0.40), y2, 0.03)
+        pay_wire(mut g, mat, [a, b, c, d], pay_pick(mut r, 0.005, 0.009), 6)
+    }
+    g.m("sat_frame")
+    for y in [-1.40f64, 1.40] {
+        g.beam(pay_o(e, q, 0.0, y, 0.03), pay_o(e, q, 0.40, y * 0.97, 0.03), 0.03, 0.05)
+        g.beam(pay_o(e, q, 0.02, y, 0.05), pay_o(e, q, 0.38, y * 0.97, 0.19), 0.018, 0.018)
+        g.beam(pay_o(e, q, 0.38, y * 0.97, 0.03), pay_o(e, q, 0.38, y * 0.97, 0.20), 0.022, 0.022)
+    }
+    for t in [v2(-1.24, 0.30), v2(1.22, 0.24), v2(-0.22, 0.34)] {
+        g.m("steel_bright")
+        g.cyl(pay_o(e, q, 0.36, t.x, 0.06), pay_o(e, q, 0.44, t.x * 1.01, 0.06 + t.y), 0.0045, 0.003, 8)
+        g.m("white_paint")
+        g.cyl(pay_o(e, q, 0.44, t.x * 1.01, 0.06 + t.y), pay_o(e, q, 0.445, t.x * 1.01, 0.075 + t.y), 0.008, 0.008, 8)
+    }
+    g.m("steel_bright")
+    for i in 0..16u64 {
+        let y = pay_pick(mut r, -1.35, 1.35)
+        let d = pay_pick(mut r, 0.04, 0.38)
+        let a = pay_pick(mut r, 0.03, 0.07)
+        let b = pay_pick(mut r, 0.03, 0.07)
+        g.cbox(q + e * d, y, 0.036, a, b, pay_pick(mut r, 0.02, 0.07), 0.004)
+    }
+    g.m("sat_gold")
+    for y in [-0.24f64, 0.70] { g.cbox(q + e * 0.10, y, 0.065, 0.12, 0.16, 0.07, 0.01) }
+    // thrusters
+    g.m("eng_dark")
+    for y in [-0.72f64, -0.58, 0.60] { g.cyl(pay_o(e, q, 0.40, y, -0.05), pay_o(e, q, 0.455, y, -0.05), 0.030, 0.042, 20, Cyl { cap1: false }) }
+}
+/// Camera housing with a round window and its hinge.
+priv fn pay_camera(mut g: Geo, e: f64, q: f64) {
+    g.with(mt(q + e * 0.305, if e > 0.0 { -0.60 } else { -0.30 }, 0.285)) { h =>
+        pay_rbox(mut h, 0.24, 0.29, -0.125, 0.135, 0.055, 0.045, 0.026)
+        h.m("sat_dark")
+        h.cbox(0.0, 0.0, -0.135, 0.27, 0.32, 0.022, 0.005)
+        h.m("steel_bright")
+        for u in [-1.0f64, 1.0] {
+            for v in [-1.0f64, 1.0] { h.cyl(v3(u * 0.118, v * 0.145, -0.124), v3(u * 0.118, v * 0.145, -0.112), 0.010, 0.009, 12) }
+        }
+        h.with(mt(-0.02, 0.139, -0.002).mul(rx(-90.0))) { c =>
+            c.m("dark_hole")
+            c.revolve([v2(0.058, -0.006), v2(0.058, 0.0015), v2(0.0, 0.0015)], 56)
+            c.m("sat_black")
+            c.revolve([v2(0.058, 0.0015), v2(0.060, 0.006), v2(0.068, 0.006), v2(0.071, -0.004)], 56)
+        }
+        h.m("sat_black")
+        h.cbox(0.03, 0.178, -0.070, 0.10, 0.085, 0.085, 0.010)
+        h.with(mt(0.03, 0.228, -0.070).mul(ry(90.0))) { c =>
+            c.m("steel_bright")
+            c.revolve([v2(0.0, -0.046), v2(0.020, -0.046), v2(0.020, 0.046), v2(0.0, 0.046)], 48)
+            c.m("sat_black")
+            c.revolve([v2(0.020, -0.036), v2(0.044, -0.036), v2(0.047, -0.033), v2(0.047, 0.033), v2(0.044, 0.036), v2(0.020, 0.036)], 56)
+            c.m("steel_bright")
+            c.torus(0.028, 0.003, 0.037, 40, 8)
+            c.torus(0.028, 0.003, -0.037, 40, 8)
+        }
+        for u in [-1.0f64, 1.0] {
+            h.m("sat_dark")
+            h.cbox(0.03 + u * 0.056, 0.236, -0.105, 0.014, 0.075, 0.125, 0.004)
+        }
+        h.m("sat_dark")
+        h.cbox(0.03, 0.236, -0.170, 0.16, 0.11, 0.016, 0.004)
+    }
+}
+
+const BAY_HW: f64 = BAY_HALF * D2R * SR
+const BAY_HH: f64 = BAY_H / 2.0
+const BAY_RC: f64 = 0.43
+/// Width of the frame round the opening.
+const BAY_FR: f64 = 0.12
+priv fn bay_lim(m: f64) -> f64 { (BAY_HW + m) / SR / D2R }
+/// Half height of the opening, widened by m, at an azimuth; -1 outside.
+priv fn bay_half(a: f64, m: f64) -> f64 {
+    let x = (a - 180.0).abs() * D2R * SR
+    let e = (x - (BAY_HW - BAY_RC)).max(0.0)
+    let q = BAY_RC + m
+    if x > BAY_HW + m { -1.0 } else { BAY_HH - BAY_RC + (q * q - e * e).max(0.0).sqrt() }
+}
+priv fn bay_wall(z: f64) -> f64 { BAY_R.min(ship_r(z) - 0.10) }
+priv fn bay_outline(m: f64) -> Vec<V2> {
+    let p = round_rect(2.0 * (BAY_HW + m), 2.0 * (BAY_HH + m), BAY_RC + m, 10)
+    let o: Vec<V2> = []
+    for i in 0..p.len() {
+        let c = p[i]
+        let e = p[(i + 1) % p.len()]
+        let k = if i % 11 == 10 && (e.x - c.x).abs() > 1.0 { 48u64 } else { 1u64 }
+        for j in 0..k {
+            let t = j.to_f64()
+            o.push(v2(c.x + (e.x - c.x) * t / k.to_f64(), c.y + (e.y - c.y) * t / k.to_f64()))
+        }
+    }
+    o
+}
+priv fn bay_at(q: f64, c: V2) -> V3 { cylp(q, 180.0 + c.x / SR / D2R, BAY_SLOT + c.y) }
+priv fn bay_end(y: f64) -> f64 { (4.28 * 4.28 - y * y).sqrt() }
+
+priv fn bay_liner() -> Geo {
+    let g = Geo.new("Bay_Liner")
+    let z0 = BAY_Z0
+    let z1 = BAY_Z1
+    let r = BAY_R
+    let zc = BAY_SLOT
+    let zd = 41.70
+    // the nose begins inside the bay: everything on the wall follows it
+    let up: Vec<f64> = [SZB + (z1 - SZB) * i.to_f64() / 12.0 for i in 0..13u64]
+    // skin, with the opening cut out
+    let lo = zc - 0.9
+    let hi = zc + 0.9
+    let l = bay_lim(0.0)
+    g.m("bay_steel")
+    g.revolve([v2(r, z0), v2(r, lo)], 96, Rev { flip: true })
+    let wall: Vec<V2> = [v2(r, hi)]
+    for z in up { wall.push(v2(bay_wall(z), z)) }
+    g.revolve(wall, 96, Rev { flip: true })
+    g.revolve([v2(r, lo), v2(r, hi)], 64, Rev { a0: 180.0 + l, a1: 540.0 - l, flip: true })
+    for i in 0..72u64 {
+        let a = 180.0 - l * (PI * i.to_f64() / 72.0).cos()
+        let b = 180.0 - l * (PI * (i.to_f64() + 1.0) / 72.0).cos()
+        let ha = bay_half(a, 0.0)
+        let hb = bay_half(b, 0.0)
+        g.poly([cylp(r, a, lo), cylp(r, a, zc - ha), cylp(r, b, zc - hb), cylp(r, b, lo)])
+        g.poly([cylp(r, a, zc + ha), cylp(r, a, hi), cylp(r, b, hi), cylp(r, b, zc + hb)])
+    }
+    // ring frames and stringers stop at the frame of the opening
+    g.m("steel_ribbed")
+    let z = z0 + 0.5
+    while z < z1 {
+        let cut = (z + 0.025 - zc).abs() < BAY_HH + BAY_FR + 0.03
+        let a0 = if cut { 180.0 + bay_lim(BAY_FR) } else { 0.0 }
+        let a1 = if cut { 540.0 - bay_lim(BAY_FR) } else { 360.0 }
+        let q = bay_wall(z + 0.05)
+        g.revolve([v2(q - 0.09, z), v2(q - 0.09, z + 0.05)], 96, Rev { a0, a1, flip: true })
+        g.revolve([v2(q, z + 0.05), v2(q - 0.09, z + 0.05)], 96, Rev { a0, a1 })
+        g.revolve([v2(q - 0.09, z), v2(q, z)], 96, Rev { a0, a1 })
+        z += 0.92
+    }
+    g.m("bay_steel")
+    for i in 0..72u64 {
+        let a = i.to_f64() * 5.0
+        let h = bay_half(a, BAY_FR)
+        let run: Vec<V2> = []
+        if h < 0.0 { run.push(v2(z0, SZB)) } else {
+            run.push(v2(z0, zc - h))
+            run.push(v2(zc + h, SZB))
+        }
+        for e in run {
+            g.with(radial(bay_wall(e.y) - 0.035, a, 0.0)) { q => q.box(0.0, 0.0, (e.x + e.y) / 2.0, 0.07, 0.022, e.y - e.x) }
+        }
+        // in the nose the stringers follow its curve
+        for k in 1..up.len() { g.beam(cylp(bay_wall(up[k - 1]) - 0.035, a, up[k - 1]), cylp(bay_wall(up[k]) - 0.035, a, up[k]), 0.07, 0.022, cylp(1.0, a, 0.0), 0.004) }
+    }
+    // frame of the opening: web across the wall, flange on the inside, seal
+    let f = 4.33
+    let inn = bay_outline(0.0)
+    let out = bay_outline(BAY_FR)
+    let n = inn.len()
+    for i in 0..n {
+        let j = (i + 1) % n
+        g.m("steel_smooth")
+        g.poly([bay_at(4.498, inn[i]), bay_at(4.498, inn[j]), bay_at(f, inn[j]), bay_at(f, inn[i])])
+        g.m("bay_steel")
+        g.poly_rev([bay_at(f, inn[i]), bay_at(f, inn[j]), bay_at(f, out[j]), bay_at(f, out[i])])
+        g.poly([bay_at(f, out[i]), bay_at(f, out[j]), bay_at(r, out[j]), bay_at(r, out[i])])
+    }
+    g.m("eng_dark")
+    let seal: Vec<V3> = [bay_at(4.445, c) for c in inn]
+    g.tube(seal, 0.012, 6, Tube { closed: true })
+    g.m("sat_frame")
+    for k in 0..(n + 1) / 2 {
+        let i = k * 2
+        let c = v2((inn[i].x + out[i].x) / 2.0, (inn[i].y + out[i].y) / 2.0)
+        g.cyl(bay_at(f, c), bay_at(f - 0.012, c), 0.011, 0.010, 6)
+    }
+    g.m("steel_cast")
+    for s in [-1.0f64, 1.0] {
+        g.with(radial(4.30, 180.0 + s * (bay_lim(BAY_FR) + 0.8), 0.0)) { q =>
+            q.box(0.0, 0.0, zc + 0.55, 0.10, 0.05, 2.5)
+            q.box(-0.06, -s * 0.04, zc + 0.55, 0.02, 0.05, 2.5)
+        }
+    }
+    g.m("bay_steel")
+    g.revolve([v2(r, z0), v2(0.0, z0)], 64)
+    bay_dispenser(mut g, zd)
+    g
+}
+/// Two frames at the short ends of the satellites and the conveyor at the slot.
+priv fn bay_dispenser(mut g: Geo, zd: f64) {
+    let z0 = BAY_Z0
+    let zc = BAY_SLOT
+    let yy = SAT_L / 2.0 + 0.15
+    let ux: [f64; 4] = [-2.40, -0.66, 0.66, 2.40]
+    for s in [-1.0f64, 1.0] {
+        g.m("truss_black")
+        for x in ux { g.box(x, s * yy, (z0 + zd) / 2.0, 0.11, 0.11, zd - z0) }
+        let z = z0 + 0.6
+        while z < zd {
+            g.box(0.0, s * yy, z, 4.9, 0.07, 0.07)
+            if z + 1.25 < zd {
+                for e in [v2(ux[0], ux[1]), v2(ux[3], ux[2])] { g.beam(v3(e.x, s * yy, z), v3(e.y, s * yy, z + 1.25), 0.05, 0.05) }
+            }
+            z += 1.25
+        }
+        g.box(0.0, s * yy, zd - 0.04, 4.9, 0.11, 0.08)
+        // guide rails with the driving chains that lower the rows
+        for x in ux {
+            g.m("steel_bright")
+            g.box(x, s * (yy - 0.066), (zc + zd) / 2.0 + 0.2, 0.035, 0.022, zd - zc - 0.5)
+            g.m("eng_dark")
+            let h = zc + 0.5
+            while h < zd - 0.15 {
+                g.box(x, s * (yy - 0.080), h, 0.055, 0.016, 0.05)
+                h += 0.14
+            }
+            g.m("steel_gold")
+            g.cyl(v3(x, s * (yy - 0.12), zd - 0.14), v3(x, s * (yy + 0.10), zd - 0.14), 0.075, 0.075, 20)
+        }
+    }
+    // four rails with driven rollers under both satellites of a row, cross beams, drive shafts and the pusher at the back
+    let zr = zc - SAT_T / 2.0 - 0.12
+    for y in [-2.30f64, -0.78, 0.78, 2.30] {
+        let l = bay_end(y.abs() + 0.08).min(4.1)
+        let n = jround((l * 2.0 - 0.3) / 0.345)
+        g.m("sat_frame")
+        g.box(0.0, y, zr - 0.07, 2.0 * l, 0.08, 0.12)
+        g.m("eng_dark")
+        for i in 0..=n.to_u64() {
+            let x = l - 0.15 - i.to_f64() * (2.0 * l - 0.3) / n
+            g.cyl(v3(x, y - 0.07, zr + 0.01), v3(x, y + 0.07, zr + 0.01), 0.046, 0.046, 12)
+        }
+    }
+    for x in [-3.3f64, -1.65, 0.0, 1.65, 3.3] {
+        g.m("truss_black")
+        g.box(x, 0.0, zr - 0.20, 0.09, 2.0 * bay_end(x.abs() + 0.06).min(3.1), 0.14)
+    }
+    g.m("steel_gold")
+    g.box(3.20, 0.0, zc - 0.05, 0.06, 3.4, 0.16)
+    g.m("steel_bright")
+    for y in [-1.5f64, 1.5] {
+        let l = bay_end(1.55).min(3.9)
+        g.cyl(v3(l, y, zc - 0.34), v3(-l, y, zc - 0.34), 0.022, 0.022, 10)
+    }
+}
+/// The payload bay with its door and the satellites, each satellite as its own node.
+pub fn build_bay(mut s: Scene) -> i32 {
+    let root = s.node("Bay", -1)
+    s.one(root, bay_liner())
+    let d = Geo.new("Bay_Door")
+    d.m("hull_ship")
+    d.revolve_x([v2(4.40, -0.44), v2(4.40, 0.44)], [], 60, Rev { a0: 126.4, a1: 233.6 }, { a => a / 360.0 }, { i, _ => (BAY_SLOT - 0.44 + i.to_f64() * 0.88) / 52.1 }, { _, _, _ => 0.0 })
+    d.m("steel_ribbed")
+    d.revolve([v2(4.36, -0.44), v2(4.36, 0.44)], 60, Rev { a0: 126.4, a1: 233.6, flip: true })
+    s.one(root, d, mt(0.0, 0.0, BAY_SLOT))
+    let sat = s.geo(satellite())
+    for i in 0..SAT_N { s.node(if i < 10 { "Sat_0$i" } else { "Sat_$i" }, root, sat) }
+    root
+}

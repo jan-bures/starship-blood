@@ -1,3 +1,3 @@
-// worker.js - builds the parts of the flight scene; everything that moves in the film keeps its own node
-import { pack3, buffers } from '../../viewer/src/mesh.js'; import { NODES, MOVE } from './nodes.js';
-self.onmessage = e => { const { id, part, q } = e.data; try { const g = pack3(NODES[part](q), MOVE[part]); self.postMessage({ id, groups: g }, buffers(g)); } catch (err) { self.postMessage({ id, error: String(err && err.stack || err) }); } };
+// worker.js - meshes of one part of the flight scene, as groups for every node that moves by itself; bare: the groups alone, for pages that only need places
+import { pack3, buffers } from './pack.js'; import { readModel, MOVE } from './model.js';
+self.onmessage = async e => { const { id, part, bare } = e.data; try { const a = await fetch('/model.smdl'); if (!a.ok) throw new Error('no model file: ./build/tools model ../build/model.smdl in web/'); const g = pack3(readModel(await a.arrayBuffer(), { only: [part], bare })[part], MOVE[part]); self.postMessage({ id, groups: g }, buffers(g)); } catch (err) { self.postMessage({ id, error: String(err && err.stack || err) }); } };

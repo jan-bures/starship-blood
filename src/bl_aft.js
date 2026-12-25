@@ -1,6 +1,0 @@
-// bl_aft.js - rebuilds the booster's thrust section in the open file (after editing aft.js or boosterAft); run bl_scenes.js afterwards to renew the copies in the second scene
-import { meshOf, spawn, toMatrix } from './bl_lib.js'; import { buildBooster } from './booster.js'; import { Node } from './kernel.js';
-const n = buildBooster(1), k = q => n.kids.find(x => x.name === q), parent = D.objects.get('Booster_B21'), coll = D.objects.get('Booster_Aft').users_collection[0];
-{ const o = D.objects.get('Booster_Aft'), old = o.data, was = old.polygons.length; o.data = await meshOf(k('Booster_Aft').geo); old.user_remap(o.data); D.meshes.remove(old); console.log('Booster_Aft', was, '->', o.data.polygons.length); }
-for (const o of [...D.objects].filter(o => /^Booster_EngineFit/.test(o.name))) { const m = o.data; D.objects.remove(o, { do_unlink: true }); if (m && !m.users) D.meshes.remove(m); }
-await spawn(k('Booster_EngineFit'), coll, parent); for (const e of k('Booster_Engines').kids) { const o = D.objects.get(e.name); o.matrix_basis = toMatrix(e.m); } C.view_layer.update(); console.log('fit', D.objects.get('Booster_EngineFit').data.polygons.length, 'E01', [...D.objects.get('Raptor3_E01').matrix_world.translation].map(v => +v.toFixed(3)).join(' ')); void Node;

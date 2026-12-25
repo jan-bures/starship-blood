@@ -286,7 +286,31 @@ pub fn booster_truss() -> Geo {
     for i in 0..20u64 {
         booster_truss_station(mut g, i, pad, bolt, zb, zt)
     }
+    for i in 0..6u64 { booster_truss_guide(mut g, 24.0 + 60.0 * i.to_f64()) }
     g
+}
+
+/// Guides on top of the ring that centre the ship when it is stacked: a pointed wedge with a rib at the back, and a shallow cup next to it (Flight 16).
+priv fn booster_truss_guide(mut g: Geo, az: f64) {
+    let top = BOOSTER_TRUSS - 72.0
+    g.m("steel_cast")
+    let foot = [booster_truss_at(az, -0.15, -0.13, top - 0.10), booster_truss_at(az, 0.0, -0.13, top - 0.10), booster_truss_at(az, 0.0, 0.13, top - 0.10), booster_truss_at(az, -0.15, 0.13, top - 0.10)]
+    let mid = [booster_truss_at(az, -0.17, -0.13, top + 0.03), booster_truss_at(az, 0.01, -0.13, top + 0.03), booster_truss_at(az, 0.01, 0.13, top + 0.03), booster_truss_at(az, -0.17, 0.13, top + 0.03)]
+    let tip = [booster_truss_at(az, -0.03, -0.025, top + 0.20), booster_truss_at(az, 0.005, -0.025, top + 0.20), booster_truss_at(az, 0.005, 0.025, top + 0.20), booster_truss_at(az, -0.03, 0.025, top + 0.20)]
+    for k in 0..4u64 {
+        let n = (k + 1) % 4
+        g.poly([foot[k], foot[n], mid[n], mid[k]])
+        g.poly([mid[k], mid[n], tip[n], tip[k]])
+    }
+    g.poly([tip[0], tip[1], tip[2], tip[3]])
+    g.with(radial(4.38, az - 13.0, BOOSTER_TRUSS)) { h =>
+        h.m("steel_cast")
+        h.cyl(v3(0.0, 0.0, -0.06), v3(0.0, 0.0, 0.05), 0.11, 0.17, 28)
+        h.m("eng_dark")
+        h.cyl(v3(0.0, 0.0, 0.051), v3(0.0, 0.0, 0.054), 0.145, 0.145, 28)
+        h.m("steel_cast")
+        h.torus(0.16, 0.018, 0.05, 28, 8)
+    }
 }
 
 priv fn booster_truss_station(mut g: Geo, i: u64, pad: [V2], bolt: [V2], zb: f64, zt: f64) {

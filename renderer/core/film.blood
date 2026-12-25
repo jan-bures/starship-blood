@@ -25,4 +25,10 @@ pub fn agx(light: simd<f32, 4>, more: f32, contrast: f32) -> simd<f32, 4> {
     let l = luma(c)
     agx_out(max3(all3(0.0), all3(l) + mul(power3(max3(c, all3(0.0)), all3(contrast)) - all3(l), more)))
 }
+/// The curve of a video camera (after Narkowicz): bright light really gets white and colours stay clean, as in broadcasts and phone videos. A little of every colour spills into the others.
+pub fn camera(light: simd<f32, 4>) -> simd<f32, 4> {
+    let c = mul(max3(light, all3(0.0)), 0.85)
+    c = mix3(c, all3((x(c) + y(c) + z(c)) / 3.0), 0.06)
+    clamp3((c * (mul(c, 2.51) + all3(0.03))) / (c * (mul(c, 2.43) + all3(0.59)) + all3(0.14)), all3(0.0), all3(1.0))
+}
 @inline pub fn srgb(a: f32) -> f32 { if a < 0.0031308 { 12.92 * a } else { 1.055 * pow(a, 1.0 / 2.4) - 0.055 } }

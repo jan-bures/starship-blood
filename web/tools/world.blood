@@ -1,5 +1,11 @@
 namespace tools
 
+/// A group of nodes that moves as one.
+pub struct Part { pub name: str, pub parent: i32, pub m: geo.M4 }
+@derive(Copy)
+pub struct Use { pub geo: u32, pub part: u32, pub m: geo.M4 }
+pub struct World { pub geos: Vec<geo.Geo> = [], pub parts: Vec<Part> = [], pub uses: Vec<Use> = [] }
+
 /// Nodes that the viewer moves or hides by themselves.
 priv fn moves(name: str) -> bool {
     match name {
@@ -58,60 +64,4 @@ pub fn build_world(skin: bool) -> World needs { std.tasks.Tasks } {
         for g in ss[k].geos { w.geos.push(g.clone()) }
     }
     w
-}
-/// Compares the whole scene with the dump of the old model; lists what differs.
-pub fn check_world(r: World, w: World) -> Vec<str> needs { std.tasks.Tasks } {
-    let out: Vec<str> = []
-    let bad: Vec<str> = std.tasks.par_map_dynamic(w.geos, 1) { g =>
-        let best = "${g.name}: no such mesh"
-        for q in r.geos {
-            if q.name != g.name { continue }
-            let d = differs(q, g)
-            if d == "" {
-                best = ""
-                break
-            }
-            best = "${g.name}: $d"
-        }
-        best
-    }
-    let faces = 0u64
-    let same = 0u64
-    for i in 0..bad.len() { if bad[i] == "" {
-        same += 1
-        faces += w.geos[i].fs.len()
-    } else { out.push(bad[i].clone()) } }
-    let a = spots(r)
-    let b = spots(w)
-    let miss = unmatched_fast(a, b)
-    let extra = unmatched_fast(b, a)
-    for i in 0..std.num.min(miss.len(), 6) { out.push("missing ${miss[i]}") }
-    for i in 0..std.num.min(extra.len(), 6) { out.push("extra ${extra[i]}") }
-    out.push("$same of ${w.geos.len()} meshes equal ($faces faces), ${b.len()} places here, ${a.len()} in the old model, ${miss.len()} missing, ${extra.len()} extra")
-    out
-}
-priv fn spots(w: World) -> Vec<str> {
-    [spot_key(w, u) for u in w.uses]
-}
-/// Name, moving part and place in tenths of a millimetre as one text, so that the places can be sorted and compared.
-priv fn spot_key(w: World, u: Use) -> str {
-    let m = u.m
-    let f = w.parts[u.part.to_u64()].m
-    "${w.geos[u.geo.to_u64()].name} on ${w.parts[u.part.to_u64()].name} ${q4(m.o.x)} ${q4(m.o.y)} ${q4(m.o.z)} | ${q3(m.x.x)} ${q3(m.x.y)} ${q3(m.x.z)} ${q3(m.y.x)} ${q3(m.y.y)} ${q3(m.y.z)} | ${q3(f.x.x)} ${q3(f.x.y)} ${q4(f.o.x)} ${q4(f.o.y)} ${q4(f.o.z)}"
-}
-priv fn q4(x: f64) -> i64 { (x * 5000.0 + 0.31).floor().to_i64() }
-priv fn q3(x: f64) -> i64 { (x * 1000.0 + 0.31).floor().to_i64() }
-/// Texts of a that b does not have, counted with their number.
-priv fn unmatched_fast(a: [str], b: [str]) -> Vec<str> {
-    let n: Map<str, i32> = Map.new()
-    for x in b {
-        let c = if n.get_view(x) is .Some(v) { v.to_owned() } else { 0 }
-        n.insert(x.clone(), c + 1)
-    }
-    let o: Vec<str> = []
-    for x in a {
-        let c = if n.get_view(x) is .Some(v) { v.to_owned() } else { 0 }
-        if c > 0 { n.insert(x.clone(), c - 1) } else { o.push(x.clone()) }
-    }
-    o
 }

@@ -214,24 +214,27 @@ pub fn spray_paint(px: u32, py: u32) {
     let glint = mix(1.0 + 1.4 * fract((id % 16384).to_f32() * 0.61803), 1.0, r.g)
     let c = mul(Es, 2.9 * (exp(-od) * p0 * glint + 0.66 * exp(-od * 0.30) * p1 + 0.62 * exp(-od * 0.045) * 0.0795775)) + mul(sky_on(mu), 0.36 * (0.16 + 0.84 * exp(-ou * 0.45))) + mul(Es, max(mu, 0.0)) * v3(0.012, 0.010, 0.007)
     c = c * mix3(v3(0.93, 0.97, 1.0), all3(1.0), r.g)
-    // wide ones only on every n-th pixel, another choice in every round
-    let step_ = umax(clamp(floor(min(ex, ey) / 6.0), 1.0, 4.0).to_u32(), 1)
+    // wide ones only on one pixel out of every little square, another one in every square and round: a fixed grid shows as dots
+    let step_ = umax(clamp(floor(min(ex, ey) / 6.0), 1.0, 2.0).to_u32(), 1)
     let x0 = max(cx - ex, 0.0).to_u32()
     let y0 = max(cy - ey, 0.0).to_u32()
     let x1 = umin((max(cx + ex, 0.0)).to_u32(), shot().v1 - 1)
     let y1 = umin((max(cy + ey, 0.0)).to_u32(), shot().v2 - 1)
     let pick_ = hash2(id, shot().round)
     let part = (step_ * step_).to_f32() * a * 1.6
-    let j = y0 + pick_ % step_
-    while j <= y1 {
-        let i = x0 + (pick_ >> 8) % step_
-        while i <= x1 {
+    let gj = y0
+    while gj <= y1 {
+        let gi = x0
+        while gi <= x1 {
+            let h = if step_ > 1 { hash2(pick_ ^ gi, gj) } else { 0 }
+            let i = gi + (h >> 8) % step_
+            let j = gj + (h >> 16) % step_
             let u = i.to_f32() + 0.5 - cx
             let v = j.to_f32() + 0.5 - cy
             let qx = (u * by - v * bx) / det
             let qy = (v * ax - u * ay) / det
             let r2 = qx * qx + qy * qy
-            if r2 < 1.0 {
+            if r2 < 1.0 && i <= x1 && j <= y1 {
                 let w = part * (1.0 - r2) * (1.0 - r2)
                 let at = (j * shot().v1 + i) * 15
                 for q in 0..3u32 {
@@ -243,9 +246,9 @@ pub fn spray_paint(px: u32, py: u32) {
                     }
                 }
             }
-            i += step_
+            gi += step_
         }
-        j += step_
+        gj += step_
     }
 }
 //! read pc.F.v[0].dst

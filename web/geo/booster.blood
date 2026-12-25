@@ -33,8 +33,6 @@ struct DomePlate { rim: Vec<V2>, mid: V2, az: f64, outer: bool }
 const DOME_INNER: [V2; 10] = [v2(0.72, 0.0), v2(0.78, 0.35), v2(0.98, 0.62), v2(1.25, 0.80), v2(1.6, 0.93), v2(2.0, 0.98), v2(2.3, 0.95), v2(2.55, 0.82), v2(2.70, 0.55), v2(2.74, 0.0)]
 const DOME_OUTER: [V2; 14] = [v2(1.72, 0.0), v2(1.78, 0.4), v2(1.98, 0.72), v2(2.28, 1.0), v2(2.65, 1.2), v2(3.05, 1.33), v2(3.4, 1.34), v2(3.66, 1.2), v2(3.76, 0.95), v2(3.66, 0.70), v2(3.40, 0.50), v2(3.08, 0.34), v2(2.85, 0.18), v2(2.78, 0.0)]
 /// How far the thin sheet between the plates reaches, by the angle from the middle of an outer plate; the second table is for the plate that sits further in.
-const DOME_SHEET: [V2; 10] = [v2(0.0, 3.40), v2(5.0, 3.5), v2(9.0, 3.8), v2(14.0, 4.0), v2(19.0, 3.97), v2(23.0, 3.75), v2(28.0, 3.5), v2(36.0, 3.25), v2(46.0, 3.05), v2(60.0, 2.9)]
-const DOME_SHEET_IN: [V2; 10] = [v2(0.0, 2.58), v2(4.0, 2.7), v2(8.0, 3.2), v2(12.0, 3.6), v2(17.0, 3.72), v2(22.0, 3.6), v2(27.0, 3.35), v2(36.0, 3.1), v2(46.0, 3.0), v2(60.0, 2.9)]
 /// Outer edge of the plate in the middle, and how high the layers stand over the bare dome.
 const DOME_CENTRE: f64 = 0.9
 const DOME_LIFT: [f64; 3] = [0.010, 0.018, 0.030]
@@ -77,23 +75,8 @@ priv fn booster_dome_plates() -> Vec<DomePlate> {
         booster_dome_plate(DOME_OUTER, 0.0, 60.0, true), booster_dome_plate(DOME_OUTER, 0.0, 300.0, true), booster_dome_plate(DOME_OUTER, -0.5, 180.0, true)
     ]
 }
-priv fn booster_dome_reach(az: f64) -> f64 {
-    let k = (az / 120.0).floor() * 120.0 + 60.0
-    let o = (az - k).abs()
-    let t = if (k - 180.0).abs() < 1.0 { DOME_SHEET_IN } else { DOME_SHEET }
-    let r = 2.9
-    for i in 1..t.len() {
-        if o <= t[i].x {
-            let f = (o - t[i - 1].x) / (t[i].x - t[i - 1].x)
-            r = t[i - 1].y + (t[i].y - t[i - 1].y) * f * f * (3.0 - 2.0 * f)
-            break
-        }
-    }
-    // one inner plate sits further out, and the sheet with it
-    let q = ((az + 180.0).rem_euclid(360.0) - 180.0).abs()
-    if q < 24.0 { r = r.max(3.2 - 0.0004 * q * q) }
-    r
-}
+/// The sheet covers the dome down to a band of about a third of a metre over the rim (Flight 16).
+priv fn booster_dome_reach(az: f64) -> f64 { 4.21 }
 priv fn booster_dome_point(x: f64, y: f64, lift: f64) -> V3 { booster_dome_at(x, y, lift).o }
 
 /// Sheets, thick plates, slot welds and gore seams on the methane tank dome, which the ship engines blow at during hot staging. The inner plates lie under the three sea-level engines, the outer ones under the vacuum engines.
@@ -103,7 +86,7 @@ priv fn booster_dome_skin(mut g: Geo) {
     // the thin sheet
     g.m("dome_over")
     let n = 360u64
-    let rings = 22u64
+    let rings = 40u64
     let ids: Vec<u32> = []
     for j in 0..=rings + 1 {
         for i in 0..n {
@@ -208,10 +191,11 @@ priv fn booster_dome_skin(mut g: Geo) {
                 if on < 0 && off.min(1.0 - off) * 18.0 * D2R * r < 0.03 { clear = false }
                 if clear {
                     g.shade(0.75 + 0.6 * rs.next())
-                    booster_dome_slot(mut g, x, y, (if on < 0 { DOME_LIFT[0] } else { DOME_LIFT[2] }) + 0.005, 0.0, 0.034, 0.0115 + 0.004 * rs.next())
+                    booster_dome_slot(mut g, x, y, (if on < 0 { DOME_LIFT[0] } else { DOME_LIFT[2] }) + 0.005, 0.0, 0.046, 0.0155 + 0.005 * rs.next())
                 }
             }
-            r += 0.15
+            let m = booster_dome_at(r * c, r * s, 0.0)
+            r += 0.17 * m.x.x.hypot(m.x.y)
         }
     }
     g.shade(1.0)
@@ -254,7 +238,7 @@ priv fn booster_dome_seams(mut g: Geo, plates: [DomePlate]) {
         g.m("dome_seam")
         let r: f64 = 0.95
         while r < edge - 0.05 {
-            let q = r + 0.05
+            let q = r + 0.03
             let on = false
             let clear = true
             for p in plates {
@@ -264,31 +248,16 @@ priv fn booster_dome_seams(mut g: Geo, plates: [DomePlate]) {
                 if d > 0.05 && ((az - p.az / D2R + 180.0).rem_euclid(360.0) - 180.0).abs() > 4.0 { clear = false }
             }
             if clear { booster_dome_slot(mut g, q * c, q * s, (if on { DOME_LIFT[2] } else { DOME_LIFT[0] }) + 0.005, 0.0, 0.0505, 0.0055) }
-            r += 0.1
+            let m = booster_dome_at(r * c, r * s, 0.0)
+            r += 0.1 * m.x.x.hypot(m.x.y)
         }
-        // along the slope from the edge of the sheet to the rim
+        // a plain weld from the edge of the sheet to the rim
         r = edge + 0.03
-        let run: f64 = 0.0
-        let k = 0u64
+        g.m("dome_weld")
         while booster_dome_z(r) > 69.62 {
             let m = booster_dome_at(r * c, r * s, 0.0)
-            let q = r + 0.025 * m.x.x.hypot(m.x.y)
-            g.m("dome_weld")
-            booster_dome_slot(mut g, q * c, q * s, 0.005, 0.0, 0.0255, 0.013)
-            if k % 2 == 0 {
-                g.m("dome_slot")
-                for sd in [-1.0f64, 1.0] {
-                    for e in [-1.0f64, 1.0] {
-                        let w = (sd * 0.095 + e * 0.025) / q
-                        let x = q * (a + w).cos()
-                        let y = q * (a + w).sin()
-                        booster_dome_slot(mut g, x, y, 0.005, e * 0.9, 0.034, 0.0085)
-                    }
-                }
-            }
+            booster_dome_slot(mut g, r * c, r * s, 0.005, 0.0, 0.0255, 0.007)
             r += 0.05 * m.x.x.hypot(m.x.y)
-            run += 0.05
-            k += 1
         }
     }
 }
@@ -429,13 +398,13 @@ priv fn booster_cone_sec(t: f64) -> Vec<V3> {
 
 /// Raceways, vent line and the thin pipes beside them.
 priv fn booster_raceways(mut g: Geo) {
-    raceway(mut g, BOOSTER_R, 180.0, 37.4, 65.2, 0.75, 0.34)
+    arch_cover(mut g, BOOSTER_R, 180.0, 37.4, 65.2, 0.66, 0.27)
     booster_raceway_cone(mut g)
     raceway(mut g, BOOSTER_R, 180.0, 5.1, 37.4, 0.5, 0.24)
     raceway(mut g, BOOSTER_R, 180.0, 45.7, 48.6, 0.92, 0.42, 1.45)
-    vpipe(mut g, BOOSTER_R, 187.0, 5.2, 65.6, 0.125, Vpipe { off: 0.24, cm: "aft_black" })
+    vpipe(mut g, BOOSTER_R, 187.0, 5.2, 65.6, 0.145, Vpipe { off: 0.36, seg: 28, fold: true })
     g.m("steel_tube")
-    g.pipe([cylp(BOOSTER_R + 0.24, 187.0, 65.6), cylp(BOOSTER_R + 0.24, 187.0, 66.05), cylp(BOOSTER_R - 0.05, 187.0, 66.05)], 0.125, 0.2, 20)
+    g.pipe([cylp(BOOSTER_R + 0.36, 187.0, 65.6), cylp(BOOSTER_R + 0.36, 187.0, 66.05), cylp(BOOSTER_R - 0.05, 187.0, 66.05)], 0.145, 0.24, 28)
     port(mut g, BOOSTER_R, 187.0, 66.05, 0.28, Port { bolts: 20 })
     vpipe(mut g, BOOSTER_R, 173.5, 5.2, 47.3, 0.05, Vpipe { off: 0.1 })
     vpipe(mut g, BOOSTER_R, 171.8, 5.2, 58.0, 0.03, Vpipe { off: 0.07 })

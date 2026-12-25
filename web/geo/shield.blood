@@ -1,18 +1,17 @@
 namespace geo
 
 // Heat shield of the ship: every tile modelled, no tile left out; the field drapes over the catch pin housings.
-// The outline is measured on photographs of the finished ships S39 - S42: half angle of the hexagon field over height.
+// The outline is measured on photographs of the finished ships S39 - S43: half angle of the hexagon field over height.
 pub const LIP: f64 = 38.95
-pub const EDGE: [V2; 14] = [V2 { x: 0.0, y: 88.0 }, V2 { x: 13.0, y: 88.0 }, V2 { x: 13.001, y: 115.5 }, V2 { x: 18.6, y: 79.0 }, V2 { x: LIP, y: 79.0 }, V2 { x: LIP + 0.001, y: 104.0 }, V2 { x: 39.85, y: 111.0 }, V2 { x: 39.851, y: 131.4 }, V2 { x: 41.62, y: 131.4 }, V2 { x: 42.41, y: 111.0 }, V2 { x: 44.5, y: 105.0 }, V2 { x: 47.45, y: 106.0 }, V2 { x: 47.451, y: 200.0 }, V2 { x: 60.0, y: 200.0 }]
+pub const EDGE: [V2; 15] = [V2 { x: 0.0, y: 88.0 }, V2 { x: 11.9, y: 88.0 }, V2 { x: 11.901, y: 99.5 }, V2 { x: 12.4, y: 110.9 }, V2 { x: 16.5, y: 79.7 }, V2 { x: LIP, y: 79.7 }, V2 { x: LIP + 0.001, y: 104.0 }, V2 { x: 39.85, y: 111.0 }, V2 { x: 39.851, y: 131.4 }, V2 { x: 41.62, y: 131.4 }, V2 { x: 42.41, y: 111.0 }, V2 { x: 44.5, y: 105.0 }, V2 { x: 47.45, y: 106.0 }, V2 { x: 47.451, y: 200.0 }, V2 { x: 60.0, y: 200.0 }]
 pub fn tile_edge(z: f64) -> f64 { lut(EDGE, z) }
-/// Black block insulation between the hexagon field and the bare steel, convex pieces in (azimuth, height).
+/// Black block insulation between the hexagon field and the bare steel, convex pieces in (azimuth, height):
+/// the patch behind the aft flap, the long band with its straight edge and the wing below the forward flap.
 fn blocks() -> Vec<Vec<V2>> {
     [
-        [v2(95.0, 7.3), v2(104.0, 7.3), v2(104.0, 13.0), v2(95.0, 13.0)],
-        [v2(104.0, 7.3), v2(113.0, 6.6), v2(115.5, 6.6), v2(115.5, 13.0), v2(104.0, 13.0)],
-        [v2(79.0, 18.6), v2(115.5, 13.0), v2(115.5, 21.7), v2(79.0, 21.7)],
-        [v2(79.0, 21.7), v2(104.0, 21.7), v2(104.0, 36.4), v2(79.0, 36.4)],
-        [v2(79.0, 36.4), v2(103.5, 36.4), v2(131.4, 37.73), v2(131.4, LIP), v2(79.0, LIP)],
+        [v2(101.5, 7.42), v2(112.0, 6.6), v2(117.8, 6.6), v2(117.8, 12.0), v2(113.6, 12.5), v2(110.9, 12.4), v2(101.5, 11.98)],
+        [v2(79.7, 16.5), v2(110.9, 12.4), v2(113.8, 12.5), v2(113.8, 36.89), v2(79.7, 36.89)],
+        [v2(79.7, 36.89), v2(113.8, 36.89), v2(131.4, 37.73), v2(131.4, LIP), v2(79.7, LIP)],
         [v2(104.0, LIP), v2(131.4, LIP), v2(131.4, 39.85), v2(111.0, 39.85)],
     ]
 }
@@ -193,25 +192,27 @@ priv fn cap_tile(mut g: Geo) {
     g.mk("tile_edge", 1.0)
     g.revolve(pr, 48)
 }
-/// Black insulation blocks beside the field: wide blocks follow the curvature of the hull in facets.
+/// Black insulation blocks beside the field: three wide columns in straight rows with black sealant in the joints.
+/// The blocks follow the curvature of the hull in facets.
 priv fn insulation(mut g: Geo, mut rnd: Rng, mut count: u64) {
-    let bw = 4.2
-    let bh = 0.42
+    let bw = 34.1 / 3.0
+    let bh = 0.40
+    let ac = 113.8
     let mpd = SR * D2R
     for s in [-1.0f64, 1.0] {
         for poly in blocks() {
             let b = bounds(poly)
             let r = (b.y0 / bh).floor()
             while r * bh < b.y1 {
-                let c = (b.x0 / bw).floor() - 1.0
-                while c * bw < b.x1 {
-                    let a0 = (c + (if r.abs() % 2.0 == 1.0 { 0.5 } else { 0.0 })) * bw
+                let c = ((b.x0 - ac) / bw).floor()
+                while ac + c * bw < b.x1 - 0.000001 {
+                    let a0 = ac + c * bw
                     c += 1.0
                     let p = clip_poly([v2(a0, r * bh), v2(a0 + bw, r * bh), v2(a0 + bw, (r + 1.0) * bh), v2(a0, (r + 1.0) * bh)], poly)
                     if p.len() < 3 || area2(p).abs() * mpd < 0.0003 { continue }
                     let loc: Vec<V2> = [v2(s * a.x * mpd, a.y) for a in p]
                     if s < 0.0 { loc = rev2(loc) }
-                    let k = 0.8 + 0.4 * rnd.next()
+                    let k = 0.75 + 0.55 * rnd.next()
                     let q = bounds(loc)
                     let ns = ((q.x1 - q.x0) / 0.12).ceil().max(1.0)
                     g.m("block_seam")
@@ -221,11 +222,7 @@ priv fn insulation(mut g: Geo, mut rnd: Rng, mut count: u64) {
                     for a in loc { cy += a.y }
                     cy /= loc.len().to_f64()
                     let ins: Vec<V2> = []
-                    for a in loc {
-                        let h = hyp(cx - a.x, cy - a.y)
-                        let l = if h == 0.0 { 1.0 } else { h }
-                        ins.push(v2(a.x + (cx - a.x) * 0.003 / l * 1.4, a.y + (cy - a.y) * 0.003 / l * 1.4))
-                    }
+                    for a in loc { ins.push(v2(a.x + (cx - a.x) * (0.008 / (q.x1 - q.x0)).min(0.5), a.y + (cy - a.y) * (0.008 / (q.y1 - q.y0)).min(0.5))) }
                     g.mk("black_block", k)
                     facets(mut g, ins, q.x0, q.x1, ns, 0.0385 + 0.001 * k, mpd)
                     g.shade(1.0)
@@ -251,7 +248,7 @@ pub fn shield_skin() -> Geo {
     g.m("shield")
     // rows and columns lie on one grid, so that neighbours share their corners and no slit opens between them
     let zs: Vec<f64> = [0.06]
-    for b in [13.0f64, 18.6, LIP, 39.85, BUMP_TOP, 41.62, 42.41, 44.5, 47.45, szt() + 0.33] {
+    for b in [11.9f64, 12.4, 16.5, LIP, 39.85, BUMP_TOP, 41.62, 42.41, 44.5, 47.45, szt() + 0.33] {
         let a = zs[zs.len() - 1]
         let n = ((b - a) / (if a > SZB - 0.01 { 0.18 } else { 0.7 })).ceil().max(1.0)
         for k in 1..=n.to_u64() { zs.push(if k.to_f64() == n { b } else { a + (b - a) * k.to_f64() / n }) }
@@ -330,7 +327,7 @@ priv fn patch_of(mut g: Geo, c: [V2; 2], relief: bool, cut: [u64; 4]) {
 test "the smooth shield covers the whole field" {
     // area of the skin against the outline, height by height between the jumps
     let g = shield_skin()
-    for r in [v2(0.06, 13.0), v2(13.0, 18.6), v2(18.6, LIP)] {
+    for r in [v2(0.06, 11.9), v2(11.9, 12.4), v2(12.4, 16.5), v2(16.5, LIP)] {
         let want: f64 = 0.0
         for k in 0..400u64 { want += 2.0 * tile_edge(r.x + 0.0011 + (r.y - r.x - 0.002) * (k.to_f64() + 0.5) / 400.0) * (r.y - r.x) / 400.0 }
         let got: f64 = 0.0

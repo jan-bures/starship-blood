@@ -30,7 +30,8 @@ namespace sh
     pub rx: f32, pub ry: f32, pub rz: f32
     pub ux: f32, pub uy: f32, pub uz: f32
     pub fx: f32, pub fy: f32, pub fz: f32
-    pub cone: f32, pub pad: f32
+    /// `fish`: 0 a straight lens, 1 equal angles for equal lengths.
+    pub cone: f32, pub fish: f32
 }
 /// One picture: sun, sizes and where everything lies.
 @repr(C) @derive(Copy) pub struct Shot {
@@ -58,7 +59,7 @@ namespace sh
 //! as pc.F.v[0]
 pub fn shot() -> Shot { Shot { views: 0, verts: 0, tris: 0, mats: 0, bodies: 0, lamps: 0, owns: 0, nums: 0, skins: 0, whose: 0, sums: 0, marks: 0, sx: 0.0, sy: 0.0, sz: 1.0, sh: 0.0, sr: 0.0, sg: 0.0, sb: 0.0, sky: 1.0, wide: 1, high: 1, first: 0, count: 1, depth: 1, nlamps: 0, nviews: 1, nbodies: 0, limit: 0.0, split: 1, seed: 0, ntris: 0, air: 0, part: 0, layers: 0, veils: 0, dst: 0, pics: 0, v0: 0, v1: 0, v2: 0, v3: 0, v4: 0, shade: 0, deep: 1, round: 0, rounds: 1, jit: 0.0, spare: 0, blur: 0.0, hold: 1 } }
 //! read pc.F.v[0].views
-pub fn view_at(i: u32) -> View { View { tlas: 0, ex: 0.0, ey: 0.0, ez: 0.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 0.0, uz: 1.0, fx: 0.0, fy: 1.0, fz: 0.0, cone: 0.0, pad: 0.0 } }
+pub fn view_at(i: u32) -> View { View { tlas: 0, ex: 0.0, ey: 0.0, ez: 0.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 0.0, uz: 1.0, fx: 0.0, fy: 1.0, fz: 0.0, cone: 0.0, fish: 0.0 } }
 //! read pc.F.v[0].verts
 pub fn vert(i: u32) -> Vert { Vert { px: 0.0, py: 0.0, pz: 0.0, n: 0, u: 0.0, v: 0.0, c: 0 } }
 //! read pc.F.v[0].tris

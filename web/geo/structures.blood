@@ -102,32 +102,14 @@ priv fn site_bld(mut g: Geo, x: f64, y: f64, a: f64, w: f64, d: f64, hh: f64, ma
     }
 }
 
-/// Shipping container with corrugated walls and steel corner castings.
-priv fn site_container(mut g: Geo, x: f64, y: f64, a: f64, mat: str) {
-    g.with(mt(x, y, 0.0).mul(rz(a))) { k =>
-        k.m(mat)
-        k.box(0.0, 0.0, 1.4, 12.0, 2.3, 2.5)
-        for i in 0..40u64 {
-            for s in [-1.0f64, 1.0] {
-                k.box(-5.85 + i.to_f64() * 0.3, s * 1.18, 1.4, 0.15, 0.06, 2.3)
-            }
-        }
-        for s in [-1.0f64, 1.0] {
-            for c in [-1.0f64, 1.0] {
-                for z in [0.12f64, 2.68] {
-                    k.m("gse_steel")
-                    k.box(s * 6.0, c * 1.16, z, 0.2, 0.2, 0.2)
-                }
-            }
-        }
-    }
-}
-
 /// Point on the distant facilities line of sight from the south-east of the pad.
 priv fn site_from(px: f64, d: f64) -> V3 {
     let a = 2.1831 - ((px - 3764.5) / 8282.0).atan()
     v3(134.917 + d * a.cos(), -214.27 + d * a.sin(), a / D2R)
 }
+
+/// Place in the axes of the tank farm: p along its tanks away from the pad, q across them.
+priv fn farm_at(p: f64, q: f64) -> V2 { v2(-0.906 * p + 0.423 * q, 0.423 * p + 0.906 * q) }
 
 /// Launch site structures: perimeter wall, tank farm, pipe racks, buildings, masts and distant facilities.
 pub fn site_structures() -> Geo {
@@ -167,6 +149,47 @@ pub fn site_structures() -> Geo {
         site_tank(mut g, -58.0 + ang.x * f * 4.2 + 1.0, 109.0 + ang.y * f * 4.2 - 6.0, 155.0, 30.0, 1.7, 2.7)
     }
 
+    // the tanks stand behind walls of pale concrete, with rows of feed lines across them (drone video of a catch)
+    let sides: [[f64; 4]; 3] = [[73.0, 22.0, 73.0, 98.0], [73.0, 22.0, 128.0, 22.0], [73.0, 98.0, 96.0, 98.0]]
+    for q in sides {
+        let a = farm_at(q[0], q[1])
+        let b = farm_at(q[2], q[3])
+        let l = hyp(b.x - a.x, b.y - a.y)
+        let k = jround(l / 6.0)
+        for j in 0..k.to_u64() {
+            let t = (j.to_f64() + 0.5) / k
+            g.mk("concrete_grey", 1.02 + 0.12 * r.next())
+            g.with(mt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 0.0).mul(rz((b.y - a.y).atan2(b.x - a.x) / D2R))) { w =>
+                w.cbox(0.0, 0.0, 1.9, l / k - 0.03, 0.4, 5.4, 0.03)
+            }
+        }
+    }
+    g.shade(1.0)
+    for i in 0..9u64 {
+        let p = 82.0 + i.to_f64() * 4.5
+        let a = farm_at(p, 26.5)
+        let b = farm_at(p, 55.0)
+        g.m("pipe_white")
+        g.cyl(v3(a.x, a.y, 5.75), v3(b.x, b.y, 5.75), 0.16, 0.16, 14)
+        g.m("gse_steel")
+        for q in [27.0f64, 54.4] {
+            let c = farm_at(p, q)
+            g.cbox(c.x, c.y, 2.8, 0.22, 0.22, 5.6, 0.02)
+        }
+        if i < 7 {
+            let c = farm_at(p, 65.5)
+            let d = farm_at(p, 95.0)
+            g.m("pipe_white")
+            g.cyl(v3(c.x, c.y, 5.0), v3(d.x, d.y, 5.0), 0.13, 0.13, 14)
+        }
+    }
+    for q in [26.8f64, 54.8] {
+        let a = farm_at(80.0, q)
+        let b = farm_at(120.0, q)
+        g.m("pipe_white")
+        g.cyl(v3(a.x, a.y, 6.1), v3(b.x, b.y, 6.1), 0.26, 0.26, 18)
+    }
+
     let verts: [SiteTankSpec; 5] = [
         SiteTankSpec { x: -108.0, y: 104.0, h: 17.0, r: 1.9 },
         SiteTankSpec { x: -103.0, y: 113.0, h: 17.0, r: 1.9 },
@@ -190,7 +213,7 @@ pub fn site_structures() -> Geo {
         }
     }
 
-    // black pipe racks and green deluge plumbing
+    // black pipe racks
     let racks: [SiteRack; 3] = [
         SiteRack { cx: -97.0, cy: 54.0, l: 44.0, w: 10.0, lev: 3 },
         SiteRack { cx: -100.0, cy: 40.0, l: 44.0, w: 8.0, lev: 3 },
@@ -199,25 +222,10 @@ pub fn site_structures() -> Geo {
     for q in racks {
         site_pipe_rack(mut g, q.cx, q.cy, q.l, q.w, q.lev, mut r)
     }
-    g.m("pipe_green")
-    for i in 0..4u64 {
-        let f = i.to_f64()
-        g.pipe([
-            v3(-56.0 + f * 1.5, 92.0 + f * 0.6, 0.5),
-            v3(-60.0 + f * 1.5, 82.0 + f * 0.6, 0.5),
-            v3(-60.0 + f * 1.5, 82.0 + f * 0.6, 1.8),
-            v3(-44.0 + f * 1.5, 48.0 + f * 0.6, 1.8),
-            v3(-22.0 + f * 1.2, 30.0, 1.8),
-            v3(-14.0 + f * 1.1, 21.0 + f, 0.3),
-        ], 0.42, 1.2, 18)
-    }
 
-    // low buildings, containers, light masts
+    // low buildings, light masts
     site_bld(mut g, -141.0, 118.0, 100.0, 40.0, 13.0, 7.0, "build_black", "roof_grey")
     site_bld(mut g, -121.0, 112.0, 100.0, 36.0, 8.0, 5.0, "build_grey", "roof_grey")
-    site_container(mut g, 20.0, 60.0, 120.0, "build_grey")
-    site_container(mut g, 15.0, 72.0, 118.0, "cont_red")
-    site_container(mut g, -130.0, -28.0, 90.0, "cont_blue")
 
     let masts: [V2; 6] = [v2(-88.0, -40.0), v2(-140.0, -34.0), v2(0.0, 120.0), v2(-60.0, 140.0), v2(-135.0, 60.0), v2(-60.0, 58.0)]
     for m in masts {

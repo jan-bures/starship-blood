@@ -110,6 +110,27 @@ priv fn shipdet_ribs(mut g: Geo, zc: f64, h: f64, step: f64, a0: f64, a1: f64, w
     }
 }
 
+/// Stitched reinforcement strip beside the insulation: two zigzag seams and short dashes between them, one ring high.
+priv fn shipdet_stitch(mut g: Geo, a: f64, z0: f64) {
+    g.m("duct_dark")
+    for e in [-1.0f64, 1.0] {
+        for k in 0..46u64 {
+            let d = if k % 2 == 1 { 0.028 } else { -0.028 }
+            shipdet_bar(mut g, a, z0, v2(e * 0.105 + d, k.to_f64() * 0.04), v2(e * 0.105 - d, k.to_f64() * 0.04 + 0.04), 0.0055)
+        }
+    }
+    for k in 0..23u64 { shipdet_bar(mut g, a, z0, v2(-0.045, k.to_f64() * 0.08 + 0.04), v2(0.045, k.to_f64() * 0.08 + 0.04), 0.004) }
+}
+/// Flat weld bead on the hull from p to q (metres beside the azimuth a, metres above z0), t is half its width.
+priv fn shipdet_bar(mut g: Geo, a: f64, z0: f64, p: V2, q: V2, t: f64) {
+    let dx = q.x - p.x
+    let dy = q.y - p.y
+    let l = hyp(dx, dy)
+    let nx = -dy / l * t
+    let ny = dx / l * t
+    g.poly([surf(a + (p.x + nx) / SR / D2R, z0 + (p.y + ny), 0.0035), surf(a + (q.x + nx) / SR / D2R, z0 + (q.y + ny), 0.0035), surf(a + (q.x - nx) / SR / D2R, z0 + (q.y - ny), 0.0035), surf(a + (p.x - nx) / SR / D2R, z0 + (p.y - ny), 0.0035)])
+}
+
 /// Louvre slot of an engine-section vent, built in a radial frame.
 priv fn shipdet_slot1(mut g: Geo, a: f64, z: f64, h: f64, w: f64) {
     g.m("steel_cast")
@@ -324,9 +345,10 @@ pub fn ship_details() -> Geo {
     let g = Geo.new("Ship_Details")
     let rw: [V2; 2] = [v2(180.0 - SHIPDET_RW, 7.0), v2(180.0 + SHIPDET_RW, 7.0)]
     let lowr: [V2; 2] = [v2(180.0 - SHIPDET_RW, 5.9), v2(180.0 + SHIPDET_RW, 5.9)]
-    shipdet_ribs(mut g, 31.64, 0.80, 2.4, 106.0, 254.0, 0.058, 0.024, rw)
-    shipdet_ribs(mut g, 22.40, 0.40, 2.2, 106.0, 254.0, 0.05, 0.02, lowr)
-    shipdet_ribs(mut g, 22.06, 0.15, 2.2, 107.0, 253.0, 0.05, 0.018, lowr)
+    let midr: [V2; 4] = [lowr[0], lowr[1], v2(108.0, 6.2), v2(252.0, 6.2)]
+    shipdet_ribs(mut g, 31.64, 0.80, 2.4, 115.0, 245.0, 0.058, 0.024, rw)
+    shipdet_ribs(mut g, 22.40, 0.40, 2.2, 106.0, 254.0, 0.05, 0.02, midr)
+    shipdet_ribs(mut g, 22.06, 0.15, 2.2, 107.0, 253.0, 0.05, 0.018, midr)
     shipdet_ribs(mut g, 5.485, 0.83, 1.75, 106.0, 254.0, 0.046, 0.024, lowr)
     shipdet_ribs(mut g, 1.88, 0.14, 1.2, 100.0, 260.0, 0.055, 0.016, [v2(153.5, 1.2), v2(206.5, 1.2)])
     for z in [4.99f64, 4.22, 3.91, 5.98, 32.10, 31.18] {
@@ -458,6 +480,26 @@ pub fn ship_details() -> Geo {
             h.cbox(-0.002, 0.0, 0.0, 0.010, 0.40, 0.46, 0.004)
         }
     }
+    // band of the insulation: sense port near its lower end and the plate over the two outermost stiffeners
+    for side in [-1.0f64, 1.0] {
+        shipdet_rcs(mut g, side * 94.7, 15.4, 0.055, ShipdetRcs { d: 0.037, plug: false, bolts: 8 })
+        g.with(on_hull(side * 109.5, 22.3, 0.037)) { h =>
+            h.m("black_block")
+            h.cbox(-0.010, 0.0, 0.0, 0.030, 0.66, 0.84, 0.004)
+            for y in [-0.17f64, 0.06] {
+                h.m("black_paint")
+                h.cbox(0.012, side * y, 0.05, 0.020, 0.05, 0.44, 0.008)
+                h.m("dark_hole")
+                h.box(0.0055, side * y + 0.05, 0.05, 0.001, 0.018, 0.44)
+            }
+        }
+    }
+    for side in [-1.0f64, 1.0] {
+        for i in 0..6u64 {
+            if side > 0.0 && i == 3 { continue }
+            shipdet_stitch(mut g, side * 120.5, 9.08 + 3.658 * i.to_f64())
+        }
+    }
     // leeward raceways: one smooth formed duct from the aft hood with its arched opening up to the payload bay
     let stations: [Station; 18] = [
         st(3.36, 0.96, 0.40),
@@ -539,32 +581,29 @@ pub fn ship_details() -> Geo {
     // ship number, reading up the side
     g.m("black_paint")
     for side in [1.0f64, -1.0] {
-        text(mut g, "S41", 0.62, Txt { w: 1.1 }, { x, y => surf(180.0 + side * (52.6 + (y - 0.3) / SR / D2R), 36.40 - side * x, 0.0025) })
+        text(mut g, "S50", 0.62, Txt { w: 1.1 }, { x, y => surf(180.0 + side * (57.5 + (y - 0.3) / SR / D2R), 33.65 - side * x, 0.0025) })
     }
-    // the logo
+    // the logo, on the nose section only
     let marks = shipdet_marks()
-    for row in 0..2u64 {
-        let zc = if row == 0 { 40.0 } else { 0.98 }
-        let k = if row == 0 { 0.95 } else { 1.22 }
-        let mat = if row == 0 { "black_paint" } else { "white_paint" }
-        g.m(mat)
-        // viewed from outside, +x runs to the viewer's right
-        for m in marks {
-            let cap = shipdet_outward(m.cap)
-            let cp: Vec<V3> = []
-            for p in cap { cp.push(shipdet_logo_x(p.x, p.y, zc, k)) }
-            g.poly(cp)
-            let da = shipdet_dist(m.a)
-            let db = shipdet_dist(m.b)
-            for i in 0..m.n {
-                let t0 = i.to_f64() / m.n.to_f64()
-                let t1 = (i.to_f64() + 1.0) / m.n.to_f64()
-                let q: [V2; 4] = [shipdet_along(m.a, da, t0), shipdet_along(m.b, db, t0), shipdet_along(m.b, db, t1), shipdet_along(m.a, da, t1)]
-                let o = shipdet_outward(q)
-                let pts: Vec<V3> = []
-                for p in o { pts.push(shipdet_logo_x(p.x, p.y, zc, k)) }
-                g.poly(pts)
-            }
+    let zc = 40.0
+    let k = 0.95
+    g.m("black_paint")
+    // viewed from outside, +x runs to the viewer's right
+    for m in marks {
+        let cap = shipdet_outward(m.cap)
+        let cp: Vec<V3> = []
+        for p in cap { cp.push(shipdet_logo_x(p.x, p.y, zc, k)) }
+        g.poly(cp)
+        let da = shipdet_dist(m.a)
+        let db = shipdet_dist(m.b)
+        for i in 0..m.n {
+            let t0 = i.to_f64() / m.n.to_f64()
+            let t1 = (i.to_f64() + 1.0) / m.n.to_f64()
+            let q: [V2; 4] = [shipdet_along(m.a, da, t0), shipdet_along(m.b, db, t0), shipdet_along(m.b, db, t1), shipdet_along(m.a, da, t1)]
+            let o = shipdet_outward(q)
+            let pts: Vec<V3> = []
+            for p in o { pts.push(shipdet_logo_x(p.x, p.y, zc, k)) }
+            g.poly(pts)
         }
     }
     g

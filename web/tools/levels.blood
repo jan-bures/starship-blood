@@ -46,7 +46,7 @@ priv fn wrong(q: Eyes, o: F3, d: F3) -> u8 {
     let f = q.a.from[q.a.bvh.tri[h.tri.to_u64()].tag.to_u64()]
     let oa = q.full[f[0].to_u64()]
     // the far halls are open below; nobody looks at their walls from inside
-    if oa.name == "terrain" || h.back && (oa.name == "site" || oa.name.starts_with("Pickup") || oa.name.starts_with("Site_")) { return 0 }
+    if oa.name == "terrain" || h.back && (oa.name == "site" || oa.name.starts_with("Site_")) { return 0 }
     let slack = (4.0 * q.err[f[0].to_u64()] + 0.05).to_f32()
     let g = front_hit(q, o, d)
     if g.t > h.t + slack { return 1 }

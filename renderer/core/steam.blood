@@ -124,9 +124,9 @@ pub fn steam(cam: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32, mut Tf: f32) 
                     }
                     al = al * mix3(all3(1.0), v3(0.98, 0.67, 0.37), (min(sn, 1.0) * sm().ss) * (0.25 + (0.75 * smoothstep(0.25, 2.2, l.x))))
                 }
-                let S = (mul(Es, 2.9) * ((all3(exp(-od) * ph0) + mul(mul(mul(al, 0.66), exp((-od) * 0.30)), ph1)) + mul(mul(mul(al * al, 0.34), exp((-od) * 0.085)), 0.0795775))) * al
+                let S = (mul(Es, 2.9) * ((all3(exp(-od) * ph0) + mul(mul(mul(al, 0.66), exp((-od) * 0.30)), ph1)) + mul(mul(mul(al * al, 0.26), exp((-od) * 0.10)), 0.0795775))) * al
                 let sv = l.y
-                S = S + (al * (mul(mul(Ek, 0.12 + (0.88 * sv)), 0.36) + mul(mul(mul(gb, 1.0 - sv), exp((-max(0.0, z(p))) * 0.015)), 0.30)))
+                S = S + (al * (mul(mul(Ek, 0.16 + (0.84 * sv)), 0.52) + mul(mul(mul(gb, 1.0 - sv), exp((-max(0.0, z(p))) * 0.02)), 0.20)))
                 for k in 0..3u32 {
                     if sm().gp[k.to_u64()].w > 0.0 {
                         let g = four_xyz(sm().gp[k.to_u64()]) - p

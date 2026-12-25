@@ -1,5 +1,5 @@
 #!/bin/bash
-# Quick traced picture of a part before a full cook: ref/view.sh hopper|dome out.png width height eye(3) target(3) tangent brightness
+# Quick traced picture of a part before a full cook: ref/view.sh hopper|dome|ship out.png width height eye(3) target(3) tangent brightness
 set -e
 cd "$(dirname "$0")/.."; T=~/.local/share/blood-tc/env.sh; [ -f $T ] && . $T; mkdir -p build
 [ -n "$BUILD" ] && { blood check > build/view.log 2>&1 || { head -30 build/view.log; exit 1; }; blood build tools.main -o build/tools > build/view.log 2>&1 || { head -30 build/view.log; exit 1; }; }

@@ -58,13 +58,13 @@ pub fn build_ship_engines(mut s: Scene) -> i32 {
     let sl_az: [f64; 3] = [-80.0, -120.0, 120.0]
     let sl_sn: [u32; 3] = [117, 121, 118]
     for i in 0..3u64 {
-        let n = s.node("Raptor3_Ship_SL_${i + 1}", root, sl, radial(ENG_SEA_R, ENG_SEA_A[i], ENG_SEA_Z))
+        let n = s.node("SL$i", root, sl, radial(ENG_SEA_R, ENG_SEA_A[i], ENG_SEA_Z))
         s.one(n, stencil("sl", sl_num[i], sl_az[i], sl_sn[i]))
     }
     let vac_num: [u32; 3] = [31, 34, 37]
     let vac_az: [f64; 3] = [150.0, 180.0, 205.0]
     for i in 0..3u64 {
-        let n = s.node("Raptor3_Ship_Vac_${i + 1}", root, vac, radial(ENG_VAC_R, ENG_VAC_A[i], ENG_VAC_Z))
+        let n = s.node("V$i", root, vac, radial(ENG_VAC_R, ENG_VAC_A[i], ENG_VAC_Z))
         s.one(n, stencil("vac", vac_num[i], vac_az[i]))
     }
     root

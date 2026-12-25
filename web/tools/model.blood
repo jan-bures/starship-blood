@@ -1,0 +1,128 @@
+namespace tools
+
+// The full model for the film: every tile a body of its own, the payload bay, one file with the tree of nodes.
+// Little endian: u32 magic "SMDL", trees | per tree: name, u32 meshes, nodes | per mesh: name, u32 materials + names, u32 vertices, faces, corners, colours (0 or 1), f32*3 per vertex, u32 per face (corners), u32 per corner (vertex), u8 per face (material) padded to 4, f32*3 per face (tint), f32*2 per corner, f32*3 per vertex if coloured | per node: name, i32 parent, i32 mesh, f64*16 (columns).
+// Texts are a u32 length and the bytes, padded to 4.
+
+const MODEL_TREES: [str; 8] = ["site", "pad", "tower", "booster", "boosterEngines", "ship", "shipEngines", "bay"]
+priv fn model_tree(i: u64) -> Vec<geo.Scene> {
+    let a = geo.Scene {}
+    let b = geo.Scene {}
+    let c = geo.Scene {}
+    match i {
+        0 => { let _ = geo.build_site(mut a, true) }
+        1 => { let _ = geo.build_pad(mut a) }
+        2 => {
+            let _ = geo.build_tower(mut a)
+            let _ = geo.build_chopsticks(mut b)
+            let _ = geo.build_qd(mut c)
+        }
+        3 => { let _ = geo.build_booster(mut a) }
+        4 => { let _ = geo.build_booster_engines(mut a) }
+        5 => { let _ = geo.build_ship(mut a, false) }
+        6 => { let _ = geo.build_ship_engines(mut a) }
+        _ => { let _ = geo.build_bay(mut a) }
+    }
+    [a, b, c]
+}
+priv fn put32(mut o: Vec<u8>, v: u32) {
+    for k in 0..4u32 { o.push(((v >> (8 * k)) & 255).to_u8()) }
+}
+priv fn put64(mut o: Vec<u8>, v: f64) {
+    let b = v.to_bits()
+    put32(mut o, (b & 0xFFFFFFFF).to_u32())
+    put32(mut o, (b >> 32).to_u32())
+}
+priv fn putf(mut o: Vec<u8>, v: f64) { put32(mut o, v.to_f32().to_bits()) }
+priv fn pad4(mut o: Vec<u8>) { while o.len() % 4 != 0 { o.push(0) } }
+priv fn puts(mut o: Vec<u8>, s: str) {
+    let b = std.bytes.of_str(s)
+    put32(mut o, b.len().to_u32())
+    for x in b { o.push(x) }
+    pad4(mut o)
+}
+priv fn model_mesh(g: geo.Geo) -> Vec<u8> {
+    let o: Vec<u8> = []
+    o.reserve(g.p.len() * 12 + g.fs.len() * 17 + g.fv.len() * 12 + g.vc.len() * 12 + 4096)
+    puts(mut o, g.name)
+    let slot: Vec<u8> = Vec.filled(256, 255u8)
+    let used: Vec<u8> = []
+    for m in g.fm {
+        if slot[m.to_u64()] == 255 {
+            slot[m.to_u64()] = used.len().to_u8()
+            used.push(m)
+        }
+    }
+    put32(mut o, used.len().to_u32())
+    for m in used { puts(mut o, geo.MATS[m.to_u64()].name) }
+    let vc = g.vc.len() == g.p.len() && g.vc.len() > 0
+    put32(mut o, g.p.len().to_u32())
+    put32(mut o, g.fs.len().to_u32())
+    put32(mut o, g.fv.len().to_u32())
+    put32(mut o, if vc { 1 } else { 0 })
+    for p in g.p {
+        putf(mut o, p.x)
+        putf(mut o, p.y)
+        putf(mut o, p.z)
+    }
+    for f in g.fs { put32(mut o, f) }
+    for f in g.fv { put32(mut o, f) }
+    for m in g.fm { o.push(slot[m.to_u64()]) }
+    pad4(mut o)
+    for c in g.fc {
+        putf(mut o, c.x)
+        putf(mut o, c.y)
+        putf(mut o, c.z)
+    }
+    for u in g.uv {
+        putf(mut o, u.x)
+        putf(mut o, u.y)
+    }
+    if vc { for c in g.vc {
+        putf(mut o, c.x)
+        putf(mut o, c.y)
+        putf(mut o, c.z)
+    } }
+    o
+}
+/// The model file for the film.
+pub fn model_file() -> Vec<u8> needs { std.tasks.Tasks } {
+    let ids: Vec<u64> = [i for i in 0..MODEL_TREES.len()]
+    let ts: Vec<Vec<geo.Scene>> = std.tasks.par_map_dynamic(ids, 1) { i => model_tree(i) }
+    let o: Vec<u8> = []
+    put32(mut o, 0x4C444D53)
+    put32(mut o, ts.len().to_u32())
+    for i in 0..ts.len() {
+        puts(mut o, MODEL_TREES[i])
+        let ng = 0u64
+        let nn = 0u64
+        for s in ts[i] {
+            ng += s.geos.len()
+            nn += s.nodes.len()
+        }
+        put32(mut o, ng.to_u32())
+        put32(mut o, nn.to_u32())
+        for s in ts[i] {
+            let bs: Vec<Vec<u8>> = std.tasks.par_map_dynamic(s.geos, 1) { g => model_mesh(g) }
+            for b in bs { o.append_copy(b) }
+        }
+        let g0 = 0i32
+        let n0 = 0i32
+        for s in ts[i] {
+            for n in s.nodes {
+                puts(mut o, n.name)
+                put32(mut o, if n.parent < 0 { 0xFFFFFFFFu32 } else { (n.parent + n0).to_u32() })
+                put32(mut o, if n.geo < 0 { 0xFFFFFFFFu32 } else { (n.geo + g0).to_u32() })
+                for c in [n.m.x, n.m.y, n.m.z, n.m.o] {
+                    put64(mut o, c.x)
+                    put64(mut o, c.y)
+                    put64(mut o, c.z)
+                    put64(mut o, 0.0)
+                }
+            }
+            g0 += s.geos.len().to_i32()
+            n0 += s.nodes.len().to_i32()
+        }
+    }
+    o
+}

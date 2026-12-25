@@ -18,15 +18,20 @@ priv const SITE_APRON: [V2; 7] = [
     V2 { x: -163.0, y: -80.0 },
 ]
 
-priv const SITE_ROAD: [V2; 8] = [
-    V2 { x: -260.0, y: -900.0 },
-    V2 { x: -215.0, y: -200.0 },
-    V2 { x: -186.0, y: -40.0 },
-    V2 { x: -176.0, y: 60.0 },
-    V2 { x: -158.0, y: 170.0 },
-    V2 { x: -120.0, y: 280.0 },
-    V2 { x: -40.0, y: 460.0 },
-    V2 { x: 120.0, y: 900.0 },
+priv const SITE_ROAD: [V2; 13] = [
+    V2 { x: 270.0, y: -1229.0 },
+    V2 { x: 163.0, y: -922.0 },
+    V2 { x: 37.0, y: -614.0 },
+    V2 { x: -117.0, y: -307.0 },
+    V2 { x: -163.0, y: -215.0 },
+    V2 { x: -180.0, y: -92.0 },
+    V2 { x: -176.0, y: 0.0 },
+    V2 { x: -163.0, y: 60.0 },
+    V2 { x: -148.0, y: 120.0 },
+    V2 { x: -130.0, y: 178.0 },
+    V2 { x: -113.0, y: 280.0 },
+    V2 { x: -70.0, y: 451.0 },
+    V2 { x: -30.0, y: 640.0 },
 ]
 
 /// Rotates a plan point into the frame of the launch mount.
@@ -382,18 +387,50 @@ priv fn site_tuft(seed: u32) -> Geo {
     g
 }
 
-/// Launch site with terrain, tidal water, access road, structures, site gear and three scattered plant tufts.
-pub fn build_site(mut s: Scene) -> i32 {
+/// Low shrub of small leaves on thin twigs, for close and large pictures.
+priv fn site_shrub(seed: u32, dry: bool) -> Geo {
+    let g = Geo.new("Shrub_$seed")
+    let r = Rng.new(seed)
+    for i in 0..26u64 {
+        let a = TAU * r.next()
+        let d = 0.55 * r.next().sqrt()
+        let h = 0.45 + 0.75 * r.next() * (1.0 - d * 0.6)
+        let tip = v3(d * a.cos() * 1.3, d * a.sin() * 1.3, h)
+        g.m("twig")
+        g.cyl(v3(tip.x * 0.12, tip.y * 0.12, 0.0), tip, 0.012, 0.004, 4, Cyl { cap0: false, cap1: false })
+        g.m(if dry { "leaf_dry" } else { "leaf" })
+        for k in 0..34u64 {
+            let t = 0.35 + 0.7 * r.next()
+            let px = tip.x * t + (r.next() - 0.5) * 0.3
+            let py = tip.y * t + (r.next() - 0.5) * 0.3
+            let p = v3(px, py, tip.z * t + (r.next() - 0.5) * 0.22)
+            let nx = r.next() - 0.5
+            let ny = r.next() - 0.5
+            let n = v3(nx, ny, r.next() * 0.9 + 0.1).norm()
+            let ux = r.next() - 0.5
+            let x = n.cross(v3(ux, r.next() - 0.5, 0.3)).norm()
+            let y = n.cross(x)
+            let l = 0.022 + 0.024 * r.next()
+            let w = l * 0.42
+            g.shade(0.65 + 0.7 * r.next())
+            g.poly([p.mad(x, -l), p.mad(y, -w), p.mad(x, l), p.mad(y, w)])
+        }
+        g.shade(1.0)
+    }
+    g
+}
+
+/// Launch site with terrain, tidal water, access road, structures and three scattered plant tufts.
+pub fn build_site(mut s: Scene, film: bool = false) -> i32 {
     let root = s.node("site", -1, -1, mt(0.0, 0.0, SITE_GROUND))
     let launch = s.node("Launch_Site", root, -1, ID)
     s.one(launch, site_terrain())
     s.one(launch, site_water())
     s.one(launch, site_road())
     s.one(launch, site_structures())
-    site_gear(mut s, launch)
     for i in 0..3u64 {
-        let gi = s.geo(site_tuft(40u32 + i.to_u32()))
-        let places = site_scatter(97u32 + i.to_u32(), 3600, 70.0, 560.0, 0.7, 1.0, 3.0, 34.0, 0.43)
+        let gi = s.geo(if film { site_shrub(300u32 + i.to_u32(), i == 1) } else { site_tuft(40u32 + i.to_u32()) })
+        let places = if film { site_scatter(97u32 + i.to_u32(), 3600, 70.0, 640.0, 0.7, 0.55, 1.55, 34.0, 0.43) } else { site_scatter(97u32 + i.to_u32(), 3600, 70.0, 560.0, 0.7, 1.0, 3.0, 34.0, 0.43) }
         for t in places {
             let m = mt(t.x, t.y, t.z).mul(rz(t.rot)).mul(ms(t.s, t.s, t.s))
             s.node("t", root, gi, m)

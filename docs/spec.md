@@ -4,10 +4,10 @@ This is an unofficial fan model built from public photographs. It is not affilia
 
 ## Which vehicle this is
 
-No single vehicle is copied exactly. The model is a composite of finished V3 hardware (mainly S39 to S42 and B19 to B21) and carries the numbers S41 and B21.
+No single vehicle is copied exactly. The model is a composite of finished V3 hardware (mainly S39 to S43 and B19 to B21) and carries the numbers S50 and B21. The aft flaps, the tile border and the logo follow photographs of S43.
 
 - The tile field is complete, as on the finished ships. The hull carries 20,039 separately modelled tiles (the flaps have their own), and none is left out.
-- The docking drogues stay on, although some of the later ships fly without them.
+- The docking drogues stay on, although some ships, like S43, are built without them.
 - The booster has three grid fins with the catch point built into the fin root. It has no separate catch pins.
 
 ## Dimensions in the model
@@ -63,33 +63,16 @@ Azimuth in degrees, height in metres above the skirt. These came from a camera f
 
 | Path | Content |
 | --- | --- |
-| `Starship_V3_Pad2.blend` | Blender 5.3 master with three scenes: launch pad, stages side by side, Raptor 3 studio. Needs the folders `textures/` and `flight/data/` next to it. |
-| `renders/` | Cycles stills. The two-digit prefix groups them: 0x and 1x on the pad, 2x and 3x the separated stages, 4x the engines. |
-| `viewer/index.html` | Self-contained interactive viewer. Open it in a browser. |
-| `web/index.html` | The same viewer rewritten in Blood: faster, also on phones. Described in `docs/web.md`. |
-| `exports/*.glb` | Ship, booster and pad as glTF. Plain PBR materials, hull textures included. |
-| `src/` | Geometry, materials and scene scripts. Blender, the viewer and the film use the same modules. |
+| `web/geo/` | The geometry, in Blood. The page and the film use the same modules. |
+| `web/index.html` | The interactive page, described in `web/README.md`. |
+| `src/` | Materials of the film and the script that puts the model into a Blender scene |
 | `renders/film/`, `flight/` | The flight film and its sources, described in `docs/flight.md`. |
-
-### Moving parts in Blender
-
-In scene "1 Launch pad", select the empty `STARSHIP_CONTROL` and change its custom properties:
-
-- `lift`: 0 to 9.5 m. The chopsticks and the ship move up together.
-- `arms_open`: 0 to 40 degrees. Only use it with the ship hidden or on the booster, because the arms carry the ship by its pins.
-- `qd_retract`: 0 to 70 degrees. Swings the ship quick-disconnect arm. The arm turns on two bearings held by brackets on the tower column; the brackets and supply pipes (`Ship_QD_Hinge`) stay still.
-
-### Assembling the glTF files
-
-Each stage has its origin on its own axis at its lowest reference plane (glTF, Y up). To stack them, raise the booster by 12.1 and the ship by 84.4. The pad file is already in place.
 
 ### Rebuilding
 
-- Blender file: start a Baku session named `starship`, then run `./rebuild.sh` and `./save.sh`. `save.sh` refuses to overwrite the master when the session does not hold the complete model. After a change to the quick-disconnect arm alone, `./run.sh src/bl_qd.js` replaces just that part.
-- Stills: `./final_all.sh` renders all of them with Blender alone, no Baku session needed. `src/stills.py` lists the cameras and has options for single pictures and smaller sizes.
-- Viewer: `cd viewer && npm install && node build.mjs`. The sky and the light of the viewer are baked from the Blender scene: `blender -b --enable-autoexec Starship_V3_Pad2.blend -P src/pano.py -- DIR`, then `python viewer/bake_day.py DIR`.
-- Loose parts: `node --stack-size=4000 src/floating.mjs ship 0.02` (or `booster`, `pad`, `engine`, `vac`) lists every group of parts that touches nothing else. The ship, the booster and both engines come out as one connected group each.
-- glTF: `cd viewer && python bake_glb_maps.py build/glb_maps && node export_glb.mjs`
+- `blood build tools.main -o build/tools` in `web/` builds the program that writes the model. `./build/tools model FILE` writes all meshes, materials and moving parts into one file.
+- `./bl_film.sh` runs it and makes `build/film.blend` from it. It needs a Baku session named `starship`.
+- `blood test geo` in `web/` checks the geometry.
 
 ### Textures
 
@@ -105,6 +88,6 @@ They are not in the repository.
 - Clouds and ground materials: Poly Haven, CC0. Sky `kloofendal_48d_partly_cloudy_puresky`; concrete, sand, mud and gravel texture sets. The clear sky behind the clouds and the sunlight come from Blender's physical sky.
 - Smears, dust, scratches and stains on metal and paint: ambientCG, CC0.
 - Ground around the pad: aerial photographs of the USGS National Agriculture Imagery Program through The National Map (public domain).
-- Viewer typeface: B612, SIL Open Font License. Renderer: three.js, MIT License.
+- Typeface: B612, SIL Open Font License.
 - Hull maps: painted by `src/paint_hull.py`. No photograph is used as a texture.
 - Reference reading and photographs: NASASpaceflight, Space.com, Spaceflight Now, Wikimedia Commons and Wikipedia, Ringwatchers. The photographs were used for measuring and comparison only and are not included.

@@ -328,7 +328,8 @@ pub fn carriage() -> Geo {
 
 priv fn cs_o(sd: f64, x: f64, y: f64, z: f64) -> V3 { v3(x - CS_HINGE_X, sd * (y - CS_HINGE_Y), z - ARM_RAILZ) }
 priv fn cs_oc(sd: f64, x: f64) -> V3 { cs_o(sd, x, 8.2, 122.85 + (x + 14.9) * 0.0104) }
-priv fn cs_ic(sd: f64, x: f64) -> V3 { cs_o(sd, x, 4.95, 122.25) }
+// behind the landing beam, which slides past it
+priv fn cs_ic(sd: f64, x: f64) -> V3 { cs_o(sd, x, if x < -12.0 { 4.95 } else { 5.62 }, 122.25) }
 priv fn cs_bc(sd: f64, x: f64) -> V3 { cs_o(sd, -10.2, 6.45, 116.25).lerp(cs_o(sd, 1.35, 6.45, 116.3), (x + 10.2) / 11.55) }
 priv fn cs_box(mut g: Geo, sd: f64, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64, m: str, bv: f64) {
     let p = cs_o(sd, x, y, z)
@@ -388,7 +389,7 @@ priv fn cs_bottom(mut g: Geo, sd: f64) {
 priv fn cs_webs(mut g: Geo, sd: f64) {
     let k2 = cs_o(sd, -12.9, 6.45, 114.85)
     let o_e = cs_o(sd, -0.45, 8.2, 123.0)
-    let rt = cs_o(sd, 3.35, 4.95, 122.55)
+    let rt = cs_o(sd, 3.35, 5.7, 122.55)
     cs_tube(mut g, cs_oc(sd, -13.3), k2, 0.31, "arm_black", 22)
     cs_tube(mut g, cs_ic(sd, -13.0), k2, 0.39, "arm_black", 26)
     cs_tube(mut g, cs_oc(sd, -10.4), cs_o(sd, -10.3, 6.5, 116.5), 0.33, "arm_black", 22)
@@ -399,7 +400,7 @@ priv fn cs_webs(mut g: Geo, sd: f64) {
     cs_tube(mut g, cs_ic(sd, -5.2), cs_bc(sd, -0.45), 0.44, "arm_black", 28)
     cs_tube(mut g, cs_oc(sd, -0.85), cs_bc(sd, -0.45), 0.29, "arm_black", 22)
     cs_tube(mut g, cs_ic(sd, -0.1), cs_bc(sd, 0.6), 0.37, "arm_black", 26)
-    cs_tube(mut g, cs_o(sd, 3.0, 4.95, 122.1), cs_bc(sd, 1.0), 0.29, "arm_black", 22)
+    cs_tube(mut g, cs_o(sd, 3.0, 5.6, 122.1), cs_bc(sd, 1.0), 0.29, "arm_black", 22)
     cs_tube(mut g, cs_oc(sd, -13.6), cs_ic(sd, -13.2), 0.22, "arm_black", 22)
     cs_tube(mut g, cs_oc(sd, -11.5), cs_ic(sd, -8.9), 0.22, "arm_black", 22)
     cs_tube(mut g, cs_oc(sd, -7.4), cs_ic(sd, -8.7), 0.22, "arm_black", 22)
@@ -459,20 +460,26 @@ priv fn cs_ladder_run(mut g: Geo, sd: f64, a: V3, b: V3) {
     }
 }
 
-priv fn cs_rail(mut g: Geo, sd: f64) {
+/// Landing beam: the vehicle comes down on it with its pins. It rides on hydraulic cylinders, stands 1.1 m higher before a catch and sinks under the load, while the arm stays still (video of a catch from the tower).
+/// Origin at the hinge of the arm like the arm itself; drawn pushed down, z = 0 at its top.
+pub fn landing_beam(sd: f64) -> Geo {
+    let g = Geo.new(if sd > 0.0 { "Landing_Beam_A" } else { "Landing_Beam_B" })
+    landing_beam_to(mut g, sd)
+    g
+}
+pub fn landing_beam_to(mut g: Geo, sd: f64) {
     let r0 = -10.05
     let r1 = 4.04
     let rm = (r0 + r1) / 2.0
     let len = r1 - r0
-    cs_box(mut g, sd, rm, 4.87, 122.5, len, 0.6, 1.02, "rail_pale", 0.03)
-    cs_box(mut g, sd, rm, 4.87, 123.06, len - 0.06, 0.5, 0.1, "steel_cast", 0.015)
-    cs_box(mut g, sd, rm, 4.87, 123.135, len - 0.3, 0.36, 0.07, "rubber", 0.015)
-    cs_box(mut g, sd, r1 + 0.03, 4.87, 122.5, 0.06, 0.66, 1.1, "white_paint", 0.01)
+    cs_box(mut g, sd, rm, 4.87, 122.5, len, 0.6, 1.02, "arm_black", 0.03)
+    cs_box(mut g, sd, rm, 4.87, 123.06, len - 0.06, 0.56, 0.1, "steel_cast", 0.015)
+    cs_box(mut g, sd, rm, 4.87, 123.135, len - 1.1, 0.40, 0.07, "rubber", 0.015)
+    for x in [r0 + 0.27, r1 - 0.27] { cs_box(mut g, sd, x, 4.87, 123.12, 0.5, 0.56, 0.05, "rail_pale", 0.01) }
+    cs_box(mut g, sd, r1 + 0.03, 4.87, 122.5, 0.06, 0.66, 1.1, "arm_grey", 0.01)
     cs_box(mut g, sd, rm, 4.87, 121.9, len - 0.2, 0.7, 0.14, "arm_black", 0.02)
-    cs_box(mut g, sd, (-13.6 + 3.5) / 2.0, 5.52, 122.35, 17.1, 0.5, 0.95, "arm_black", 0.03)
     let x: f64 = -9.4
     while x < 3.6 {
-        cs_box(mut g, sd, x, 5.22, 122.4, 0.3, 0.16, 0.7, "eng_dark", 0.02)
         for z in [122.15f64, 122.7] {
             let p = cs_o(sd, x + 0.62, 4.565, z)
             g.m("eng_dark")
@@ -480,11 +487,40 @@ priv fn cs_rail(mut g: Geo, sd: f64) {
         }
         x += 1.45
     }
+    // rods of the cylinders below, hidden while the beam is down
+    for x in CS_BUMP { for d in [-0.3f64, 0.3] {
+        g.m("steel_bright")
+        g.cyl(cs_o(sd, x + d, 4.87, 120.1), cs_o(sd, x + d, 4.87, 121.84), 0.085, 0.085, 18)
+        g.m("eng_dark")
+        g.cyl(cs_o(sd, x + d, 4.87, 121.72), cs_o(sd, x + d, 4.87, 121.84), 0.15, 0.15, 18)
+    } }
+}
+/// Places of the cylinders under the landing beam, between the struts of the arm.
+const CS_BUMP: [f64; 3] = [-7.2, -2.5, 1.3]
+
+priv fn cs_rail(mut g: Geo, sd: f64) {
+    let r1 = 4.04
+    cs_box(mut g, sd, (-13.6 + 3.5) / 2.0, 5.52, 122.35, 17.1, 0.5, 0.95, "arm_black", 0.03)
+    let x: f64 = -9.4
+    while x < 3.6 {
+        cs_box(mut g, sd, x, 5.24, 122.4, 0.3, 0.12, 0.7, "eng_dark", 0.02)
+        x += 1.45
+    }
+    for x in CS_BUMP {
+        cs_box(mut g, sd, x, 5.12, 121.45, 1.15, 0.5, 0.16, "arm_black", 0.02)
+        cs_box(mut g, sd, x, 5.12, 120.35, 1.0, 0.46, 0.14, "arm_black", 0.02)
+        for d in [-0.3f64, 0.3] {
+            g.m("arm_black")
+            g.cyl(cs_o(sd, x + d, 4.87, 119.85), cs_o(sd, x + d, 4.87, 121.66), 0.16, 0.16, 22)
+            g.m("eng_dark")
+            g.cyl(cs_o(sd, x + d, 4.87, 121.56), cs_o(sd, x + d, 4.87, 121.68), 0.19, 0.19, 22)
+            cs_tube(mut g, cs_o(sd, x + d + 0.1, 5.02, 120.0), cs_o(sd, x + d + 0.1, 5.3, 121.9), 0.03, "hose_black", 8)
+        }
+    }
     cs_box(mut g, sd, r1 - 0.9, 5.35, 123.25, 1.7, 0.5, 0.4, "arm_black", 0.05)
     g.m("eng_dark")
     g.cyl(cs_o(sd, 1.6, 5.35, 123.3), cs_o(sd, 3.9, 5.35, 123.3), 0.13, 0.13, 16)
-    cs_box(mut g, sd, 3.6, 4.95, 121.72, 0.7, 0.8, 0.1, "conduit_tan", 0.02)
-    let a = cs_o(sd, -10.1, 4.87, 122.5)
+    let a = cs_o(sd, -10.3, 5.1, 122.4)
     let b = cs_o(sd, -13.4, 4.9, 122.4)
     g.m("steel_bright")
     g.cyl(a, a.lerp(b, 0.55), 0.11, 0.11, 18)
@@ -495,11 +531,29 @@ priv fn cs_rail(mut g: Geo, sd: f64) {
 priv fn cs_deck(mut g: Geo, sd: f64) {
     let x: f64 = -13.0
     while x < -0.8 {
-        cs_box(mut g, sd, x + 0.62, 6.75, 122.48, 1.14, 1.15, 0.05, "deck_pale", 0.005)
+        cs_box(mut g, sd, x + 0.62, 6.44, 122.48, 1.26, 0.62, 0.03, "grating", 0.004)
         cs_box(mut g, sd, x, 6.6, 122.36, 0.12, 3.0, 0.16, "arm_black", 0.02)
         x += 1.32
     }
-    for y in [6.12f64, 7.38] { cs_box(mut g, sd, -6.9, y, 122.42, 12.6, 0.1, 0.2, "arm_black", 0.02) }
+    // walkway: sheets of tan corrugated plastic, the ridges run across
+    let k: f64 = 0.0
+    while k < 96.0 {
+        cs_box(mut g, sd, -13.1 + k * 0.128, 7.10, 122.545, 0.082, 0.66, 0.03, "walk_tan", 0.014)
+        k += 1.0
+    }
+    cs_box(mut g, sd, -7.0, 7.10, 122.52, 12.3, 0.66, 0.02, "walk_tan", 0.004)
+    // rungs and rods outside the upper chord
+    let u: f64 = -13.2
+    while u < -0.9 {
+        let c = cs_oc(sd, u)
+        cs_tube(mut g, c.add(v3(0.0, 0.0, 0.31)), c.add(v3(0.0, sd * 0.62, 0.27)), 0.016, "gse_steel", 6)
+        cs_tube(mut g, c.add(v3(0.0, sd * 0.62, 0.27)), c.add(v3(0.0, sd * 0.62, -0.22)), 0.016, "gse_steel", 6)
+        u += 0.41
+    }
+    for q in [v2(0.42, 0.30), v2(0.62, 0.27), v2(0.62, 0.03), v2(0.62, -0.21)] {
+        cs_tube(mut g, cs_oc(sd, -13.3).add(v3(0.0, sd * q.x, q.y)), cs_oc(sd, -0.9).add(v3(0.0, sd * q.x, q.y)), 0.014, "gse_steel", 6)
+    }
+    for y in [6.12f64, 7.46] { cs_box(mut g, sd, -6.9, y, 122.42, 12.6, 0.1, 0.2, "arm_black", 0.02) }
     cs_tube(mut g, cs_o(sd, -13.2, 5.95, 122.62), cs_o(sd, -0.8, 5.95, 122.62), 0.07, "hose_black", 8)
     cs_tube(mut g, cs_o(sd, -13.2, 7.62, 122.62), cs_o(sd, -0.8, 7.62, 122.62), 0.06, "gse_steel", 8)
     cs_tube(mut g, cs_o(sd, -13.2, 7.78, 122.62), cs_o(sd, -0.8, 7.78, 122.62), 0.05, "hose_black", 8)
@@ -509,10 +563,20 @@ priv fn cs_deck(mut g: Geo, sd: f64) {
         let p = cs_oc(sd, xx).add(v3(0.0, 0.0, 0.3))
         g.m("arm_black")
         g.cyl(p, p.add(v3(0.0, 0.0, 0.5)), 0.11, 0.11, 12)
-        g.m("white_paint")
-        g.cyl(p.add(v3(0.0, 0.0, 0.4)), p.add(v3(0.0, 0.0, 1.75)), 0.085, 0.085, 14)
+        // a mast with floodlights
         g.m("gse_steel")
-        g.pipe([p.add(v3(0.12, 0.0, 0.5)), p.add(v3(0.24, 0.0, 0.9)), p.add(v3(0.18, 0.0, 1.3)), p.add(v3(0.09, 0.0, 1.6))], 0.02, 0.1, 6)
+        g.cyl(p.add(v3(0.0, 0.0, 0.4)), p.add(v3(0.0, 0.0, 2.6)), 0.045, 0.04, 12)
+        for i in 0..4u64 {
+            let h = 1.55 + 0.34 * i.to_f64()
+            g.m("gse_steel")
+            g.cyl(p.add(v3(-0.24, 0.0, h)), p.add(v3(0.24, 0.0, h)), 0.018, 0.018, 8)
+            for s in [-1.0f64, 1.0] {
+                g.m("gse_steel")
+                g.cyl(p.add(v3(s * 0.24, 0.0, h - 0.02)), p.add(v3(s * 0.27, -sd * 0.16, h - 0.10)), 0.06, 0.115, 14)
+                g.m("white_panel")
+                g.cyl(p.add(v3(s * 0.27, -sd * 0.16, h - 0.10)), p.add(v3(s * 0.271, -sd * 0.166, h - 0.103)), 0.105, 0.105, 14)
+            }
+        }
     }
 }
 
@@ -572,6 +636,33 @@ priv fn cs_arm_hoses(mut g: Geo, sd: f64) {
         g.m("clamp_dark")
         for d in [0.0f64, 0.8] { g.cbox(p.x + d, p.y, p.z, 0.1, 0.42, 0.16, 0.01) }
     }
+    // cables that were laid later: over the deck, tied up here and there, with slack hanging over the chord
+    let rs = Rng.new(if sd > 0.0 { 311 } else { 477 })
+    for k in 0..7u64 {
+        let y0 = 6.02 + 0.055 * k.to_f64()
+        let way: Vec<V3> = []
+        let x: f64 = -13.0
+        let low = true
+        while x < -1.0 {
+            way.push(cs_o(sd, x, y0 + 0.16 * (rs.next() - 0.5), 122.56 + 0.05 * rs.next() - (if low && k % 3 == 0 { 0.30 * rs.next() } else { 0.0 })))
+            low = !low
+            x += 0.7 + 0.5 * rs.next()
+        }
+        g.m(if k % 3 == 1 { "gse_steel" } else { "hose_black" })
+        g.tube(arm_smooth3(way), 0.016 + 0.012 * rs.next(), 7)
+    }
+    for k in 0..6u64 {
+        // loops down from the upper chord
+        let x = -12.4 + 1.9 * k.to_f64() + 0.7 * rs.next()
+        let w = 0.7 + 0.8 * rs.next()
+        let h = 0.35 + 0.75 * rs.next()
+        let y = 7.86 + 0.05 * rs.next()
+        g.m("hose_black")
+        g.tube(arm_smooth3([cs_o(sd, x, y, 122.6), cs_o(sd, x + 0.18 * w, y + 0.05, 122.6 - 0.75 * h), cs_o(sd, x + 0.5 * w, y + 0.07, 122.6 - h), cs_o(sd, x + 0.84 * w, y + 0.05, 122.6 - 0.7 * h), cs_o(sd, x + w, y, 122.6)]), 0.018 + 0.01 * rs.next(), 7)
+    }
+    for x in [-12.1f64, -8.6, -5.2, -3.1] {
+        cs_box(mut g, sd, x + 0.5 * rs.next(), 6.16, 122.72, 0.34 + 0.2 * rs.next(), 0.22, 0.34 + 0.15 * rs.next(), if x > -6.0 { "white_paint" } else { "gse_steel" }, 0.012)
+    }
 }
 
 /// One chopstick. sd = +1 / -1; origin at the hinge so the arm can swing; z = 0 at the rail top.
@@ -630,9 +721,13 @@ pub fn build_chopsticks(mut s: Scene) -> i32 {
     let assembly = s.node("Chopstick_Assembly", root, -1, mt(0.0, 0.0, ARM_RAILZ))
     s.one(assembly, carriage())
     let ia = s.geo(chopstick(1.0))
-    s.node("Chopstick_A", assembly, ia, mt(CS_HINGE_X, CS_HINGE_Y, 0.0))
+    let arm_a = s.node("Chopstick_A", assembly, ia, mt(CS_HINGE_X, CS_HINGE_Y, 0.0))
+    let ra = s.geo(landing_beam(1.0))
+    s.node("Landing_Beam_A", arm_a, ra)
     let ib = s.geo(chopstick(-1.0))
-    s.node("Chopstick_B", assembly, ib, mt(CS_HINGE_X, -CS_HINGE_Y, 0.0))
+    let arm_b = s.node("Chopstick_B", assembly, ib, mt(CS_HINGE_X, -CS_HINGE_Y, 0.0))
+    let rb = s.geo(landing_beam(-1.0))
+    s.node("Landing_Beam_B", arm_b, rb)
     let ih = s.geo(hoist_cables(ARM_RAILZ))
     s.node("Hoist_Cables", root, ih, mt(0.0, 0.0, CS_CABLE_TOP))
     s.one(root, guide_cables())

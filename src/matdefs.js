@@ -1,4 +1,4 @@
-// matdefs.js - one table of physically based materials shared by the Cycles and three.js front ends.
+// matdefs.js - one table of physically based materials for the film; the base values are those of web/geo/mats.blood.
 // c linear base colour, m metallic, r roughness, rv roughness variation, cv colour variation, ns noise scale (1/m), b bump height (m), bs bump noise scale, k special kind, fs/fa crumpled foil facet scale (1/m) and tilt
 export const MAT = {
   default: { c: [.5, .5, .5], m: 0, r: .6 },
@@ -9,7 +9,7 @@ export const MAT = {
   eng_dark: { c: [.02, .02, .021], m: .2, r: .45, rv: .15, cv: .3, ns: 14 },
   bell_black: { c: [.021, .021, .0225], m: 0, r: .47, rv: .05, k: 'striae', nr: 330, rb: .00035, ss: .3 },
   nozzle_in: { c: [.20, .155, .125], m: .85, r: .38, rv: .1, k: 'nozzle', nc: 200, vm: 1.5 },
-  rvac_metal: { c: [.225, .205, .185], c2: [.105, .088, .075], m: .85, r: .44, rv: .06, k: 'striae', nr: 300, rb: .0011, ss: .8 },
+  rvac_metal: { c: [.200, .182, .165], c2: [.080, .070, .062], m: .85, r: .38, rv: .06, k: 'striae', nr: 300, rb: .0011, ss: .8 },
   rvac_in: { c: [.33, .30, .27], m: .85, r: .42, rv: .1, k: 'nozzle', nc: 240, vm: 3.0 },
   rvac_band: { c: [.13, .115, .10], m: .8, r: .5, rv: .15, cv: .4, ns: 8 },
   steel_cast: { c: [.46, .43, .40], m: 1, r: .38, rv: .15, cv: .25, ns: 22, b: .00012, bs: 220 },
@@ -25,7 +25,7 @@ Object.assign(MAT, {
   // --- vehicle structure
   hull_booster: { c: [.60, .585, .56], m: 1, r: .26, k: 'hull', tex: 'booster' },
   ring_mach: { c: [.62, .605, .58], m: 1, r: .27, rv: .1, cv: .25, ns: 2.6 },
-  dome_booster: { c: [.60, .585, .56], m: 1, r: .47, rv: .06, cv: .10, ns: 1.1, k: 'dome' }, dome_spot: { c: [.20, .155, .115], m: .55, r: .55, cv: .4, ns: 5 },
+  dome_booster: { c: [.60, .585, .56], m: 1, r: .47, rv: .06, cv: .10, ns: 1.1, k: 'dome' }, dome_spot: { c: [.085, .075, .066], m: .3, r: .6, cv: .4, ns: 5 },
   steel_panel: { c: [.56, .54, .51], m: 1, r: .3, rv: .13, cv: .25, ns: 2.4, b: .0012, bs: 7 },
   steel_foil: { c: [.70, .69, .67], m: 1, r: .20, rv: .08, cv: .10, ns: 9, k: 'foil', fs: 9, fa: .19 },
   steel_tube: { c: [.52, .50, .47], m: 1, r: .28, rv: .14, cv: .35, ns: 3 },
@@ -39,10 +39,10 @@ Object.assign(MAT, {
   aft_seam: { c: [.33, .105, .047], m: 0, r: .9, cv: .6, ns: 3.6 },
   tvc_black: { c: [.0135, .0135, .015], m: 0, r: .40, rv: .10, cv: .3, ns: 5, b: .0005, bs: 60 },
   gimbal_cast: { c: [.60, .60, .585], m: .35, r: .46, rv: .1, cv: .22, ns: 9, b: .0006, bs: 70 },
-  dome_slot: { c: [.15, .115, .085], m: .4, r: .65 }, dome_seam: { c: [.24, .18, .135], m: 0, r: .85, cv: .4, ns: 3 },
-  bay_sheet: { c: [.40, .405, .405], m: 1, r: .30, k: 'crinkle' },
-  bay_ribbed: { c: [.46, .445, .41], m: 1, r: .29, b: .004, bs: 5, k: 'amber' },
-  bay_flange: { c: [.34, .345, .355], m: .9, r: .40, k: 'dabs' },
+  dome_slot: { c: [.075, .064, .054], m: .3, r: .62 }, dome_seam: { c: [.12, .1, .085], m: .2, r: .65, cv: .4, ns: 3 },
+  bay_sheet: { c: [.60, .61, .62], m: 1, r: .20, k: 'crinkle' },
+  bay_ribbed: { c: [.64, .60, .53], m: 1, r: .30, b: .004, bs: 5, k: 'amber' },
+  bay_flange: { c: [.50, .51, .53], m: .9, r: .33, k: 'dabs' },
   bay_paint: { c: [.040, .031, .029], m: .1, r: .5, rv: .15, cv: .5, ns: 5 },
   stud_pale: { c: [.66, .67, .68], m: .3, r: .38 },
   fin_dark: { c: [.105, .10, .099], m: .5, r: .55, rv: .12, cv: .4, ns: 3.2, k: 'finrust' },
@@ -61,8 +61,8 @@ Object.assign(MAT, {
   tile: { c: [.0105, .0135, .0205], m: 0, r: .27, rv: .08, cv: .35, ns: 1.6, b: .0004, bs: 120, k: 'tile', spec: .42 },
   tile_edge: { c: [.0135, .016, .0225], m: 0, r: .36, rv: .1, cv: .35, ns: 3, k: 'tile', spec: .42 },
   tile_felt: { c: [.19, .185, .175], m: 0, r: .95, k: 'felt' },
-  black_block: { c: [.0135, .0142, .0165], m: 0, r: .55, rv: .1, cv: .35, ns: 2.2, b: .0006, bs: 60 },
-  block_seam: { c: [.03, .027, .025], m: 0, r: .9 },
+  black_block: { c: [.0165, .0170, .0185], m: 0, r: .43, rv: .1, cv: .18, ns: 2.2, b: .0006, bs: 60 },
+  block_seam: { c: [.007, .0068, .0066], m: 0, r: .9 },
   steel_smooth: { c: [.57, .55, .52], m: 1, r: .24, rv: .1, cv: .18, ns: 1.7, b: .004, bs: 2.6 },
   steel_sheet: { c: [.56, .54, .515], m: 1, r: .27, rv: .12, cv: .22, ns: 1.3, b: .006, bs: 3.1 },
   duct_dark: { c: [.045, .044, .043], m: .2, r: .55 },
@@ -152,6 +152,7 @@ Object.assign(MAT, {
   rail_pale: { c: [.48, .47, .44], m: .15, r: .6, k: 'stain', st: .55 },
   deck_pale: { c: [.58, .54, .48], m: 0, r: .7, k: 'stain', st: .4 },
   conduit_tan: { c: [.50, .40, .27], m: .15, r: .55, cv: .3, ns: 4 },
+  walk_tan: { c: [.62, .40, .20], m: 0, r: .7, cv: .12, ns: 2 },
   lacing_tan: { c: [.40, .34, .27], m: .1, r: .65, cv: .3, ns: 4 },
   hose_orange: { c: [.62, .16, .05], m: 0, r: .55 },
   clad_panel: { c: [.40, .415, .42], m: 0, r: .72, k: 'precast', st: .95 },
@@ -188,4 +189,10 @@ Object.assign(MAT, {
   line_yellow: { c: [.52, .33, .04], m: 0, r: .6 },
   lift_yellow: { c: [.55, .30, .02], m: 0, r: .4, cv: .15, ns: 2 },
   twig: { c: [.14, .10, .07], m: 0, r: .9 },
+  // --- domes of the booster and the parked prototype
+  dome_over: { c: [.60, .59, .575], m: 1, r: .42, rv: .06, cv: .14, ns: 1.4 },
+  dome_plate: { c: [.35, .355, .365], m: 1, r: .42, rv: .06, cv: .16, ns: 1.6 },
+  dome_weld: { c: [.72, .71, .69], m: 1, r: .3 },
+  hop_sheet: { c: [.555, .565, .58], m: 1, r: .19, rv: .08, cv: .34, ns: .62, b: .022, bs: 1.9 },
+  hop_steel: { c: [.56, .565, .575], m: 1, r: .3, rv: .08, cv: .22, ns: 1.1, b: .002, bs: 3 },
 });

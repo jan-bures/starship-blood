@@ -1,5 +1,5 @@
 // ice.js - frost that breaks off the tanks at liftoff: thin plates that fall behind the climbing vehicle, tumbling and pushed outwards
-import * as T from 'three'; import { stack, rot, LIFT } from './flight.js'; import { V, rng } from '../../src/kernel.js';
+import * as T from 'three'; import { stack, rot, LIFT } from './flight.js'; import { V, rng } from './vec.js';
 const N = 1500;
 export class Ice {
   constructor(film) {

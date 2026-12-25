@@ -2,7 +2,7 @@
 import * as T from 'three'; import { Pass, rt } from './gl.js';
 export const RE = 6371;
 export const ATM = /* glsl */`
-const float Re = 6371., Rt = 6471., PI = 3.14159265; const vec3 bR = vec3(5.802e-3, 13.558e-3, 33.1e-3), aO = vec3(.650e-3, 1.881e-3, .085e-3); uniform float uMie; uniform float uE;
+const float Re = 6371., Rt = 6471., PI = 3.14159265; const vec3 bR = vec3(6.5e-3, 14.2e-3, 31.4e-3), aO = vec3(1.75e-3, 1.45e-3, .12e-3); uniform float uMie; uniform float uE;
 const float gM = .80;
 void dens(float h, out vec3 r, out float ms, out vec3 ext) { float m = exp(-h / 1.2) * uMie; r = bR * exp(-h / 8.); ms = 3.996e-3 * m; ext = r + 4.40e-3 * m + aO * max(0., 1. - abs(h - 25.) / 15.); }
 vec2 trUV(float h, float mu) { h = max(h, 0.); float r = Re + h, H = sqrt((Rt - Re) * (Rt + Re)), rho = sqrt(h * (2. * Re + h)), d = max(0., -r * mu + sqrt(max(0., r * r * mu * mu + (Rt - r) * (Rt + r)))), a = Rt - r, b = rho + H; return vec2((d - a) / (b - a), rho / H); }
@@ -36,5 +36,5 @@ export class Atmos {
   }
   update(mie = 1) { if (this.key === String(mie)) return; this.key = String(mie); this.uMie.value = mie; this.pT.run(this.r, this.tr); this.pM.run(this.r, this.ms); this.pI.run(this.r, this.irr); this.r.setRenderTarget(null); }
   /* the same transmittance on the CPU, for the lights */
-  sun(h, mu) { const r0 = RE + h, z = -Math.sqrt(Math.max(0, h * (2 * RE + h))) / r0; const vis = Math.max(0, Math.min(1, (mu - z + .0048) / .0096)); if (vis <= 0) return [0, 0, 0]; const Rt = 6471; let t0 = 0; const q = (r0 * mu) ** 2 + (Rt - r0) * (Rt + r0); if (q < 0) return [1, 1, 1]; const t1 = -r0 * mu + Math.sqrt(q); if (t1 < 0) return [1, 1, 1]; if (h > 100) t0 = -r0 * mu - Math.sqrt(q); const s = [0, 0, 0], N = 200; for (let i = 0; i < N; i++) { const dt = (t1 - t0) / N, t = t0 + (i + .5) * dt, r = Math.sqrt(r0 * r0 + t * t + 2 * r0 * t * mu), hh = Math.max(0, r - RE), R = Math.exp(-hh / 8), M = Math.exp(-hh / 1.2) * this.uMie.value * 4.4e-3, O = Math.max(0, 1 - Math.abs(hh - 25) / 15); s[0] += (5.802e-3 * R + M + .650e-3 * O) * dt; s[1] += (13.558e-3 * R + M + 1.881e-3 * O) * dt; s[2] += (33.1e-3 * R + M + .085e-3 * O) * dt; } return s.map(v => Math.exp(-v) * vis); }
+  sun(h, mu) { const r0 = RE + h, z = -Math.sqrt(Math.max(0, h * (2 * RE + h))) / r0; const vis = Math.max(0, Math.min(1, (mu - z + .0048) / .0096)); if (vis <= 0) return [0, 0, 0]; const Rt = 6471; let t0 = 0; const q = (r0 * mu) ** 2 + (Rt - r0) * (Rt + r0); if (q < 0) return [1, 1, 1]; const t1 = -r0 * mu + Math.sqrt(q); if (t1 < 0) return [1, 1, 1]; if (h > 100) t0 = -r0 * mu - Math.sqrt(q); const s = [0, 0, 0], N = 200; for (let i = 0; i < N; i++) { const dt = (t1 - t0) / N, t = t0 + (i + .5) * dt, r = Math.sqrt(r0 * r0 + t * t + 2 * r0 * t * mu), hh = Math.max(0, r - RE), R = Math.exp(-hh / 8), M = Math.exp(-hh / 1.2) * this.uMie.value * 4.4e-3, O = Math.max(0, 1 - Math.abs(hh - 25) / 15); s[0] += (6.5e-3 * R + M + 1.75e-3 * O) * dt; s[1] += (14.2e-3 * R + M + 1.45e-3 * O) * dt; s[2] += (31.4e-3 * R + M + .12e-3 * O) * dt; } return s.map(v => Math.exp(-v) * vis); }
 }

@@ -13,6 +13,7 @@
 /web/ref/new_port.sh
 /web/ref/PORTING.md
 !/renderer/**
+/renderer/data/*.png
 /renderer/gen/
 /renderer/mats/
 /renderer/shots/
@@ -24,11 +25,9 @@
 !/flight/src/**
 !/flight/sim/smoke.c
 !/flight/sim/scenes.h
-!/viewer/*.mjs
-!/viewer/*.py
-!/viewer/package*.json
-!/viewer/src/**
-!/viewer/assets/**
+!/flight/package*.json
+!/flight/assets/**
+/viewer/
 !/bench/**
 /build/
 /exports/

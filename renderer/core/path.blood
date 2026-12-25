@@ -106,9 +106,18 @@ pub fn lamp_total(now: u32, p: simd<f32, 4>) -> f32 { let s: f32 = 0.0; for i in
 
 /// Direction through a pixel with the filter of Blackman and Harris, 1.5 pixels to each side.
 pub fn eye_ray(e: View, px: u32, py: u32, u: simd<f32, 2>) -> simd<f32, 4> {
-    let a = px.to_f32() + 0.5 + blackman(x2(u))
-    let b = py.to_f32() + 0.5 + blackman(y2(u))
-    normalize(v3(e.fx, e.fy, e.fz) + mul(v3(e.rx, e.ry, e.rz), a * 2.0 / shot().wide.to_f32() - 1.0) + mul(v3(e.ux, e.uy, e.uz), 1.0 - b * 2.0 / shot().high.to_f32()))
+    let a = (px.to_f32() + 0.5 + blackman(x2(u))) * 2.0 / shot().wide.to_f32() - 1.0
+    let b = 1.0 - (py.to_f32() + 0.5 + blackman(y2(u))) * 2.0 / shot().high.to_f32()
+    // a wide lens: the further out, the more the picture shows; the corners stay where a straight lens has them
+    if e.fish > 0.0 {
+        let q = shot().wide.to_f32() / shot().high.to_f32()
+        let k = sqrt(e.rx * e.rx + e.ry * e.ry + e.rz * e.rz + e.ux * e.ux + e.uy * e.uy + e.uz * e.uz)
+        let r = max(sqrt((a * a * q * q + b * b) / (q * q + 1.0)), 1e-4)
+        let m = mix(1.0, tan(min(r * atan2(k, 1.0), 1.55)) / (k * r), e.fish)
+        a = a * m
+        b = b * m
+    }
+    normalize(v3(e.fx, e.fy, e.fz) + mul(v3(e.rx, e.ry, e.rz), a) + mul(v3(e.ux, e.uy, e.uz), b))
 }
 /// Light of the lamps between `o` and a point `far` along `d`, for a direction that was chosen with density `pdf`.
 pub fn lamps_on(o: simd<f32, 4>, d: simd<f32, 4>, far: f32, pdf: f32, now: u32) -> simd<f32, 4> {

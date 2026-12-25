@@ -26,9 +26,7 @@ priv struct FlapRimOpt {
     pitch: f64 = 0.2041
     la: f64 = 0.0
     lb: f64 = 0.15
-    kr: u64 = 0
     trim: f64 = 0.0
-    pins: bool = true
     felt: f64 = 1.0
     lip: bool = false
 }
@@ -48,6 +46,20 @@ priv struct FlapQuiltOpt {
     amp: f64 = 0.0052
     seed: u32 = 31
     y0: f64 = 0.0
+    // middle and two ends of the diagonal creases: the sheets are parted there like at the other seams
+    fan: [V2; 3] = [V2 { x: -9.0, y: -9.0 }, V2 { x: -9.0, y: -8.0 }, V2 { x: -8.0, y: -9.0 }]
+}
+
+/// 0 at a diagonal crease, 1 away from it.
+priv fn flap_calm(x: f64, y: f64, fan: [V2; 3]) -> f64 {
+    let r: f64 = 9.0
+    for i in 1..3u64 {
+        let dx = fan[i].x - fan[0].x
+        let dy = fan[i].y - fan[0].y
+        let t = clamp01(((x - fan[0].x) * dx + (y - fan[0].y) * dy) / (dx * dx + dy * dy))
+        r = r.min(hyp(x - fan[0].x - dx * t, y - fan[0].y - dy * t))
+    }
+    clamp01(r / 0.10)
 }
 
 priv fn flap_line(a: V2, b: V2) -> FlapLine { FlapLine { a, b } }
@@ -121,6 +133,29 @@ priv fn flap_cell(mut g: Geo, poly: [V2], side: f64, mut rnd: Rng, o: FlapCellOp
     }
 }
 
+/// Hexagons on a flat face, clipped to its convex outline, every tile a body of its own.
+priv fn flap_hex_tiles(mut g: Geo, out: [V2], side: f64, seed: u32, felt: f64, hz: fn(f64) -> f64) {
+    let all = ccw(out)
+    let b = bounds(all)
+    let rnd = Rng.new(seed)
+    let w = 0.2356
+    let r = w / 1.7320508
+    let row = 0u64
+    let y = b.y0
+    while y < b.y1 + r {
+        let x = b.x0 - w
+        while x < b.x1 + w {
+            let cx = x + (row % 2).to_f64() * w / 2.0
+            let hex: Vec<V2> = [v2(cx + q.x * r, y + q.y * r) for q in HEX]
+            let p = clip_poly(hex, all)
+            if p.len() > 2 { flap_cell(mut g, p, side, mut rnd, FlapCellOpt { felt }, hz) }
+            x += w
+        }
+        y += r * 1.5
+        row += 1
+    }
+}
+
 /// Hexagons on a flat face as one smooth skin for the viewer, which draws the tiles in its shader; material "shield_flat", u and v = place in the grid in metres. Its walls are as high as the tiles are thick.
 priv fn flap_planar_tiles(mut g: Geo, out: [V2], side: f64, hz: fn(f64) -> f64) {
     let all = ccw(out)
@@ -163,6 +198,25 @@ priv fn flap_weld(id: [FlapVk], kx: i64, ky: i64) -> u32 {
 }
 
 /// Quilted stainless skin: rows of narrow pillows between dark weld lines; ang turns the rows (degrees).
+/// Parts a piece of sheet along the diagonal creases, with the same gap as at the seams.
+priv fn flap_part(p: Vec<V2>, a: V2, b: V2) -> Vec<Vec<V2>> {
+    let d = v3(b.x - a.x, b.y - a.y, 0.0).norm()
+    let len = hyp(b.x - a.x, b.y - a.y)
+    let lo: f64 = 9.0
+    let hi: f64 = -9.0
+    let t: f64 = 0.0
+    for q in p {
+        let o = (q.y - a.y) * d.x - (q.x - a.x) * d.y
+        lo = lo.min(o)
+        hi = hi.max(o)
+        t += ((q.x - a.x) * d.x + (q.y - a.y) * d.y) / p.len().to_f64()
+    }
+    if lo > 0.0045 || hi < -0.0045 || t < 0.0 || t > len { return [p.clone()] }
+    let l = clip_h(p) { q => 0.0045 - ((q.y - a.y) * d.x - (q.x - a.x) * d.y) }
+    let r = clip_h(p) { q => (q.y - a.y) * d.x - (q.x - a.x) * d.y + 0.0045 }
+    [l, r]
+}
+
 priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64) -> f64) {
     let c = (o.ang * D2R).cos()
     let s = (o.ang * D2R).sin()
@@ -171,6 +225,7 @@ priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64
     let seam: Vec<V3> = [v3(p.x, p.y, side * (hz(p.x) - 0.004)) for p in q0]
     if side > 0.0 { g.poly(seam) } else { g.poly_rev(seam) }
     let poly: Vec<V2> = [v2(p.x * c + p.y * s, -p.x * s + p.y * c) for p in q0]
+    let fan: Vec<V2> = [v2(p.x * c + p.y * s, -p.x * s + p.y * c) for p in o.fan]
     let b = bounds(poly)
     let rnd = Rng.new(o.seed)
     let y = b.y0 + o.y0 - o.h
@@ -178,40 +233,44 @@ priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64
         let id: Vec<FlapVk> = []
         let y0 = y + 0.0045
         let y1 = y + o.h - 0.0045
-        let v0: [f64; 5] = [y0, y0 + (y1 - y0) * 0.10, y0 + (y1 - y0) * 0.5, y0 + (y1 - y0) * 0.90, y1]
+        let v0: Vec<f64> = [y0 + (y1 - y0) * j.to_f64() / 10.0 for j in 0..=10u64]
         let tint = 0.92 + 0.13 * rnd.next()
         let k0 = (b.x0 / o.w).floor()
         let i = k0
         while i * o.w < b.x1 {
             let a = o.amp * (0.55 + 0.9 * rnd.next())
-            for u in 0..4u64 {
-                for v in 0..4u64 {
-                    let x0 = (i + u.to_f64() / 4.0) * o.w
-                    let x1 = (i + (u.to_f64() + 1.0) / 4.0) * o.w
+            for u in 0..8u64 {
+                for v in 0..10u64 {
+                    let x0 = (i + u.to_f64() / 8.0) * o.w
+                    let x1 = (i + (u.to_f64() + 1.0) / 8.0) * o.w
                     let q = clip_poly([v2(x0, v0[v]), v2(x1, v0[v]), v2(x1, v0[v + 1]), v2(x0, v0[v + 1])], poly)
-                    if q.len() < 3 || area2(q).abs() < 0.000001 { continue }
-                    let qq = if side < 0.0 { rev2(q) } else { q }
-                    g.mk("steel_sheet", tint)
-                    let f: Vec<u32> = []
-                    for p in qq {
-                        let kx = jround(p.x * 5000.0).to_i64()
-                        let ky = jround(p.y * 5000.0).to_i64()
-                        let at = flap_weld(id, kx, ky)
-                        if at == 0xFFFFFFFF {
-                            let t = p.x / o.w - (p.x / o.w + 0.000001).floor()
-                            let z = (p.y - y0) / (y1 - y0)
-                            let k = 4.0 * t * (1.0 - t) * (z.min(1.0 - z) / 0.10).min(1.0)
-                            let px = p.x * c - p.y * s
-                            let py = p.x * s + p.y * c
-                            at = g.vp(v3(px, py, side * (hz(px) + 0.001 + a * k.max(0.0))))
-                            id.push(FlapVk { x: kx, y: ky, i: at })
+                    let parts: Vec<Vec<V2>> = []
+                    for h in flap_part(q, fan[0], fan[1]) { for e in flap_part(h, fan[0], fan[2]) { parts.push(e.clone()) } }
+                    for piece in parts {
+                        if piece.len() < 3 || area2(piece).abs() < 0.000001 { continue }
+                        let qq = if side < 0.0 { rev2(piece) } else { piece }
+                        g.mk("steel_sheet", tint)
+                        let f: Vec<u32> = []
+                        for p in qq {
+                            let kx = jround(p.x * 5000.0).to_i64()
+                            let ky = jround(p.y * 5000.0).to_i64()
+                            let at = flap_weld(id, kx, ky)
+                            if at == 0xFFFFFFFF {
+                                let t = p.x / o.w - (p.x / o.w + 0.000001).floor()
+                                let z = (p.y - y0) / (y1 - y0)
+                                let k = 4.0 * t * (1.0 - t) * (z.min(1.0 - z) / 0.10).min(1.0)
+                                let px = p.x * c - p.y * s
+                                let py = p.x * s + p.y * c
+                                at = g.vp(v3(px, py, side * (hz(px) + 0.001 + a * k.max(0.0) * flap_calm(px, py, o.fan))))
+                                id.push(FlapVk { x: kx, y: ky, i: at })
+                            }
+                            f.push(at)
                         }
-                        f.push(at)
+                        let r: Vec<u32> = []
+                        let nf = f.len()
+                        for k in 0..nf { if f[k] != f[(k + nf - 1) % nf] { r.push(f[k]) } }
+                        if r.len() > 2 { g.f(r) }
                     }
-                    let r: Vec<u32> = []
-                    let nf = f.len()
-                    for k in 0..nf { if f[k] != f[(k + nf - 1) % nf] { r.push(f[k]) } }
-                    if r.len() > 2 { g.f(r) }
                 }
             }
             i += 1.0
@@ -260,6 +319,17 @@ priv fn flap_rim_pt(st: FlapSt, s: f64, d: f64, la: f64, arc: f64, b: f64, kind:
     v3(st.p.x + st.n.x * off, st.p.y + st.n.y * off, z + nz * d)
 }
 
+/// Station at the length s along the chain; round its corner the normal turns over a third of a metre.
+priv fn flap_rim_way(c: FlapChain, s: f64) -> FlapSt {
+    let l = c.p[0].dist(c.p[1])
+    if c.p.len() < 3 { return FlapSt { p: c.p[0].lerp(c.p[1], s / l), n: c.n[0] } }
+    let m = c.p[1].dist(c.p[2])
+    let p = if s < l { c.p[0].lerp(c.p[1], s / l) } else { c.p[1].lerp(c.p[2], (s - l) / m) }
+    let t = clamp01((s - l) / 0.34 + 0.5)
+    let n = v3(c.n[0].x + (c.n[1].x - c.n[0].x) * t, c.n[0].y + (c.n[1].y - c.n[0].y) * t, 0.0).norm()
+    FlapSt { p, n: v2(n.x, n.y) }
+}
+
 priv fn flap_rim_quad(a: FlapSt, b: FlapSt, s0: f64, s1: f64, d: f64, la: f64, arc: f64, rad: f64, kind: u64) -> Vec<V3> {
     [flap_rim_pt(a, s1, d, la, arc, rad, kind), flap_rim_pt(b, s1, d, la, arc, rad, kind), flap_rim_pt(b, s0, d, la, arc, rad, kind), flap_rim_pt(a, s0, d, la, arc, rad, kind)]
 }
@@ -282,46 +352,27 @@ priv fn flap_rim(mut g: Geo, pts: [V2], b: f64, o: FlapRimOpt, kind: u64) -> Fla
     let lb = o.lb
     let h0 = flap_rim_h(kind, chain.p[0].x)
     let arc = PI * ((b * b + h0 * h0) / 2.0).sqrt()
-    let kr = if o.kr > 0 { o.kr } else { jround(arc / 0.21).max(2.0).to_u64() }
-    let rows: Vec<V2> = []
-    let ka = if la != 0.0 { jround(la / 0.2).max(1.0).to_u64() } else { 0 }
-    for i in 0..ka { rows.push(v2(la * i.to_f64() / ka.to_f64(), la * (i.to_f64() + 1.0) / ka.to_f64())) }
-    for i in 0..kr { rows.push(v2(la + arc * i.to_f64() / kr.to_f64(), la + arc * (i.to_f64() + 1.0) / kr.to_f64())) }
-    let kb = if lb != 0.0 { jround(lb / 0.2).max(1.0).to_u64() } else { 0 }
-    for i in 0..kb { rows.push(v2(la + arc + lb * i.to_f64() / kb.to_f64(), la + arc + lb * (i.to_f64() + 1.0) / kb.to_f64())) }
+    // hexagons laid round the edge like on the hull
+    let way = chain.p[0].dist(chain.p[1]) + (if chain.p.len() > 2 { chain.p[1].dist(chain.p[2]) } else { 0.0 })
+    let all = [v2(-way, 0.0), v2(0.0, 0.0), v2(0.0, la + arc + lb), v2(-way, la + arc + lb)]
+    let w = 0.2356
+    let r = w / 1.7320508
+    for row in 0..((la + arc + lb) / (r * 1.5) + 2.0).to_u64() {
+        for i in 0..(way / w + 2.0).to_u64() {
+            let cx = -(i.to_f64() + (if row % 2 == 1 { 0.5 } else { 0.0 })) * w
+            let y = row.to_f64() * r * 1.5
+            let hex: Vec<V2> = [v2(cx + q.x * r, y + q.y * r) for q in HEX]
+            let q = clip_poly(hex, all)
+            if q.len() < 3 || area2(q).abs() < 0.0006 { continue }
+            let dh = (rnd.next() - 0.5) * 0.0024
+            drape(mut g, q, TileOpt { h: 0.042, dh, gap: 0.0036, tint: tile_tint(mut rnd), felt: o.felt * (0.6 + 0.6 * rnd.next()) }) { x, z, h => flap_rim_pt(flap_rim_way(chain, -x), z, h - 0.042, la, arc, b, kind) }
+        }
+    }
     let nst = st.len()
     for i in 0..nst - 1 {
         let a = st[i]
         let e = st[i + 1]
         let corner = a.p.dist(e.p) < 0.000001
-        for row in rows {
-            let s0 = row.x
-            let s1 = row.y
-            let mid = (s0 + s1) / 2.0
-            if corner && (mid < la || mid > la + arc) { continue }
-            let p0 = flap_rim_pt(flap_rim_mix(a, e, 0.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind)
-            let p1 = flap_rim_pt(flap_rim_mix(a, e, 1.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind)
-            let len = p0.dist(p1)
-            let l = if len == 0.0 { 0.05 } else { len }
-            let nu = if corner { 4u64 } else { 1u64 }
-            let nv = if mid > la && mid < la + arc { 4u64 } else { 1u64 }
-            curv_tile(mut g, nu, nv, (0.0028 / l).min(0.12), 0.0028 / (s1 - s0), mut rnd, Curv { flip: true, felt: o.felt }) { u, v, d =>
-                flap_rim_pt(flap_rim_mix(a, e, u), s0 + (s1 - s0) * v, d, la, arc, b, kind)
-            }
-            if !corner && o.pins {
-                let c = flap_rim_pt(flap_rim_mix(a, e, 0.5), (s0 + s1) / 2.0, 0.0024, la, arc, b, kind)
-                let t = flap_rim_pt(flap_rim_mix(a, e, 1.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind).sub(flap_rim_pt(flap_rim_mix(a, e, 0.0), (s0 + s1) / 2.0, 0.0, la, arc, b, kind)).norm()
-                let ev = flap_rim_pt(flap_rim_mix(a, e, 0.5), s0 + (s1 - s0) * 0.55, 0.0, la, arc, b, kind).sub(flap_rim_pt(flap_rim_mix(a, e, 0.5), s0 + (s1 - s0) * 0.45, 0.0, la, arc, b, kind)).norm()
-                let pin: Vec<V3> = []
-                for k in 0..6u64 {
-                    let kk = 5 - k
-                    let th = kk.to_f64() * TAU / 6.0
-                    pin.push(c.add(t.mul(0.0075 * th.cos()).add(ev.mul(0.0075 * th.sin()))))
-                }
-                g.m("tile_pin")
-                g.poly(pin)
-            }
-        }
         if o.trim != 0.0 && !corner {
             let ta = st[i]
             let te = st[i + 1]

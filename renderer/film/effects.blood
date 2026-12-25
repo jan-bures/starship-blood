@@ -40,7 +40,8 @@ fn Effects.at(e: Effects, i: u64) -> u64 { std.bytes.load_u64_le(e.b, 392 + i * 
 
 /// Rows of the film's pictures run upwards.
 fn earth(mut d: vk.Dev, path: str) -> u32 needs { std.Unsafe, std.sys.Fs, vk.Sys, vk.Call } fails { vk.Error, image.Error, std.sys.IoError } {
-    let p = image.decode(std.sys.Fs.read(path)?, image.Caps { max_pixels: 100_000_000 })?
+    let file = std.sys.Fs.read(path)?
+    let p = image.decode(file, image.Caps { max_pixels: 67_000_000 }) catch { e => fail vk.Error { what: "the picture $path can't be read: $e", code: 0 } }
     let row = p.w.to_u64() * 4
     let o = std.bytes.Bytes.with_capacity(p.pixels.len())
     for y in 0..p.h.to_u64() { o.push_bytes(p.pixels[(p.h.to_u64() - 1 - y) * row..(p.h.to_u64() - y) * row]) }
@@ -116,6 +117,8 @@ fn cloud(z: [u8]) -> Vec<u8> {
 }
 fn plain(z: [u8]) -> Vec<u8> { std.compress.gzip.decompress(z, 1 << 30) catch { _ => [] } }
 
+/// How much of a fisheye the lens of frame `i` is.
+pub fn Effects.fish(e: Effects, i: u64) -> f32 { std.f32.from_bits(u(e.b, e.at(i) + 32 + 28)) }
 /// Brings the clouds and flames of frame `i` onto the card and works out how the sun and the sky light them. Before the surfaces are traced: clouds shade them.
 pub fn Effects.set(mut e: Effects, mut s: Stage, i: u64) needs { std.Unsafe, std.sys.Fs, std.tasks.Tasks, vk.Sys, vk.Call, Lay, Floats } fails { vk.Error, std.sys.IoError } {
     let f = e.at(i)

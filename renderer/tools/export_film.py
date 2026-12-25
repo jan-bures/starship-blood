@@ -86,7 +86,7 @@ def shore():
             else: K.new(v, n.inputs[i])
         return n.outputs[0]
     def rng(v, a, b, c, d): n = N.new('ShaderNodeMapRange'); n.interpolation_type = 'SMOOTHSTEP'; K.new(v, n.inputs[0]); [setattr(n.inputs[i + 1], 'default_value', x) for i, x in enumerate((a, b, c, d))]; return n.outputs[0]
-    pic = next(n for n in N if n.type == 'TEX_IMAGE' and n.image and n.image.name.startswith('mid2')); q = N.new('ShaderNodeSeparateColor'); K.new(pic.outputs[0], q.inputs[0]); R, _, B_ = q.outputs[:3]
+    pic = next(n for n in N if n.type == 'TEX_IMAGE' and n.image and n.image.name.startswith('mid5')); q = N.new('ShaderNodeSeparateColor'); K.new(pic.outputs[0], q.inputs[0]); R, _, B_ = q.outputs[:3]
     xyz = N.new('ShaderNodeSeparateXYZ'); K.new(N.new('ShaderNodeTexCoord').outputs['Object'], xyz.inputs[0]); X, Y, _ = xyz.outputs; va = N.new('ShaderNodeVertexColor'); va.layer_name = 'Color'; pad = N.new('ShaderNodeSeparateColor'); K.new(va.outputs['Color'], pad.inputs[0])
     wet = mth('MULTIPLY', rng(mth('SUBTRACT', B_, mth('MULTIPLY', R, .95)), 0, .03, 0, 1), rng(R, .10, .17, 1, 0)); far = rng(mth('SQRT', mth('ADD', mth('MULTIPLY', X, X), mth('MULTIPLY', Y, Y))), 300, 420, 0, 1); land = mth('LESS_THAN', pad.outputs[0], .5)
     sea = mth('LESS_THAN', mth('ADD', mth('MULTIPLY', X, .085), 655), Y); fac = mth('MULTIPLY', mth('MAXIMUM', sea, far if HIGH else mth('MULTIPLY', wet, far)), land)

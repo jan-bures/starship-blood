@@ -249,6 +249,19 @@ pub fn starhopper(mut g: Geo) {
 /// Single parts for a quick picture (tools view).
 pub fn sample(name: str) -> Vec<Geo> {
     if name == "dome" { return [booster_hull(), booster_truss()] }
+    if name == "site" { return [site_structures()] }
+    if name == "arm" { return [chopstick(1.0), landing_beam(1.0)] }
+    if name == "arm_up" {
+        let g = Geo.new("up")
+        g.with(mt(0.0, 0.0, 1.1)) { h => landing_beam_to(mut h, 1.0) }
+        return [chopstick(1.0), g]
+    }
+    if name == "satellite" { return [satellite()] }
+    if name == "bay" { return [bay_liner()] }
+    if name == "ship" {
+        let n = 0u64
+        return [ship_hull(), ship_tiles(mut n), ship_black(), ship_details(), catch_pins(), forward_flap(1.0, false), forward_flap(-1.0, false), aft_flap(1.0, false), aft_flap(-1.0, false)]
+    }
     let g = Geo.new("Starhopper")
     starhopper(mut g)
     [g]

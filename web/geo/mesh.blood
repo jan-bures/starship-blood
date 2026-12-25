@@ -11,6 +11,8 @@ pub struct Geo {
     pub uv: Vec<V2> = []
     /// Colour per vertex, used by the terrain only.
     pub vc: Vec<V3> = []
+    /// First face that stays on the hull when the part swings; 0: none.
+    pub fixed: u64 = 0
     pub t: M4 = ID
     pub cur: u8 = 0
     pub tint: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
@@ -37,6 +39,31 @@ pub fn Geo.v(mut g: Geo, x: f64, y: f64, z: f64) -> u32 {
 pub fn Geo.vp(mut g: Geo, p: V3) -> u32 {
     g.p.push(g.t.pt(p))
     g.p.len().to_u32() - 1
+}
+/// The faces from a to b as a mesh of their own.
+pub fn Geo.part(g: Geo, a: u64, b: u64, name: str) -> Geo {
+    let o = Geo.new(name)
+    let to: Vec<u32> = Vec.filled(g.p.len(), 0xFFFFFFFFu32)
+    let c = 0u64
+    for f in 0..g.fs.len() {
+        let k = g.fs[f].to_u64()
+        if f >= a && f < b {
+            for i in c..c + k {
+                let v = g.fv[i].to_u64()
+                if to[v] == 0xFFFFFFFF {
+                    to[v] = o.p.len().to_u32()
+                    o.p.push(g.p[v])
+                }
+                o.fv.push(to[v])
+                o.uv.push(g.uv[i])
+            }
+            o.fs.push(g.fs[f])
+            o.fm.push(g.fm[f])
+            o.fc.push(g.fc[f])
+        }
+        c += k
+    }
+    o
 }
 priv fn done(mut g: Geo, n: u64) {
     g.fs.push(n.to_u32())

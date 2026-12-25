@@ -57,6 +57,7 @@ pub fn draw_air(px: u32, py: u32) {
             l = beyond(d, mul(kx, s), mul(ky, s), j)
         }
         put_veil(at * 3 + c, Veil { r: x(l), g: y(l), b: z(l), tr: x(t), tg: y(t), tb: z(t), front: 1.0, pad: 0.0 })
+        if air().drift.x > 0.0 { lay(at * 3 + c, veils(v3(e.ex, e.ey, e.ez) + air().o, d, far, j), 1.0) }
     }
 }
 /// Lays an effect over what was drawn before.
@@ -83,7 +84,12 @@ pub fn draw_exhaust(px: u32, py: u32) {
     let at = py * shot().wide + px
     for c in 0..3u32 {
         let far = layer_far(at, c)
-        if far > 0.0 { let f = veil_at(at * 3 + c).front; lay(at * 3 + c, exhaust(v3(e.ex, e.ey, e.ez), d, far, stagger(px, py), f), f) }
+        if far > 0.0 {
+            let f = veil_at(at * 3 + c).front
+            let l = exhaust(v3(e.ex, e.ey, e.ez), d, far, stagger(px, py), f)
+            if pl().wa.x < 0.0 { let b = bands((px.to_f32() + 0.5) / shot().wide.to_f32(), (py.to_f32() + 0.5) / shot().high.to_f32(), far); l = four(l.x + x(b), l.y + y(b), l.z + z(b), l.w) }
+            lay(at * 3 + c, l, f)
+        }
     }
 }
 pub fn draw_jet(px: u32, py: u32) {
@@ -235,27 +241,69 @@ pub fn draw_more(px: u32, py: u32) {
     let c = mix3(four_xyz(four_b(py * shot().wide + px)), o, 0.62)
     put_four(py * shot().wide + px, four(x(c), y(c), z(c), 1.0))
 }
-/// Lens and film: distortion, glow around bright light (picture of `v0` by `v1`), exposure, curve and grain.
-pub fn draw_film(px: u32, py: u32) {
-    let u = (px.to_f32() + 0.5) / shot().wide.to_f32()
-    let v = (py.to_f32() + 0.5) / shot().high.to_f32()
-    let p = v2(u, v)
+fn blots(p: simd<f32, 2>, n: f32) -> f32 {
+    let i = v2(floor(x2(p)), floor(y2(p)))
+    let a = x2(p) - x2(i)
+    let b = y2(p) - y2(i)
+    let sa = a * a * (3.0 - 2.0 * a)
+    let sb = b * b * (3.0 - 2.0 * b)
+    let at = v3(x2(i) + 17.0, y2(i) + 41.0, n)
+    mix(mix(h13(at), h13(at + v3(1.0, 0.0, 0.0)), sa), mix(h13(at + v3(0.0, 1.0, 0.0)), h13(at + v3(1.0, 1.0, 0.0)), sa), sb)
+}
+/// Film of dust and wiped streaks on the window of a camera, 0 clean to 1; p in heights of the picture.
+fn smudge(p: simd<f32, 2>) -> f32 {
+    let wipe = blots(v2(x2(p) * 2.2 + y2(p) * 5.0, y2(p) * 2.0 - x2(p) * 0.9), 3.0)
+    let broad = blots(mul2(p, 2.6), 5.0) * 0.6 + blots(mul2(p, 5.7), 8.0) * 0.4
+    let fine = blots(mul2(p, 21.0), 11.0) * 0.5 + blots(mul2(p, 47.0), 13.0) * 0.5
+    let spot = smoothstep(0.86, 0.97, blots(mul2(p, 34.0), 19.0)) * 0.7
+    sat(smoothstep(0.35, 0.80, broad * 0.6 + wipe * 0.4) * (0.55 + 0.6 * fine) + spot)
+}
+/// The picture at one place as the sensor turns it into numbers, before grain.
+fn exposed(u: f32, v: f32) -> simd<f32, 4> {
     let k = lens()
-    if x(k.fish) > 0.0 {
-        let d = v2((u - 0.5) * z(k.fish), v - 0.5)
-        let r = length2(d) * 2.0 / sqrt(z(k.fish) * z(k.fish) + 1.0)
-        let to = tan(r * atan2(y(k.fish), 1.0)) / y(k.fish)
-        let m = mix(1.0, to / max(r, 1e-4), x(k.fish))
-        p = v2(0.5 + (u - 0.5) * m, 0.5 + (v - 0.5) * m)
-    }
-    let c = tap(false, x2(p), y2(p), shot().wide, shot().high)
-    c = mix3(c, tap(true, x2(p), y2(p), shot().v0, shot().v1), k.bloom)
+    // the window in front of an onboard camera is smudged: bright light spreads in it
+    let dull = if x(k.fish) > 0.0 { x(k.fish) * (0.05 + 0.20 * smudge(v2(u * 1.78, v))) } else { 0.0 }
+    let c = mix3(tap(false, u, v, shot().wide, shot().high), tap(true, u, v, shot().v0, shot().v1), min(k.bloom + dull, 0.5))
     let e = v2(u - 0.5, v - 0.5)
-    c = mul(c * k.tint, k.exposure * (1.0 - k.vignette * dot2(e, e) * 2.0) * (1.0 - x(k.fish) * 0.75 * smoothstep(0.62, 1.02, length2(v2(x2(e), y2(e) * 0.9)) * 1.45)))
-    c = agx(c, k.sat, k.contrast)
+    c = camera(mul(c * k.tint, k.exposure * (1.0 - k.vignette * dot2(e, e) * 2.0) * (1.0 - x(k.fish) * 0.75 * smoothstep(0.62, 1.02, length2(v2(x2(e), y2(e) * 0.9)) * 1.45))))
+    v3(srgb(x(c)), srgb(y(c)), srgb(z(c)))
+}
+/// Lens and film (the rays already bend like in a wide lens, see `eye_ray`): glow around bright light (picture of `v0` by `v1`), exposure, curve and grain. Video cameras draw brightness finer than colour and sharpen the edges, wide lenses let the colours drift apart towards the corners.
+pub fn draw_film(px: u32, py: u32) {
+    let k = lens()
+    let a = 1.0 / shot().wide.to_f32()
+    let b = 1.0 / shot().high.to_f32()
+    let u = (px.to_f32() + 0.5) * a
+    let v = (py.to_f32() + 0.5) * b
+    let s = shot().high.to_f32() / 1080.0
+    let mid = all3(0.0)
+    let near = all3(0.0)
+    let wide = all3(0.0)
+    let part = 0.0004 + 0.0009 * x(k.fish)
+    for n in 0..9u32 {
+        let i = (n % 3).to_f32() - 1.0
+        let j = (n / 3).to_f32() - 1.0
+        let w = (2.0 - abs(i)) * (2.0 - abs(j)) / 16.0
+        let c = exposed(u + i * a * 1.35 * s, v + j * b * 1.35 * s)
+        near = near + mul(c, w)
+        wide = wide + mul(exposed(u + i * a * 2.4 * s, v + j * b * 2.4 * s), w)
+        if n == 4 { mid = c }
+    }
+    if part > 0.0 {
+        let r = exposed(0.5 + (u - 0.5) * (1.0 + part), 0.5 + (v - 0.5) * (1.0 + part))
+        let l = exposed(0.5 + (u - 0.5) * (1.0 - part), 0.5 + (v - 0.5) * (1.0 - part))
+        mid = v3(x(r), y(mid), z(l))
+    }
+    let way = v3(0.2126, 0.7152, 0.0722)
+    // brightness a little soft, then with the halo of a sharpened edge; colour from a wider place
+    let soft = mix(dot(mid, way), dot(near, way), 0.35)
+    let edge = soft - dot(wide, way)
+    let y0 = soft + clamp(edge * 0.55, -0.07, 0.07)
+    let hue = mix3(mid, wide, 0.6)
+    let c = hue + all3(y0 - dot(hue, way))
     let i = px.to_f32() + 0.5
     let j = shot().high.to_f32() - py.to_f32() - 0.5
     let g = h13(v3(i, j, k.seed)) + h13(v3(j, i, k.seed + 7.0)) - 1.0
-    let grain = g * (0.009 * (1.0 - abs(2.0 * (x(c) + y(c) + z(c)) * 0.333 - 1.0)) + 0.003)
-    put_word(py * shot().wide + px, byte4(four(sat(srgb(x(c)) + grain) * k.fade, sat(srgb(y(c)) + grain) * k.fade, sat(srgb(z(c)) + grain) * k.fade, 1.0)))
+    let grain = g * (0.009 * (1.0 - abs(2.0 * y0 - 1.0)) + 0.003)
+    put_word(py * shot().wide + px, byte4(four(sat(x(c) + grain) * k.fade, sat(y(c) + grain) * k.fade, sat(z(c) + grain) * k.fade, 1.0)))
 }

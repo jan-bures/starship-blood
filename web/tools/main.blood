@@ -27,10 +27,19 @@ pub fn main() -> u8 needs { std.sys.Host } {
         say("with all places: ${sum[0]} ${sum[1]} ${sum[2]} ${sum[3]} ${sum[4]}")
         return 0
     }
+    if args.len() > 1 && args[0] == "model" {
+        // model FILE: the full model for the film
+        let t1 = std.sys.Clock.now()
+        let b: Vec<u8> = []
+        provide { std.tasks.PoolTasks } { b = model_file() }
+        try { std.sys.Fs.write_atomic(args[1], b)? } catch { _ => return 1 }
+        say("${args[1]}: ${b.len() / 1000000} MB, ${ms_since(t1)} ms")
+        return 0
+    }
     let env = try { Env.load(std.sys.Fs.read("assets/env.f32")?) } catch { _ => return 1 }
     let t0 = std.sys.Clock.now()
     if args.len() > 10 && args[0] == "view" {
-        // view hopper|dome width height eye(3) target(3) tangent brightness
+        // view hopper|dome|ship width height eye(3) target(3) tangent brightness
         let q: [f64; 10] = [0.0; 10]
         for i in 0..10u64 { q[i] = std.num.parse_f64(if i + 2 < args.len() { args[i + 2] } else { "1" }) ?? 1.0 }
         let gs = geo.sample(args[1])
@@ -39,15 +48,6 @@ pub fn main() -> u8 needs { std.sys.Host } {
             try { std.sys.Fs.write_atomic("build/view.rgb", b)? } catch { _ => return 1 }
         }
         say("${ms_since(t0)} ms")
-        return 0
-    }
-    if args.len() > 0 && args[0] == "check" {
-        let raw = try { std.sys.Fs.read("build/ref.raw")? } catch { _ => return 1 }
-        provide { std.tasks.PoolTasks } {
-            let w = build_world(false)
-            say("built ${ms_since(t0)} ms")
-            for l in check_world(read_raw(raw), w) { say(l) }
-        }
         return 0
     }
     // rays per vertex in the last round: more give smoother light

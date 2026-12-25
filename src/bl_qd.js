@@ -1,4 +1,0 @@
-// bl_qd.js - rebuilds only the ship quick-disconnect arm and its fixed hinge in the open file (after editing tower.js)
-import { spawn, meshOf } from './bl_lib.js'; import { buildQD, buildTower } from './tower.js';
-const o = D.objects.get('Ship_QD_Arm'), t = D.objects.get('Launch_Tower'), n = buildQD(), old = o.data; o.data = await meshOf(n.geo); old.user_remap(o.data); D.meshes.remove(old); o.location = [n.m[12], n.m[13], 0].every(v => v !== undefined) ? [n.m[12], n.m[13], 0] : o.location;
-const h = D.objects.get('Ship_QD_Hinge'); if (h) D.objects.remove(h, { do_unlink: true }); await spawn(buildTower().kids.find(k => k.name === 'Ship_QD_Hinge'), t.users_collection[0], t); C.view_layer.update(); console.log('arm at', [...o.location], 'faces', o.data.polygons.length, 'parent', D.objects.get('Ship_QD_Hinge').parent.name);

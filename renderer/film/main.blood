@@ -60,6 +60,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
                 s.seed = sh.hash2(seed, i.to_u32())
                 let b0 = std.perf.now_ns()
                 let at = (i + from) % s.star.frames
+                if fx.len() > 0 { s.fish = fx[0].fish(at) }
                 let put = s.set(at)?
                 let skin = s.bake(pb)?
                 if fx.len() > 0 { fx[0].set(mut s, at)? }

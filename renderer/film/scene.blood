@@ -20,6 +20,8 @@ pub struct Stage {
     whose: vk.Buf
     ntris: u32
     own_last: Vec<u8> = []
+    /// How much of a fisheye the lens is, from the numbers of the effects.
+    pub fish: f32 = 0.0
     /// Bodies at every moment, for the programs and for the trees: here and on the card.
     bodies: (vk.Buf, vk.Buf)
     places: (vk.Buf, vk.Buf)
@@ -140,7 +142,7 @@ pub fn Stage.new(move d: vk.Dev, move s: Star, wide: u32, high: u32, moments: u3
     tops.push(t0)
     for _ in 1..moments { let (t, w) = d.top(places.1.at, s.bodies.to_u32())?; d.drop(w); tops.push(t) }
     let px = wide.to_u64() * high.to_u64()
-    let lamps = d.buf(64 * 32 * moments.to_u64(), .Send)?
+    let lamps = d.buf(std.num.max(s.lamps, 1) * 32 * moments.to_u64(), .Send)?
     let owns = d.buf(s.bodies * 16, .Send)?
     let views = d.buf(moments.to_u64() * 64, .Send)?
     let paint = d.buf(s.sky_w.to_u64() * s.sky_h.to_u64() * 4, .Send)?
@@ -153,11 +155,11 @@ pub fn Stage.new(move d: vk.Dev, move s: Star, wide: u32, high: u32, moments: u3
     Stage { d, star: s, verts, tris, mats, nums, lamps, owns, skins, whose, ntris: nt.to_u32(), bodies, places, views, tops, work, trees, paint, shot, sums, marks, back, wide, high, f, layers }
 }
 fn mid(a: [f32; 12], b: [f32; 12], t: f32) -> [f32; 12] { let r: [f32; 12] = [0.0; 12]; for i in 0..12u64 { r[i] = a[i] + (b[i] - a[i]) * t }; r }
-fn view_of(c: Cam, tree: u64, wide: u32, high: u32) -> sh.View {
+fn view_of(c: Cam, tree: u64, wide: u32, high: u32, fish: f32) -> sh.View {
     let t = std.f32.tan(c.fov * 0.00872664626)
     let k = t * wide.to_f32() / high.to_f32()
     let m = c.m
-    sh.View { tlas: tree, ex: m[3], ey: m[7], ez: m[11], rx: m[0] * k, ry: m[4] * k, rz: m[8] * k, ux: m[1] * t, uy: m[5] * t, uz: m[9] * t, fx: -m[2], fy: -m[6], fz: -m[10], cone: 2.0 * t / high.to_f32(), pad: 0.0 }
+    sh.View { tlas: tree, ex: m[3], ey: m[7], ez: m[11], rx: m[0] * k, ry: m[4] * k, rz: m[8] * k, ux: m[1] * t, uy: m[5] * t, uz: m[9] * t, fx: -m[2], fy: -m[6], fz: -m[10], cone: 2.0 * t / high.to_f32(), fish }
 }
 /// Puts everything where it is in frame `i` and builds the trees for it. Returns milliseconds on the card.
 pub fn Stage.set(mut s: Stage, i: u64) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
@@ -172,7 +174,7 @@ pub fn Stage.set(mut s: Stage, i: u64) -> f64 needs { std.Unsafe, vk.Sys, vk.Cal
     let w = vk.Mem.on(s.places.0.map, s.places.0.size)
     for v in 0..s.nviews.to_u64() {
         let t = (v.to_f32() + 0.5) / s.nviews.to_f32()
-        vs.push(view_of(Cam { m: mid(f.cam[0].m, f.cam[1].m, t), fov: f.cam[0].fov + (f.cam[1].fov - f.cam[0].fov) * t }, s.tops[v].at, s.wide, s.high))
+        vs.push(view_of(Cam { m: mid(f.cam[0].m, f.cam[1].m, t), fov: f.cam[0].fov + (f.cam[1].fov - f.cam[0].fov) * t }, s.tops[v].at, s.wide, s.high, s.fish))
         for k in 0..n {
             let q: [f32; 12] = [0.0; 12]
             for j in 0..12u64 { let a = s.star.f(f.open + k * 48 + j * 4); let b = s.star.f(f.shut + k * 48 + j * 4); q[j] = a + (b - a) * t; w.f(q[j]) }

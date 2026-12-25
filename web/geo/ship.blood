@@ -11,8 +11,13 @@ pub fn build_ship(mut s: Scene, skin: bool = true) -> i32 {
     s.one(root, catch_pins())
     ship_aft(mut s, root)
     for m in [1.0f64, -1.0] {
-        s.one(root, forward_flap(m))
-        s.one(root, aft_flap(m))
+        for g in [forward_flap(m, skin), aft_flap(m, skin)] {
+            // the film swings the flaps: what stays on the hull is a part of its own there
+            if skin { s.one(root, g.clone()) } else {
+                s.one(root, g.part(0, g.fixed, g.name))
+                s.one(root, g.part(g.fixed, g.fs.len(), "${g.name}_Fixed"))
+            }
+        }
     }
     root
 }

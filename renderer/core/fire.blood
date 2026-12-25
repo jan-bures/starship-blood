@@ -43,7 +43,8 @@ pub fn vapour(p: simd<f32, 4>, z0: f32, z1: f32) -> f32 {
     }
     let z_ = z(p) + pl().vap.w
     let u = v3(x2(xy(p)), y2(xy(p)), z_)
-    let n = ((vol(0, u * v3(0.075, 0.075, 0.014)).y * 0.44) + (vol(0, (u * v3(0.21, 0.21, 0.034)) + all3(0.31)).w * 0.34)) + (vol(0, (u * v3(0.55, 0.55, 0.10)) + all3(0.7)).w * 0.22)
+    let n = ((vol(0, u * v3(0.052, 0.052, 0.030)).y * 0.52) + (vol(0, (u * v3(0.145, 0.145, 0.085)) + all3(0.31)).w * 0.32)) + (vol(0, (u * v3(0.42, 0.42, 0.25)) + all3(0.7)).w * 0.18)
+    n += (vol(0, (u * v3(1.15, 1.15, 0.72)) + all3(0.13)).w - 0.5) * 0.12
     let h: f32 = 1.0
     if z(p) < z0 {
         let b = vol(0, v3(x2(mul2(xy(p), 0.085)), y2(mul2(xy(p), 0.085)), z_ * 0.008)).z
@@ -51,7 +52,7 @@ pub fn vapour(p: simd<f32, 4>, z0: f32, z1: f32) -> f32 {
         h = (smoothstep(0.49, 0.60, (b + 0.05) - (0.20 * l0)) * smoothstep(3.6, 4.4, r)) * smoothstep(1.0, 0.55, l0)
         n -= 0.10 * l0
     }
-    ((smoothstep(0.0, 0.34, (n - 0.40) - (max(e, 0.0) * 0.42)) * smoothstep(1.25, 0.6, e)) * smoothstep(0.0, 0.10, f)) * h
+    ((smoothstep(0.0, 0.11, (n - 0.37) - (max(e, 0.0) * 0.32)) * smoothstep(1.25, 0.6, e)) * smoothstep(0.0, 0.10, f)) * h
 }
 pub fn gush(k: f32, u: f32, va: f32, sd: f32, sq: f32) -> f32 {
     if (k > 0.0) { ((smoothstep(-0.64, -0.57, u) * (1.0 - smoothstep(-0.24, -0.08, u))) * (1.0 - (0.6 * exp(-pow((u + 0.42) / 0.025, 2.0))))) } else { mix(smoothstep(0.08, 0.16, u) * ((0.5 * (1.0 - smoothstep(0.24, 0.46, u))) + (0.5 * (1.0 - smoothstep(0.7, 1.8, u)))), (smoothstep(0.05, 0.12, u) * (1.0 - smoothstep(0.24, 0.38, u))) + ((mix(0.30, 0.10 * smoothstep(0.55, 0.9, sd), sq) * smoothstep(0.2, 0.4, u)) * (1.0 - smoothstep(0.7, 1.5, u))), va) }
@@ -65,6 +66,114 @@ pub fn hull_sun(p: simd<f32, 4>, sl: simd<f32, 4>) -> f32 {
     let t1 = if (z(sl) > 0.02) { ((66.0 - z(p)) / z(sl)) } else { 60.0 }
     let t = clamp((-dot2(xy(p), xy(sl))) / max(a, 1e-4), t0, t1)
     mix(1.0, smoothstep(3.9, 5.3, length2(xy(p) + mul2(xy(sl), t))), step(0.01, t))
+}
+/// The exhaust of the ship blows over the booster under it: fire that wraps the top of the hull, and a pink cap around the base, where it runs into the plume of the engines that still burn there.
+/// Measured in the pictures of the camera on the hull (Flights 13 and 16).
+pub fn blast(ro: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32) -> simd<f32, 4> {
+    let b = crate(ro, rd, v3(-34.0, -34.0, -46.0), v3(34.0, 34.0, 84.0))
+    b = v2(max(x2(b), 0.0), min(y2(b), D))
+    let A = all3(0.0)
+    if y2(b) <= x2(b) { return A }
+    let N: u32 = 72
+    let dt = (y2(b) - x2(b)) / N.to_f32()
+    let t = x2(b) + dt * dith(j0, 5.0)
+    let R = max(pl().wa.z, 1.0)
+    let tt = pl().tt
+    for _ in 0..N {
+        let p = ro + mul(rd, t)
+        t += dt
+        let r = length2(xy(p))
+        if r < 4.45 && z(p) > -3.0 && z(p) < 73.0 { continue }
+        if pl().wa.x > 0.001 && z(p) < 80.0 && z(p) > 20.0 {
+            // it comes from the engines of the ship above the ring and turns along the hull: strongest at the top of the booster, gone long before it reaches the tail
+            let far = max(r - 4.5, 0.0)
+            let low = max(68.0 - z(p), 0.0)
+            let go = z(p) + tt * 160.0
+            let s0 = vol(0, v3(x(p) * 0.035, y(p) * 0.035, go * 0.004))
+            let s1 = vol(0, v3(x(p) * 0.13, y(p) * 0.13, go * 0.0055) + all3(s0.y * 0.05))
+            let s2 = vol(0, v3(x(p) * 0.34, y(p) * 0.34, go * 0.012) + all3(0.4))
+            let on = smoothstep(0.52, 0.76, s0.x * 0.6 + s1.y * 0.4)
+            let wrap = exp(-far / 1.5) * exp(-low / 5.0) * (0.35 + 1.6 * on) * sat(0.6 + 2.8 * (s2.z - 0.45))
+            A = A + mul(mix3(v3(1.0, 0.20, 0.025), v3(1.0, 0.42, 0.09), sat(wrap)), wrap * pl().wa.x * 0.85 * dt)
+        }
+        if pl().wa.y > 0.001 && z(p) < 22.0 {
+            let q = v3(x(p), y(p), (z(p) + 5.0) * 0.52)
+            let e = length(q) / R
+            if e < 1.9 {
+                let n0 = vol(0, v3(x(p) * 0.030, y(p) * 0.030, (z(p) + tt * 22.0) * 0.020))
+                let n1 = vol(0, v3(x(p) * 0.085, y(p) * 0.085, (z(p) + tt * 26.0) * 0.050) + all3(n0.x * 0.25))
+                let n = n0.y * 0.55 + n1.z * 0.45
+                let f = e + (0.57 - n) * 1.5
+                let rim = exp(-pow((f - 1.0) / 0.20, 2.0))
+                let fill = smoothstep(1.05, 0.15, f)
+                let warm = sat(1.25 - f * 1.05) * smoothstep(0.55, 0.75, n1.y)
+                let c = mix3(mix3(v3(0.95, 0.24, 0.50), v3(0.46, 0.22, 0.95), smoothstep(0.75, 1.35, f)), v3(1.0, 0.46, 0.16), warm)
+                A = A + mul(c, (rim * 0.75 + fill * 0.55) * sat(0.5 + 2.8 * (n - 0.57)) * pl().wa.y * 9.0 / (R + 3.0) * 0.105 * dt)
+            }
+        }
+    }
+    A
+}
+/// The same fire for a camera that sits in it (`wa.x` below 0). The flame flickers much faster than the sensor is read out, line by line, so it shows as straight level bands across the whole picture, over the hull too (Flight 13). u to the right and v down, 0 to 1.
+pub fn bands(u: f32, v: f32, D: f32) -> simd<f32, 4> {
+    let k = -pl().wa.x
+    let now = floor(pl().tt * 24.0 + 0.5)
+    let a = now * 0.3819
+    let g0 = vol(0, v3(v * 0.40 + a, fract(now * 0.173), 0.21)).x
+    let g1 = vol(0, v3(v * 2.3 + a * 1.7, fract(now * 0.291), 0.47)).x
+    let g2 = vol(0, v3(v * 6.1 + a * 2.3, fract(now * 0.417), 0.73)).x
+    let gate = smoothstep(0.52, 0.76, g0)
+    let line = smoothstep(0.56, 0.78, g1 * 0.55 + g2 * 0.45)
+    // how far a band reaches is not the same in every line
+    let reach = 0.25 + 1.5 * vol(0, v3(v * 1.6 + a, 0.63, 0.11)).x
+    let edge = 0.215
+    let x_ = max(u - edge, 0.0)
+    let out = exp(-x_ / reach) * smoothstep(1.25, 0.75, u) * (0.07 * gate + 0.50 * line * (0.22 + gate))
+    // close to the steel it glows most, and there it is not cut into lines so sharply
+    let skin = exp(-x_ / 0.055) * (0.12 + 0.75 * gate * (0.6 + 0.4 * line)) * smoothstep(-0.10, 0.18, u)
+    let wash = 0.022 + 0.03 * gate
+    let c = mul(mix3(v3(0.80, 0.17, 0.10), v3(1.0, 0.36, 0.055), sat(line * 1.2 * gate + 0.2)), out) + mul(mix3(v3(1.0, 0.24, 0.03), v3(1.0, 0.46, 0.10), gate), skin * (if D < 60.0 { 1.35 } else { 0.8 }))
+    mul(c + mul(v3(0.55, 0.20, 0.42), wash), k)
+}
+/// What is left when both have mixed: a thin, faintly glowing gas in cells with bright seams, dark red to violet. Only seen against the black sky.
+pub fn web(ro: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32) -> simd<f32, 4> {
+    let b = crate(ro, rd, v3(-88.0, -88.0, -48.0), v3(88.0, 88.0, 128.0))
+    b = v2(max(x2(b), 0.0), min(y2(b), D))
+    let A = all3(0.0)
+    if y2(b) <= x2(b) { return A }
+    let N: u32 = 52
+    let dt = (y2(b) - x2(b)) / N.to_f32()
+    let t = x2(b) + dt * dith(j0, 6.0)
+    let P: f32 = 2.6
+    let ph = fract(pl().tt / P)
+    let pi2 = fract(pl().tt / P + 0.5)
+    let wt = abs(2.0 * ph - 1.0)
+    for _ in 0..N {
+        let p = ro + mul(rd, t)
+        t += dt
+        let c = p - v3(0.0, 0.0, 40.0)
+        let r = length(c)
+        let k = smoothstep(34.0, 52.0, r) * smoothstep(88.0, 66.0, r)
+        if k < 0.004 { continue }
+        let v = mul(c, 15.0 / max(r, 12.0))
+        let q0 = p - mul(v, (ph - 0.5) * P) + mul(v3(17.0, 31.0, 23.0), floor(pl().tt / P))
+        let q1 = p - mul(v, (pi2 - 0.5) * P) + mul(v3(29.0, 13.0, 37.0), floor(pl().tt / P + 0.5)) + all3(41.0)
+        let a = seams(q0)
+        let d = seams(q1)
+        let s = mix(x(a), x(d), wt)
+        let f = mix(y(a), y(d), wt)
+        let h = mix(z(a), z(d), wt)
+        A = A + mul(mix3(v3(0.36, 0.045, 0.42), v3(0.95, 0.15, 0.045), smoothstep(0.55, 0.70, h)), (s + 0.022 * f) * k * dt)
+    }
+    mul(A, pl().wa.w * 0.030)
+}
+/// Bright seams between cells, mist, and what the colour goes by.
+pub fn seams(q: simd<f32, 4>) -> simd<f32, 4> {
+    let a = vol(0, mul(q, 0.0085))
+    let b = vol(0, mul(q, 0.024) + mul(v3(a.x, a.y, a.w), 0.16))
+    let c = vol(0, mul(q, 0.075) + mul(v3(b.y, b.x, b.w), 0.14))
+    let s = pow(sat(1.0 - abs(a.z * 2.0 - 1.0 + (b.x - 0.6) * 0.30) * 11.0), 2.0) + 0.55 * pow(sat(1.0 - abs(b.z * 2.0 - 1.0 + (c.x - 0.6) * 0.3) * 10.0), 2.0)
+    v3(s * (0.45 + 1.1 * c.y) * smoothstep(0.72, 0.48, a.x), a.y * (0.5 + b.y), a.x * 0.7 + b.w * 0.3)
 }
 pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Four {
     let ro = v3(dot(four_xyz(pl().mx), cam) + pl().mx.w, dot(four_xyz(pl().my), cam) + pl().my.w, dot(four_xyz(pl().mz), cam) + pl().mz.w)
@@ -97,7 +206,7 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
                 let az = dot2(mul2(xy(p), 1.0 / max(r, 0.1)), normalize2(xy(sl) + all2(1e-4)))
                 let sh = if (r < (5.2 + pl().vap.y)) { smoothstep(-0.40, 0.35, az + ((0.2 * (r - 4.6)) / max(pl().vap.y, 0.5))) } else { 1.0 }
                 let S = mul(mul(Es, 0.30), (sh * exp(((-od) * min(pl().vap.x, 1.6)) * 0.95)) + 0.06) + mul(mul(Ek, 0.20), 0.45 + (0.55 * exp((-rho) * 1.4)))
-                S = S + mul(mul(mul(mul(mul(v3(1.0, 0.46, 0.26), pl().gain), 3.4), exp((-max(0.0, (z(p) - z0) + 4.0)) * 0.10)), step(0.5, pl().far.w)), exp((-1.6 * vapour(p - v3(0.0, 0.0, 0.5), z0, z1)) - (1.2 * vapour(p + v3(x2(mul2(mul2(xy(p), 1.0 / r), 0.4)), y2(mul2(mul2(xy(p), 1.0 / r), 0.4)), -0.9), z0, z1))))
+                S = S + mul(mul(mul(mul(mul(v3(1.0, 0.60, 0.38), pl().gain), 1.7), exp((-max(0.0, (z(p) - z0) + 2.0)) * 0.26)), step(0.5, pl().far.w)), exp((-1.6 * vapour(p - v3(0.0, 0.0, 0.5), z0, z1)) - (1.2 * vapour(p + v3(x2(mul2(mul2(xy(p), 1.0 / r), 0.4)), y2(mul2(mul2(xy(p), 1.0 / r), 0.4)), -0.9), z0, z1))))
                 let s = exp(((-rho) * pl().vap.x) * dt)
                 L = L + mul(mul(S, Tr), 1.0 - s)
                 Tr = Tr * s
@@ -172,7 +281,7 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
         let b = crate(ro, rd, c - h, c + h)
         b = v2(max(x2(b), 0.0), min(y2(b), D))
         if y2(b) > x2(b) {
-            let N: u32 = 56
+            let N: u32 = 84
             let dt = (y2(b) - x2(b)) / N.to_f32()
             let t = x2(b) + (dt * dith(j0, 7.0))
             for i in 0..N {
@@ -513,6 +622,8 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
             L = L + mul(mul(mul(A, pl().hs.x), Tr), 2.6)
         }
     }
+    if max(pl().wa.x, pl().wa.y) > 0.001 { L = L + mul(blast(ro, rd, D, j0), Tr) }
+    if pl().wa.w > 0.001 { L = L + mul(web(ro, rd, D, j0), Tr) }
     four(x(mul(min3(L, all3(900.0)), mix(fr, 1.0, pl().thru)) + mul(Ls, mix(fr, 1.0, 0.42))), y(mul(min3(L, all3(900.0)), mix(fr, 1.0, pl().thru)) + mul(Ls, mix(fr, 1.0, 0.42))), z(mul(min3(L, all3(900.0)), mix(fr, 1.0, pl().thru)) + mul(Ls, mix(fr, 1.0, 0.42))), mix(1.0, Tr, fr))
 }
 pub fn shock_light(p: simd<f32, 4>) -> Four {
@@ -605,9 +716,11 @@ pub fn fire_of(q: Four, pa: f32, s: f32, D: f32, n: f32, m: f32, W: f32, rr: f32
     let Zc = smoothstep(mix(0.10, 0.20, cl * tb), mix(0.52, 0.66, cl * tb), Z)
     let fl = mix(mix(1.0, 0.25 + ((1.6 * m) * m), 0.85), mix(0.16 + ((2.1 * n) * n), (0.10 + ((0.75 * n) * n)) + ((0.95 * m) * m), cl), tb) * mix(1.0, mix(0.66, 0.30 + (0.20 * smoothstep(4.0, 9.0, xe)), tb), cl)
     let burn = (Z * (1.0 - Z)) * 4.0
-    let c = mul(mul(mul(mix3(v3(0.14, 0.070, 1.0), mix3(mix3(v3(0.70, 0.42, 0.98), v3(0.46, 0.27, 1.08), cl), v3(1.0, 0.33, 0.22), tl), tb), (d2 * Zc) * hot), mix(62.0, 50.0, tb)), fl)
-    c = c + mul(mul(mix3(mul(mix3(v3(0.80, 0.84, 1.15), mix3(v3(0.62, 0.52, 1.12), v3(1.0, 0.40, 0.24), tl), cl * tb), mix(1500.0, mix(2600.0, 1500.0, cl), tb)), mix3(mul(v3(1.0, 0.30, 0.06), 2300.0), mul(v3(1.0, 0.50, 0.52), 1350.0), smoothstep(1.25, 2.2, x_)), W), (d2 * Zc) * vh), mix(1.0, fl, 0.7))
-    c = c + mul(mul(mul(mix3(mix3(v3(0.80, 0.26, 0.85), v3(0.85, 0.20, 0.78), W), mix3(v3(1.0, 0.42, 0.60), v3(1.0, 0.34, 0.20), cl), tb), ((d2 * burn) * Zc) * hot), mix(30.0, 46.0, cl * tb)), fl)
+    // of many engines together: orange streaks inside, violet around them
+    let core = exp(-1.5 * rr * rr) * (0.45 + 0.55 * smoothstep(0.2, 0.75, m))
+    let c = mul(mul(mul(mix3(mix3(v3(0.14, 0.070, 1.0), v3(0.42, 0.20, 0.86), W), mix3(mix3(mix3(v3(0.78, 0.46, 0.92), v3(1.0, 0.42, 0.22), core), v3(0.46, 0.27, 1.08), cl), v3(1.0, 0.33, 0.22), tl), tb), (d2 * Zc) * hot), mix(62.0, 50.0, tb)), fl)
+    c = c + mul(mul(mix3(mul(mix3(v3(0.80, 0.84, 1.15), mix3(v3(0.62, 0.52, 1.12), v3(1.0, 0.40, 0.24), tl), cl * tb), mix(1500.0, mix(2600.0, 1500.0, cl), tb)), mix3(mul(v3(1.0, 0.30, 0.06), 2300.0), mul(mix3(v3(0.84, 0.48, 0.80), v3(1.0, 0.36, 0.13), core), 1150.0), smoothstep(1.25, 2.2, x_)), W), (d2 * Zc) * vh), mix(1.0, fl, 0.7))
+    c = c + mul(mul(mul(mix3(mix3(v3(0.80, 0.26, 0.85), v3(0.96, 0.32, 0.52), W), mix3(v3(1.0, 0.42, 0.60), v3(1.0, 0.34, 0.20), cl), tb), ((d2 * burn) * Zc) * hot), mix(30.0, 46.0, cl * tb)), fl)
     c = c + mul(mul(mul(mix3(v3(1.0, 0.36, 0.10), v3(1.0, 0.20, 0.05), W), (((d2 * S) * (0.3 + (1.4 * S))) * Zc) * exp(-6.4 / T)), mix(mix(2600.0, 480.0, smoothstep(2.0, 7.5, xe)) * (0.10 + ((1.5 * m) * m)), 1500.0 * mix(exp(((-rr) * rr) * 2.6), 0.5, tb), W)), mix(1.0, fl, 0.8))
     c
 }
@@ -645,6 +758,106 @@ pub fn shock_cones(p: simd<f32, 4>, d: simd<f32, 4>, D: f32, n: f32, wb: simd<f3
         a = a * 0.64
     }
     mul(c, 0.6 + (0.8 * n))
+}
+/// What hangs in the air around a landing burn, in the frame of the vehicle: warm smoke that is left behind (it moves upwards past the hull), and right after the ignition red fire that runs up both sides of the hull.
+pub fn landing_air(ro: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32) -> simd<f32, 4> {
+    let a = fl().air
+    let b = crate(ro, rd, v3(-30.0, -30.0, -62.0), v3(30.0, 30.0, 40.0))
+    b = v2(max(x2(b), 0.0), min(y2(b), D))
+    if y2(b) <= x2(b) { return all3(0.0) }
+    let N: u32 = 84
+    let dt = (y2(b) - x2(b)) / N.to_f32()
+    let t = x2(b) + dt * dith(j0, 9.0)
+    let tau: f32 = 0.0
+    let G = all3(0.0)
+    let F = all3(0.0)
+    let Es = mul(sun_at(air().height, dot(air().up, air().sun)), air().power)
+    for i in 0..N {
+        let p = ro + mul(rd, t)
+        t += dt
+        let r = length2(xy(p))
+        let h = z(p)
+        if r > 30.0 || (h > -0.5 && r < 4.55) { continue }
+        let q = mul(v3(x(p), y(p), h * 0.80 - fl().tt * 22.0), 0.036)
+        let w = vol(0, mul(q, 0.55) + all3(0.2))
+        let u = q + mul(v3(w.z - 0.5, w.y - 0.5, w.x - 0.5), 0.55)
+        let n = vol(0, u).x * 0.42 + vol(0, mul(u, 2.3) + all3(0.31)).y * 0.33 + vol(0, mul(u, 5.6) + all3(0.63)).w * 0.25
+        // smoke: more on one side, thinner far up and far down
+        let big = vol(0, mul(v3(x(p), y(p), h * 0.62 - fl().tt * 17.0), 0.0135) + all3(0.61))
+        let R = 1.0 + 0.08 * max(-h, 0.0) + 18.0 * smoothstep(0.34, 0.68, big.z)
+        let env = smoothstep(R + 6.0, R - 5.0, r) * smoothstep(40.0, 4.0, h) * smoothstep(-62.0, -30.0, h)
+        let d = env * smoothstep(0.58, 0.86, n + 0.10 * env + 0.85 * (w.w - 0.62)) * 1.25
+        let k = a.x * d * 0.12 * dt * mix(0.10, 1.0, smoothstep(6.0, -7.0, x(p) * 0.9 - y(p) * 0.43))
+        tau += k
+        let near = exp(-max(r - 3.0, 0.0) * 0.16) * smoothstep(9.0, -8.0, h)
+        G = G + mul(mul(Es, 0.085) * v3(0.80, 0.70, 0.62) + mul(v3(1.10, 0.58, 0.52), 1.6 * near * dot(Es, all3(0.033))), k)
+        if a.y > 0.002 && h > 1.0 && h < 34.0 {
+            let v = mul(v3(x(p), y(p), h * 0.42 - fl().tt * 26.0), 0.125)
+            let f = vol(0, v + mul(all3(w.z - 0.5), 0.3)).x * 0.5 + vol(0, mul(v, 2.4) + all3(0.17)).y * 0.5
+            let up = 1.0 - smoothstep(0.5, mix(7.0, 32.0, smoothstep(0.35, 0.75, a.y)), h)
+            let e = exp(-max(r - 4.55, 0.0) / (0.65 + 1.5 * (1.0 - up))) * smoothstep(1.0, 7.0, h) * up
+            let g = e * smoothstep(0.63, 0.77, f + 0.09 * up * up + 0.70 * (w.z - 0.5))
+            F = F + mul(mix3(v3(1.0, 0.13, 0.055), v3(1.0, 0.38, 0.11), smoothstep(0.45, 1.0, g)), g * (0.20 + 1.0 * g) * dt)
+        }
+    }
+    let L = mul(F, a.y * dot(Es, all3(0.045)))
+    if tau > 0.0005 { L = L + mul(G, (1.0 - exp(-tau)) / tau) }
+    L
+}
+/// The clean landing burn of 13 engines close to the nozzles: every jet leaves its bell at full width, they merge into one body that is lavender outside and pink to peach inside, with thin orange threads where two jets touch. Each engine carries its own share, so the change to five engines is smooth.
+pub fn landing_jets(ro: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32) -> simd<f32, 4> {
+    let z0 = fl().en[0].z
+    let b = crate(ro, rd, v3(-11.0, -11.0, z0 - 90.0), v3(11.0, 11.0, z0 + 0.1))
+    b = v2(max(x2(b), 0.0), min(y2(b), D))
+    if y2(b) <= x2(b) { return all3(0.0) }
+    let N: u32 = 96
+    let dt = (y2(b) - x2(b)) / N.to_f32()
+    let t = x2(b) + dt * dith(j0, 3.0)
+    let de = fl().de
+    let F = all3(0.0)
+    let tt = fl().tt
+    for i in 0..N {
+        let p = ro + mul(rd, t)
+        t += dt
+        let s = z0 - z(p)
+        if s < 0.0 { continue }
+        let xs = s / de
+        // everything moves down fast, long streaks
+        let u = v3(x(p) * 0.21, y(p) * 0.21, z(p) * 0.045 + tt * 7.0)
+        let w = vol(0, u)
+        let w2 = vol(0, mul(u, 2.6) + all3(0.37))
+        let w3 = vol(0, mul(v3(x(p), y(p), z(p) * 0.38 + tt * 58.0), 0.62))
+        let k = de * 0.75 * smoothstep(0.5, 26.0, xs)
+        let px = x(p) + (w2.z - 0.5) * 2.2 * k + (w3.z - 0.5) * 1.6 * k
+        let py = y(p) + (w.z - 0.5) * 2.2 * k + (w3.w - 0.6) * 1.6 * k
+        let a = de * (0.46 + 0.030 * xs)
+        let g: f32 = 0.0
+        let g2: f32 = 0.0
+        for m in 0..umin(fl().ne.to_u32(), 13) {
+            let e = fl().en[m.to_u64()]
+            let d = fl().ed[m.to_u64()]
+            let ex = px - e.x - d.x * s
+            let ey = py - e.y - d.y * s
+            let q = e.w * exp(-pow((ex * ex + ey * ey) / (a * a), mix(2.6, 1.0, smoothstep(0.0, 7.0, xs))))
+            g += q
+            let r2 = (ex * ex + ey * ey) / (de * de)
+            g2 += e.w * exp(-r2 * 1.1)
+        }
+        if g2 < 0.02 { continue }
+        let rr = length2(v2(px, py)) / (4.0 * (1.0 + 0.012 * xs))
+        let body = 1.0 - exp(-1.5 * g)
+        let str = 0.30 + 1.35 * smoothstep(0.34, 0.68, w2.z * 0.55 + w3.z * 0.45)
+        let inn = smoothstep(0.30, 0.74, 0.62 * exp(-1.7 * rr * rr) + 0.62 * (w.z - 0.18))
+        let hue = mix3(v3(0.50, 0.50, 1.30), v3(1.42, 0.62, 0.76), inn)
+        hue = mix3(hue, v3(1.65, 0.86, 0.50), smoothstep(0.55, 1.0, inn) * smoothstep(0.42, 0.66, w2.z) * 0.75)
+        let fade = smoothstep(68.0, 24.0, xs)
+        let c = mul(hue, body * str * mix(0.62, 1.25, inn) * fade * mix(0.55, 1.0, smoothstep(0.0, 6.0, xs)))
+        // threads between the nozzles
+        let gap = smoothstep(0.40, 0.95, g2) * smoothstep(0.75, 0.15, g) * smoothstep(0.42, 0.62, w2.z) * exp(-xs / 2.6)
+        c = c + mul(v3(1.65, 0.66, 0.20), gap * 3.2)
+        F = F + mul(c, dt)
+    }
+    F
 }
 pub fn fld0(p: simd<f32, 4>, A: Four, B: Four, C: Four, mut s: f32) -> Four {
     s = C.x - z(p)
@@ -764,6 +977,11 @@ pub fn jet(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Fou
                     e = e + mul(mul(mul(mul(shock_cones(p0 - four_xyz(fl().en[i.to_u64()]), normalize(v3(x2(four_xy(fl().ed[i.to_u64()])), y2(four_xy(fl().ed[i.to_u64()])), -1.0)), fl().de, n1, wb), fl().en[i.to_u64()].w), fl().co), 1.0 - Wk), 8.0)
                 }
             }
+            if Wk > 0.6 {
+                // all engines: salmon in the middle, violet at the rim
+                let rim = smoothstep(0.35, 1.05, length2((xy(p) - four_xy(B)) - mul2(four_zw(B), s)) / (C.z * (1.0 + (0.02 * s / De))))
+                e = e * mix3(v3(1.22, 0.88, 0.60), v3(0.76, 0.74, 1.18), rim)
+            }
             let fd = smoothstep(C.w, C.w * mix(0.30, 0.62, smoothstep(0.0, 0.45, Wk)), s) * smoothstep(fl().cut + 6.0, fl().cut - 2.0, s)
             E = E + mul(mul(e, fd), dt)
         }
@@ -774,6 +992,14 @@ pub fn jet(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Fou
         let y_ = dot(L, v3(0.35, 0.30, 0.35))
         L = mix3(L, mul(four_xyz(fl().tone), y_), fl().tone.w)
     }
+    if fl().air.z > 0.0 {
+        let many = fl().air.z * smoothstep(0.20, 0.40, max(x2(fl().w), y2(fl().w)))
+        let ref = dot(mul(sun_at(air().height, dot(air().up, air().sun)), air().power), all3(0.033))
+        // few engines in daylight: blue and violet, hardly any pink
+        L = mul(L, mix(1.55, 0.05, many)) * v3(0.74, 0.86, 1.14)
+        if many > 0.002 { L = L + mul(landing_jets(ro, rd, D, j0), many * ref * 0.155) }
+    }
+    if max(fl().air.x, fl().air.y) > 0.002 { L = L + landing_air(ro, rd, D, j0) }
     for i in 0..fl().ne.to_u32() {
         let k = fl().en[i.to_u64()].w
         if k <= 0.001 {

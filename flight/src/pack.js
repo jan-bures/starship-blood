@@ -1,5 +1,5 @@
-// mesh.js - turns kernel node trees into packed, indexed buffers grouped by material (runs in a worker)
-import { M } from '../../src/kernel.js'; import { MAT } from '../../src/matdefs.js';
+// pack.js - turns kernel node trees into packed, indexed buffers grouped by material (runs in a worker)
+import { M } from './vec.js'; import { MAT } from '../../src/matdefs.js';
 const NEED_UV = new Set(['hull', 'armour', 'nozzle', 'striae', 'ribs', 'dome', 'rivets', 'terrain']);
 const COS = Math.cos(38 * Math.PI / 180);
 /** Corner normals with a 38 degree crease angle, then corners that agree are welded back together. */
