@@ -256,12 +256,17 @@ fn spray_far(i: u32) -> u32 { 0 }
 /// Lays the water over what was drawn before.
 pub fn spray_lay(px: u32, py: u32) {
     let at = py * shot().wide + px
+    // the water flies around the pad: as far away as the front of the mount
+    let e = view_at(0)
+    let d = look_out(px, py, mut e)
+    let o = v3(e.ex, e.ey, e.ez) + air().o
+    let deep = max(-dot2(xy(o), xy(d)) / max(dot2(xy(d), xy(d)), 1e-4) - 9.0, 1.0)
     for c in 0..3u32 {
         let w = spray_far(at * 15 + 6 + c * 4).to_f32() / 65536.0
         if w > 1e-5 {
             let t = exp(-w)
             let k = (1.0 - t) / w / 4096.0
-            lay(at * 3 + c, four(spray_far(at * 15 + 3 + c * 4).to_f32() * k, spray_far(at * 15 + 4 + c * 4).to_f32() * k, spray_far(at * 15 + 5 + c * 4).to_f32() * k, t), 1.0)
+            lay_deep(at * 3 + c, four(spray_far(at * 15 + 3 + c * 4).to_f32() * k, spray_far(at * 15 + 4 + c * 4).to_f32() * k, spray_far(at * 15 + 5 + c * 4).to_f32() * k, t), 1.0, deep)
         }
     }
 }

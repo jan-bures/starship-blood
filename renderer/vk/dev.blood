@@ -13,7 +13,7 @@ const NAMES: [str; 52] = [
 ]
 const EXTRA: [str; 4] = ["vkCmdBlitImage", "vkCmdCopyBufferToImage", "vkDestroyImage", "vkDestroyImageView"]
 const PICTURES: u32 = 256
-const SOLIDS: u32 = 32
+const SOLIDS: u32 = 36
 
 /// Where a buffer lives: on the card, or in the computer's memory for sending or fetching.
 @derive(Copy, Eq) pub enum Home { Card, Send, Fetch }

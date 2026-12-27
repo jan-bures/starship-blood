@@ -35,26 +35,40 @@ pub fn hug(mut g: Geo, x: f64, y: f64, prof: [V2], seg: u64, a0: f64, a1: f64, z
 /// Radius of the housing (y) along its length (x), measured from the mounting face.
 priv fn horn(l: f64) -> [V2; 14] { [v2(-0.16, 0.196), v2(0.24, 0.198), v2(0.29, 0.194), v2(0.34, 0.180), v2(0.40, 0.160), v2(0.45, 0.150), v2(0.52, 0.143), v2(l * 0.62, 0.126), v2(l * 0.76, 0.108), v2(l * 0.83, 0.101), v2(l * 0.845, 0.104), v2(l * 0.875, 0.104), v2(l * 0.88, 0.094), v2(l * 0.88, 0.060)] }
 const NO: [u32; 26] = [35, 49, 21, 46, 18, 52, 27, 61, 33, 40, 14, 58, 25, 67, 30, 44, 12, 55, 38, 63, 16, 71, 29, 47, 53, 19]
+/// The same on the ship: the joint sits in a ball that comes half out of the lining of the dome, and the tapered housing hangs from it (view into the bay of flight 16).
+priv fn horn_ball(l: f64) -> [V2; 18] { [v2(-0.17, 0.158), v2(-0.10, 0.225), v2(-0.03, 0.259), v2(0.05, 0.271), v2(0.11, 0.265), v2(0.17, 0.246), v2(0.22, 0.217), v2(0.245, 0.197), v2(0.262, 0.188), v2(0.30, 0.184), v2(0.42, 0.169), v2(l * 0.60, 0.136), v2(l * 0.76, 0.110), v2(l * 0.83, 0.101), v2(l * 0.845, 0.106), v2(l * 0.875, 0.106), v2(l * 0.88, 0.094), v2(l * 0.88, 0.060)] }
 /// Housing: origin on the mounting face, +z towards the engine, +x outwards.
-priv fn housing(l: f64) -> Geo {
+priv fn housing(l: f64, ball: bool) -> Geo {
     let g = Geo.new("TVC_Actuator")
-    let h = horn(l)
-    let pr: Vec<V2> = [v2(h[13 - i].y, h[13 - i].x) for i in 0..14u64]
-    g.m("tvc_black")
-    g.revolve(pr, 40, Rev { flip: true })
-    g.m("rubber")
-    g.revolve([v2(0.200, -0.015), v2(0.212, -0.004), v2(0.214, 0.012), v2(0.206, 0.020), v2(0.197, 0.020)], 40)
+    if ball {
+        let h = horn_ball(l)
+        let pr: Vec<V2> = [v2(h[17 - i].y, h[17 - i].x) for i in 0..18u64]
+        g.m("tvc_grey")
+        g.revolve(pr, 48, Rev { flip: true })
+        // clamp where the housing meets the engine
+        g.m("steel_cast")
+        g.revolve([v2(0.104, l * 0.838), v2(0.110, l * 0.842), v2(0.110, l * 0.878), v2(0.104, l * 0.882)], 40, Rev { flip: true })
+    } else {
+        let h = horn(l)
+        let pr: Vec<V2> = [v2(h[13 - i].y, h[13 - i].x) for i in 0..14u64]
+        g.m("tvc_black")
+        g.revolve(pr, 40, Rev { flip: true })
+        g.m("rubber")
+        g.revolve([v2(0.200, -0.015), v2(0.212, -0.004), v2(0.214, 0.012), v2(0.206, 0.020), v2(0.197, 0.020)], 40)
+    }
     g.m("eng_dark")
     for i in 0..12u64 {
         let p = cylp(0.099, 30.0 * i.to_f64(), l * 0.86)
         g.cyl(v3(p.x * 1.045, p.y * 1.045, p.z), v3(p.x * 1.10, p.y * 1.10, p.z), 0.006, 0.005, 6, Cyl { cap0: false })
     }
     // connector block and its cable back into the well
+    if !ball {
     g.with(radial(0.146, 118.0, 0.52)) { h =>
         h.m("eng_dark")
         h.cbox(0.02, 0.0, 0.0, 0.05, 0.07, 0.11, 0.008)
         h.m("hose_black")
         h.pipe([v3(0.035, 0.0, -0.05), v3(0.045, 0.0, -0.12), v3(0.085, 0.01, -0.22), v3(0.085, 0.015, -0.5)], 0.011, 0.06, 7)
+    }
     }
     g
 }
@@ -69,7 +83,8 @@ priv fn rod() -> Geo {
     g.cyl(v3(0.0, -0.062, 0.0), v3(0.0, 0.062, 0.0), 0.024, 0.024, 14)
     g
 }
-priv fn horn_r(l: f64, s: f64) -> f64 {
+priv fn horn_r(l: f64, s: f64, ball: bool) -> f64 {
+    if ball { return lut(horn_ball(l), s) }
     let p = horn(l)
     for i in 1..14u64 {
         if s <= p[i].x {
@@ -79,12 +94,12 @@ priv fn horn_r(l: f64, s: f64) -> f64 {
     }
     0.1
 }
-priv fn label(l: f64, num: u32) -> Geo {
+priv fn label(l: f64, num: u32, ball: bool) -> Geo {
     let g = Geo.new("TVC_Label_$num")
     g.m("stencil")
     text(mut g, "$num", 0.075, Txt { w: 1.05, sub: 0.15 }) { x, y =>
         let s = 0.50 - y
-        let r = horn_r(l, s) + 0.0004
+        let r = horn_r(l, s, ball) + 0.0004
         let a = -x / r
         v3(r * a.cos(), r * a.sin(), s)
     }
@@ -111,14 +126,14 @@ pub fn actuators(mut s: Scene, parent: i32, name: str, geo: i32, e: [Seat], plus
             let hi = -1i32
             for j in 0..ls.len() { if (ls[j] - l).abs() < 0.0005 { hi = hs[j] } }
             if hi < 0 {
-                hi = s.geo(housing(l))
+                hi = s.geo(housing(l, e.len() == 3))
                 ls.push(l)
                 hs.push(hi)
             }
             let w = q.m.pt(v3(WELL_X, WELL_Y * y, q.zw))
             let p = q.m.pt(v3(LUG.x, LUG.y * y, LUG.z))
             let n = s.node("TVC_${id}_$half", root, hi, along(w, p, q.m.x))
-            s.one(n, label(l, NO[k % 26] + plus))
+            s.one(n, label(l, NO[k % 26] + plus, e.len() == 3))
             s.node("TVC_${id}_${half}_Rod", root, r, along(p, w, q.m.x))
             k += 1
         }

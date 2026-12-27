@@ -25,6 +25,8 @@
 !/flight/src/**
 !/flight/sim/smoke.c
 !/flight/sim/scenes.h
+!/flight/sim/clash.c
+!/flight/sim/clash.mjs
 !/flight/package*.json
 !/flight/assets/**
 /viewer/

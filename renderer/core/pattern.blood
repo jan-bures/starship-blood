@@ -32,6 +32,10 @@ pub struct Look {
     pub glow: simd<f32, 4>
     pub through: f32
 }
+/// Look `a` with the share `k` of look `b` laid over it.
+pub fn two_looks(a: Look, b: Look, k: f32) -> Look {
+    Look { base: mix3(a.base, b.base, k), rough: mix(a.rough, b.rough, k), metal: mix(a.metal, b.metal, k), n: normalize(mix3(a.n, b.n, k)), spec: mix(a.spec, b.spec, k), glow: mix3(a.glow, b.glow, k), through: a.through }
+}
 /// Question to the program of a material, and its answer.
 pub struct Ask {
     pub body: u32, pub prim: u32, pub u: f32, pub v: f32, pub size: f32, pub now: u32, pub dice: u32, pub near: u32, pub at: u32
@@ -279,11 +283,14 @@ pub fn open_share(c: Ctx, far: f32) -> f32 {
     let o = put(b, c.p) + mul(n, max(c.size * 0.01, 2e-5))
     let f = frame3(n)
     let s: f32 = 0.0
-    for i in 0..3u32 {
-        let q = disc(v2(unit(hash2(c.dice, i * 2 + 40)), unit(hash2(c.dice, i * 2 + 41))))
+    // one answer for many samples has to be a calm one: the rays share out the disc evenly
+    let many: u32 = 16
+    let k = 1.0 / many.to_f32()
+    for i in 0..many {
+        let q = disc(v2((i.to_f32() + unit(hash2(c.dice, i * 2 + 40))) * k, unit(hash2(c.dice, i * 2 + 41))))
         if clear(o, normalize(from_frame(f, n, v3(x2(q), y2(q), sqrt(max(1.0 - dot2(q, q), 0.0))))), far, c.now) { s += 1.0 }
     }
-    s * 0.33333333
+    s * k
 }
 /// Normal of the surface with edges rounded by `rad` metres: average over the surface in a small ball.
 pub fn bevel(c: Ctx, rad: f32) -> simd<f32, 4> {

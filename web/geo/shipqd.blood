@@ -451,18 +451,12 @@ priv fn qd_head(mut g: Geo) {
     let hood = qd_hp(-0.42, 0.0, 0.72)
     g.m("white_panel")
     g.cbox(hood.x, hood.y, hood.z, 0.7, 1.4, 0.32, 0.1)
+    // rails for the cover, which waits above the plate
     for s in [-1.0f64, 1.0] {
-        let plate = qd_hp(-0.06, s * 0.31, 0.0)
-        g.m("steel_cast")
-        g.cbox(plate.x, plate.y, plate.z, 0.18, 0.42, 1.12, 0.03)
-        g.m("steel_bright")
-        g.cyl(qd_hp(-0.02, s * 0.31, -0.13), qd_hp(0.13, s * 0.31, -0.13), 0.098, 0.092, 24)
-        g.cyl(qd_hp(-0.02, s * 0.31, 0.24), qd_hp(0.10, s * 0.31, 0.24), 0.05, 0.045, 16)
-        let claw_u = qd_hp(-0.05, s * 0.62, 0.3)
-        g.m("gse_steel")
-        g.cbox(claw_u.x, claw_u.y, claw_u.z, 0.28, 0.08, 0.3, 0.02)
-        let claw_d = qd_hp(-0.05, s * 0.62, -0.36)
-        g.cbox(claw_d.x, claw_d.y, claw_d.z, 0.28, 0.08, 0.3, 0.02)
+        let lo = qd_hp(-0.02, s * 0.79, -0.60)
+        g.m("arm_black")
+        g.beam(lo, v3(lo.x, lo.y, lo.z + 2.95), 0.07, 0.08)
+        g.beam(v3(lo.x, lo.y, lo.z + 2.75), qd_hp(-1.15, s * 0.74, 0.1), 0.07, 0.07)
     }
     let hm = ["hose_black", "steel_braid", "hose_black", "hose_orange", "hose_black", "conduit_tan", "hose_black"]
     let hr = [0.07f64, 0.10, 0.06, 0.055, 0.085, 0.06, 0.075]
@@ -495,6 +489,36 @@ priv fn qd_head(mut g: Geo) {
         g.m("light_glass")
         g.box(p.x, p.y - 0.155, p.z + 2.7, 0.3, 0.01, 0.15)
     }
+}
+
+/// Umbilical plate with its couplings and claws: it is pulled back into the head just before liftoff.
+priv fn qd_plate() -> Geo {
+    let g = Geo.new("Ship_QD_Plate")
+    for s in [-1.0f64, 1.0] {
+        let plate = qd_hp(-0.06, s * 0.31, 0.0)
+        g.m("steel_cast")
+        g.cbox(plate.x, plate.y, plate.z, 0.18, 0.42, 1.12, 0.03)
+        g.m("steel_bright")
+        g.cyl(qd_hp(-0.02, s * 0.31, -0.13), qd_hp(0.13, s * 0.31, -0.13), 0.098, 0.092, 24)
+        g.cyl(qd_hp(-0.02, s * 0.31, 0.24), qd_hp(0.10, s * 0.31, 0.24), 0.05, 0.045, 16)
+        let claw_u = qd_hp(-0.05, s * 0.62, 0.3)
+        g.m("gse_steel")
+        g.cbox(claw_u.x, claw_u.y, claw_u.z, 0.28, 0.08, 0.3, 0.02)
+        let claw_d = qd_hp(-0.05, s * 0.62, -0.36)
+        g.cbox(claw_d.x, claw_d.y, claw_d.z, 0.28, 0.08, 0.3, 0.02)
+    }
+    g
+}
+/// Cover that drops in front of the plate once that is back.
+priv fn qd_cover() -> Geo {
+    let g = Geo.new("Ship_QD_Cover")
+    let c = qd_hp(-0.02, 0.0, 1.50)
+    g.m("white_panel")
+    g.cbox(c.x, c.y, c.z, 0.05, 1.48, 1.32, 0.012)
+    g.m("gse_steel")
+    for z in [-0.55f64, -0.18, 0.18, 0.55] { g.cbox(c.x - 0.04, c.y, c.z + z, 0.05, 1.44, 0.07, 0.008) }
+    for y in [-0.70f64, 0.70] { g.cbox(c.x - 0.04, c.y + y, c.z, 0.05, 0.07, 1.28, 0.008) }
+    g
 }
 
 /// Ship QD arm in the world frame, before the hinge shift.
@@ -599,14 +623,22 @@ pub fn ship_qd_hinge() -> Geo {
     g
 }
 
-/// Ship QD arm swung to 0 degrees, hinge at the origin of the moving node.
-pub fn build_qd(mut s: Scene) -> i32 {
-    let root = s.node("qd", -1)
-    let g = ship_qd()
+priv fn qd_shift(move g0: Geo) -> Geo {
+    let g = move g0
     let q = qd_axis()
     let n = g.p.len()
     for i in 0..n { g.p[i] = v3(g.p[i].x - q.x, g.p[i].y - q.y, g.p[i].z) }
-    let gi = s.geo(move g)
-    s.node("Ship_QD_Arm", root, gi, mt(q.x, q.y, 0.0))
+    g
+}
+/// Ship QD arm swung to 0 degrees, hinge at the origin of the moving node.
+pub fn build_qd(mut s: Scene) -> i32 {
+    let root = s.node("qd", -1)
+    let q = qd_axis()
+    let a = s.geo(qd_shift(move ship_qd()))
+    let arm = s.node("Ship_QD_Arm", root, a, mt(q.x, q.y, 0.0))
+    let p = s.geo(qd_shift(move qd_plate()))
+    s.node("Ship_QD_Plate", arm, p)
+    let c = s.geo(qd_shift(move qd_cover()))
+    s.node("Ship_QD_Cover", arm, c)
     root
 }

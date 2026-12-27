@@ -18,7 +18,7 @@ pub struct Mat {
     pub q: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
 }
 
-pub const MATS: [Mat; 192] = [
+pub const MATS: [Mat; 195] = [
     Mat { name: "default", c: V3 { x: 0.5, y: 0.5, z: 0.5 }, m: 0.0, r: 0.6 },
     Mat { name: "eng_black", c: V3 { x: 0.02, y: 0.02, z: 0.021 }, m: 0.0, r: 0.46, cv: 0.4, rv: 0.14, ns: 9.0, b: 0.0006, bs: 45.0 },
     Mat { name: "eng_shroud", c: V3 { x: 0.022, y: 0.0225, z: 0.024 }, m: 0.0, r: 0.48, cv: 0.4, rv: 0.14, ns: 7.0, b: 0.0022, bs: 16.0 },
@@ -52,6 +52,7 @@ pub const MATS: [Mat; 192] = [
     Mat { name: "aft_plate", c: V3 { x: 0.0185, y: 0.019, z: 0.0205 }, m: 0.1, r: 0.47, cv: 0.4, rv: 0.14, ns: 1.9, b: 0.006, bs: 5.5 },
     Mat { name: "tile_green", c: V3 { x: 0.022, y: 0.03, z: 0.0185 }, m: 0.0, r: 0.42, cv: 0.4, rv: 0.1, ns: 3.1, b: 0.0004, bs: 120.0 },
     Mat { name: "aft_seam", c: V3 { x: 0.33, y: 0.105, z: 0.047 }, m: 0.0, r: 0.9, cv: 0.6, ns: 3.6 },
+    Mat { name: "tvc_grey", c: V3 { x: 0.085, y: 0.086, z: 0.088 }, m: 0.0, r: 0.62, cv: 0.35, rv: 0.1, ns: 5.0, b: 0.0008, bs: 45.0 },
     Mat { name: "tvc_black", c: V3 { x: 0.0135, y: 0.0135, z: 0.015 }, m: 0.0, r: 0.4, cv: 0.3, rv: 0.1, ns: 5.0, b: 0.0005, bs: 60.0 },
     Mat { name: "gimbal_cast", c: V3 { x: 0.6, y: 0.6, z: 0.585 }, m: 0.35, r: 0.46, cv: 0.22, rv: 0.1, ns: 9.0, b: 0.0006, bs: 70.0 },
     Mat { name: "dome_slot", c: V3 { x: 0.075, y: 0.064, z: 0.054 }, m: 0.3, r: 0.62 },
@@ -73,7 +74,7 @@ pub const MATS: [Mat; 192] = [
     Mat { name: "hull_ship", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.26, k: "hull" },
     Mat { name: "hull_nose", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.26, k: "hull" },
     Mat { name: "tile", c: V3 { x: 0.0105, y: 0.0135, z: 0.0205 }, m: 0.0, r: 0.27, k: "tile", cv: 0.35, rv: 0.08, ns: 1.6, b: 0.0004, bs: 120.0, spec: 0.42 },
-    Mat { name: "tile_edge", c: V3 { x: 0.0135, y: 0.016, z: 0.0225 }, m: 0.0, r: 0.36, k: "tile", cv: 0.35, rv: 0.1, ns: 3.0, spec: 0.42 },
+    Mat { name: "tile_edge", c: V3 { x: 0.0135, y: 0.016, z: 0.0225 }, m: 0.0, r: 0.52, k: "tile", cv: 0.35, rv: 0.1, ns: 3.0, spec: 0.42 },
     Mat { name: "tile_felt", c: V3 { x: 0.19, y: 0.185, z: 0.175 }, m: 0.0, r: 0.95, k: "felt" },
     Mat { name: "black_block", c: V3 { x: 0.0165, y: 0.017, z: 0.0185 }, m: 0.0, r: 0.43, cv: 0.18, rv: 0.1, ns: 2.2, b: 0.0006, bs: 60.0 },
     Mat { name: "block_seam", c: V3 { x: 0.007, y: 0.0068, z: 0.0066 }, m: 0.0, r: 0.9 },
@@ -97,6 +98,8 @@ pub const MATS: [Mat; 192] = [
     Mat { name: "sat_line", c: V3 { x: 0.1, y: 0.14, z: 0.22 }, m: 0.3, r: 0.5 },
     Mat { name: "sat_cells", c: V3 { x: 0.012, y: 0.018, z: 0.045 }, m: 0.1, r: 0.18, cv: 0.3, ns: 2.5 },
     Mat { name: "sat_blue", c: V3 { x: 0.02, y: 0.16, z: 0.62 }, m: 0.0, r: 0.38 },
+    Mat { name: "sat_deck", c: V3 { x: 0.5, y: 0.505, z: 0.51 }, m: 0.75, r: 0.4, cv: 0.12, rv: 0.1, ns: 6.0, b: 0.00006, bs: 260.0 },
+    Mat { name: "sat_wrap", c: V3 { x: 0.06, y: 0.058, z: 0.06 }, m: 0.55, r: 0.34, k: "foil", cv: 0.25, rv: 0.1, ns: 7.0, q: V3 { x: 41.0, y: 0.30, z: 1.0 } },
     Mat { name: "sat_gold", c: V3 { x: 0.62, y: 0.42, z: 0.16 }, m: 1.0, r: 0.32, k: "foil", q: V3 { x: 14.0, y: 0.2, z: 1.0 } },
     Mat { name: "cable_white", c: V3 { x: 0.74, y: 0.74, z: 0.72 }, m: 0.0, r: 0.55 },
     Mat { name: "dome_ship", c: V3 { x: 0.44, y: 0.425, z: 0.4 }, m: 1.0, r: 0.4, k: "rivets", cv: 0.3, rv: 0.1, ns: 1.4 },

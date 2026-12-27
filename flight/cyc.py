@@ -72,7 +72,7 @@ for n in MV:
     inv = st.inverted(); animate(o, [inv @ mat(s['m'][n]) if s['m'].get(n) else None for s in SN])
 XM = list(todo)
 # seconds after liftoff of every frame / 1000, carried by the alpha of the object colour (descriptions made before 23 December do not hold the time)
-T0 = {'b1': -10.6, 'b2': -3.2, 'b3': 0, 'b7': 5.2, 'b4': 9.3, 'b5': 12.1, 'b6': 14.9, 'c1': 28.4, 'c2': 52, 'c3': 107, 'd1': 136.9, 'd0': 139.9, 'd6': 142, 'd7': 141.55, 'd2': 146.9, 'd3': 157.2, 'd4': 215, 'f1': 300, 'd5': 351, 'e1': 364, 'e5': 375.175, 'e2': 378.275, 'e4': 384.8, 'e3': 389.4, 'f2': 484.4}
+T0 = {'b1': -10.6, 'b2': -3.2, 'b3': 0, 'b7': 5.2, 'b4': 9.3, 'b5': 12.1, 'b6': 14.9, 'c1': 28.4, 'c2': 69.4, 'c3': 107, 'd1': 136.9, 'd0': 139.9, 'd6': 141.4, 'd7': 141.55, 'd2': 146.9, 'd3': 157.2, 'd4': 215, 'f1': 300, 'd5': 351, 'e1': 364, 'e5': 375.175, 'e2': 378.275, 'e4': 384.8, 'e3': 389.4, 'f2': 484.4}
 def when(i): return FR[i]['T'] if 'T' in FR[i] else T0[meta['name']] + (i - 1) / 24 if meta['name'] in T0 else 2000. if (FR[i]['veh']['ship'] or FR[i]['veh']['booster'] or [0])[0] < .01 else 0.
 TM = [min(1, max(0, when(i) / 1000)) for i in todo]
 for cn, k in (('booster', 'booster'), ('ship', 'ship'), ('bay', 'ship')): # without a value the shader takes 1 = fully frosted
@@ -200,14 +200,47 @@ def tint(name, much):
     L(math_('MULTIPLY', hot, rng(dist(0, 0), 3.9, 4.25, .05, .24)), q.inputs[1]); L(q.outputs[0], rg)
 for name, much in (('dome_booster', .92), ('dome_over', 1.), ('dome_plate', .95), ('dome_weld', .7), ('hull_booster', 1.)): tint(name, much)
 # ---- the engines come back sooty: inside of the bells almost black during the landing
-def sooty(name, tone):
-    m = bpy.data.materials.get('SH_' + name); P = m and next((n for n in m.node_tree.nodes if n.bl_idname == 'ShaderNodeBsdfPrincipled'), None)
+def sooty(name, tone, metal=.25):
+    m = bpy.data.materials.get('SH_' + name); P = m and m.node_tree and next((n for n in m.node_tree.nodes if n.bl_idname == 'ShaderNodeBsdfPrincipled'), None)
     if not P: return
     q = P.inputs['Base Color']; n = m.node_tree.nodes.new('ShaderNodeMix'); n.data_type = 'RGBA'; n.blend_type = 'MULTIPLY'; n.inputs[0].default_value = 1.; n.inputs[7].default_value = (*tone, 1); src = q.links[0].from_socket if q.is_linked else None; n.inputs[6].default_value = q.default_value
     if src: m.node_tree.links.new(src, n.inputs[6])
-    m.node_tree.links.new(n.outputs[2], q); P.inputs['Metallic'].default_value = .25
+    m.node_tree.links.new(n.outputs[2], q); P.inputs['Metallic'].default_value = .25 if metal is not None else P.inputs['Metallic'].default_value
 if meta['name'][0] == 'e': sooty('nozzle_in', (.17, .15, .15))
+def grimy(name): # wall within reach of the camera: dark blotches, runs along the rings, fine rolling lines; further off it is only a little dull, as its picture in the flap shows
+    m = bpy.data.materials.get('SH_' + name)
+    if not m or not m.use_nodes: return
+    nt = m.node_tree; N = nt.nodes; L = nt.links.new; P = next((n for n in N if n.bl_idname == 'ShaderNodeBsdfPrincipled'), None)
+    if not P: return
+    def M(op, a, b):
+        n = N.new('ShaderNodeMath'); n.operation = op
+        for v, i in ((a, n.inputs[0]), (b, n.inputs[1])): L(v, i) if hasattr(v, 'node') else setattr(i, 'default_value', v)
+        return n.outputs[0]
+    def R(v, a, b, c, d): n = N.new('ShaderNodeMapRange'); n.interpolation_type = 'SMOOTHSTEP'; L(v, n.inputs[0]); [setattr(n.inputs[i + 1], 'default_value', x) for i, x in enumerate((a, b, c, d))]; return n.outputs[0]
+    tc = N.new('ShaderNodeTexCoord').outputs['Object']; sp = N.new('ShaderNodeSeparateXYZ'); L(tc, sp.inputs[0]); d = [M('SUBTRACT', sp.outputs[i], c) for i, c in enumerate((-2.604, -3.798, 4.41))]
+    far = R(M('SQRT', M('ADD', M('ADD', M('MULTIPLY', d[0], d[0]), M('MULTIPLY', d[1], d[1])), M('MULTIPLY', d[2], d[2])), 0), .55, 1.2, 0, 1)
+    def noise(sx, sz, det, off): v = N.new('ShaderNodeVectorMath'); v.operation = 'MULTIPLY_ADD'; L(tc, v.inputs[0]); v.inputs[1].default_value = (sx, sx, sz); v.inputs[2].default_value = (off, off * 1.7, off * .6); n = N.new('ShaderNodeTexNoise'); n.inputs['Scale'].default_value = 1; n.inputs['Detail'].default_value = det; L(v.outputs[0], n.inputs['Vector']); return n.outputs[0]
+    spots, runs, fine = R(noise(9., 7., 5, 2.), .36, .66, 0, 1), R(noise(26., 2.2, 4, 5.), .38, .66, 0, 1), R(noise(70., 70., 3, 8.), .42, .62, 0, 1)
+    k = M('ADD', M('ADD', M('ADD', .045, M('MULTIPLY', spots, .055)), M('MULTIPLY', runs, .035)), M('MULTIPLY', fine, .025)); k = M('MULTIPLY', k, R(sp.outputs[2], 3.905, 3.915, 2.9, .8)); k = M('ADD', M('MULTIPLY', k, M('SUBTRACT', 1, far)), M('MULTIPLY', far, .16 if 'smooth' in name else .50))
+    # rows of spot welds up and down the wall
+    def frac(v, w): return M('ABSOLUTE', M('SUBTRACT', M('FRACT', M('DIVIDE', v, w), 0), .5), 0)
+    u, v = M('MULTIPLY', frac(M('MULTIPLY', M('ARCTAN2', sp.outputs[1], sp.outputs[0]), 4.5), .118), .118), M('MULTIPLY', frac(sp.outputs[2], .040), .040)
+    k = M('MULTIPLY', k, R(M('SQRT', M('ADD', M('MULTIPLY', u, u), M('MULTIPLY', v, v)), 0), .0045, .0075, .35, 1.))
+    cc = N.new('ShaderNodeCombineColor'); [L(M('MULTIPLY', k, c), cc.inputs[i]) for i, c in enumerate((1.02, .98, .95))]
+    q = P.inputs['Base Color']; n = N.new('ShaderNodeMix'); n.data_type = 'RGBA'; n.blend_type = 'MULTIPLY'; n.inputs[0].default_value = 1.; n.inputs[6].default_value = q.default_value
+    if q.is_linked: L(q.links[0].from_socket, n.inputs[6])
+    L(cc.outputs[0], n.inputs[7]); L(n.outputs[2], q)
+    q = P.inputs['Roughness']; L(M('ADD', q.links[0].from_socket if q.is_linked else q.default_value, M('MULTIPLY', spots, .10)), q)
+    P.inputs['Metallic'].default_value *= .42; P.inputs['Specular IOR Level'].default_value = .12
+def hollow(name):
+    m = bpy.data.materials.get('SH_' + name); P = m and m.node_tree and next((n for n in m.node_tree.nodes if n.bl_idname == 'ShaderNodeBsdfPrincipled'), None)
+    if P: P.inputs['Roughness'].default_value = 1.; P.inputs['Specular IOR Level'].default_value = 0.
+if meta['name'] == 'i4': hollow('dark_hole')
+if meta['name'] == 'i4': # the lens is set for the dark flap: the hull right in front of it is grimy and stays dark in the broadcast too
+    for k in [m.name[3:] for m in bpy.data.materials if m.name[3:].split('_')[0] in ('hull', 'steel', 'chine', 'skirt', 'aft', 'white', 'fin', 'default') and m.name != 'SH_steel_sheet']: grimy(k)
 # ---- wear: nothing out there is new. Dust lies on what faces up, water draws streaks of rust and soot down the walls, steel is blotched by heat and weather, thin hulls are not quite straight
+# grain per metre, its depth, scratches, dust, rubbed edges
+KIT = {'mould': (430., .00036, .13, .17, .42), 'box': (900., .00012, .60, .30, .75), 'film': (260., .0009, .22, .22, .20), 'hose': (1300., .00030, .10, .50, .25), 'paint': (700., .00016, .35, .30, .5)}
 def wear(name, kind, much=1.):
     m = bpy.data.materials.get('SH_' + name)
     if not m or not m.use_nodes or m.get('worn'): return
@@ -246,12 +279,24 @@ def wear(name, kind, much=1.):
         b = N.new('ShaderNodeBump'); b.inputs['Distance'].default_value = .011 * much; b.inputs['Strength'].default_value = 1.; L(M('ADD', noise(.62, .95, 1, 2.), M('MULTIPLY', noise(1.7, 2.3, 1, 6.), .30)), b.inputs['Height'])
         if P.inputs['Normal'].is_linked: L(P.inputs['Normal'].links[0].from_socket, b.inputs['Normal'])
         L(b.outputs[0], P.inputs['Normal'])
+    elif kind in KIT: # parts of a satellite seen from arm's length: grain of the finish, wipe marks, scratches, dust, rubbed edges
+        g, amp, scr, dst, edge = KIT[kind]
+        tone = noise(16., 16., 5, 3.); grit = noise(g, g, 2, 1.); smear = noise(34., 5., 4, 6.)
+        col = mix(R(tone, .34, .66, 0, .62), col, (.50, .50, .52), 'MULTIPLY'); col = mix(R(tone, .56, .74, 0, .55), col, (1.9, 1.85, 1.75), 'MULTIPLY'); col = mix(R(grit, .42, .66, 0, .5), col, (1.55, 1.52, 1.48), 'MULTIPLY')
+        line = M('MAXIMUM', R(noise(9., 620., 2, 4.), .665, .70, 0, 1), R(noise(700., 11., 2, 8.), .675, .71, 0, 1)); line = M('MULTIPLY', line, R(noise(7., 7., 2, 14.), .46, .62, 0, 1)); col = mix(M('MULTIPLY', line, scr), col, (.34, .335, .325))
+        spots = M('MULTIPLY', R(noise(210., 210., 1, 11.), .705, .735, 0, 1), R(tone, .40, .60, .2, 1)); col = mix(M('MULTIPLY', M('MAXIMUM', spots, M('MULTIPLY', R(noise(5., 5., 5, 17.), .46, .72, 0, .45), M('ADD', .35, M('MULTIPLY', up, .65)))), dst), col, (.42, .40, .365))
+        bv = N.new('ShaderNodeBevel'); bv.inputs['Radius'].default_value = .0022; dt = N.new('ShaderNodeVectorMath'); dt.operation = 'DOT_PRODUCT'; L(bv.outputs[0], dt.inputs[0]); L(N.new('ShaderNodeNewGeometry').outputs['Normal'], dt.inputs[1])
+        rim = M('MULTIPLY', R(dt.outputs['Value'], .80, .985, 1, 0), R(noise(60., 60., 3, 21.), .40, .58, .1, 1)); col = mix(M('MULTIPLY', rim, edge), col, (.46, .45, .43))
+        rough = M('ADD', M('ADD', rough, R(smear, .36, .66, -.11, .13)), M('ADD', R(grit, .35, .65, -.05, .06), M('MULTIPLY', line, -.08)))
+        b = N.new('ShaderNodeBump'); b.inputs['Distance'].default_value = amp; b.inputs['Strength'].default_value = 1.; L(M('ADD', grit, M('MULTIPLY', noise(g * .22, g * .22, 2, 5.), 1.6)), b.inputs['Height'])
+        if P.inputs['Normal'].is_linked: L(P.inputs['Normal'].links[0].from_socket, b.inputs['Normal'])
+        L(b.outputs[0], P.inputs['Normal'])
     soc(col, P.inputs['Base Color']) if hasattr(col, 'node') else None
     if hasattr(rough, 'node'): L(rough, P.inputs['Roughness'])
 for names, kind, much in (('arm_black truss_black stair_black stand_black hose_black clamp_dark tower_dark aft_black', 'black', 1.), ('arm_grey', 'black', .6),
     ('gse_steel steel_cast steel_bright fin_steel fin_pad column_steel deck_steel leg_steel leg_flange mount_panel throat_steel bucket_steel cable grating stair_grey', 'steel', 1.), ('steel_strut ring_mach', 'steel', .28), ('steel_panel steel_tube steel_smooth chine_skin', 'steel', .7),
-    ('tower_steel gusset_white crown_beam crown_panel clad_panel white_panel white_paint pipe_white tank_white hood_white hood_edge hood_tan hood_grey rail_pale deck_pale trim_pale door_pale concrete_wall concrete_floor podium roof_grey build_grey walk_tan leg_panel', 'pale', 1.), ('hull_booster', 'hull', 1.), ('hull_ship hull_nose', 'hull', .6)):
-    for q in names.split(): wear(q, kind, much)
+    ('tower_steel gusset_white crown_beam crown_panel clad_panel white_panel white_paint pipe_white tank_white hood_white hood_edge hood_tan hood_grey rail_pale deck_pale trim_pale door_pale concrete_wall concrete_floor podium roof_grey build_grey walk_tan leg_panel', 'pale', 1.), ('hull_booster', 'hull', 1.), ('hull_ship hull_nose', 'hull', .6), ('sat_black', 'mould', 1.), ('sat_dark sat_frame sat_deck sat_line', 'box', 1.), ('sat_wrap', 'film', 1.), ('cable_white', 'hose', 1.), ('sat_blue', 'paint', 1.)):
+    for q in names.split(): wear(q, 'hose' if q == 'hose_black' and meta['name'][0] == 'g' else kind, much)
 for o in O:
     if o.type == 'MESH': o.cycles.use_deform_motion = False
 # ---- camera
@@ -261,14 +306,50 @@ def flap_skin():
     src = bpy.data.materials.get('SH_steel_sheet')
     if not src: return
     m2 = src.copy(); m2.name = 'SX_flap_sheet'; nt = m2.node_tree; N, K = nt.nodes, nt.links; P = next(n for n in N if n.type == 'BSDF_PRINCIPLED')
-    n = N.new('ShaderNodeMath'); n.operation = 'MULTIPLY'; n.inputs[1].default_value = .52; K.new(P.inputs['Roughness'].links[0].from_socket, n.inputs[0]); K.new(n.outputs[0], P.inputs['Roughness'])
-    x = N.new('ShaderNodeMix'); x.data_type = 'RGBA'; x.inputs[0].default_value = .45; x.inputs[7].default_value = (.60, .575, .545, 1); K.new(P.inputs['Base Color'].links[0].from_socket, x.inputs[6]); K.new(x.outputs[2], P.inputs['Base Color'])
+    def put(v, i): K.new(v, i) if hasattr(v, 'node') else setattr(i, 'default_value', v)
+    def M(op, a, b): n = N.new('ShaderNodeMath'); n.operation = op; put(a, n.inputs[0]); put(b, n.inputs[1]); return n.outputs[0]
+    def R(v, a, b, c, d): n = N.new('ShaderNodeMapRange'); n.interpolation_type = 'SMOOTHSTEP'; K.new(v, n.inputs[0]); [setattr(n.inputs[i + 1], 'default_value', x) for i, x in enumerate((a, b, c, d))]; return n.outputs[0]
+    def mix(k, a, b, how='MULTIPLY'): n = N.new('ShaderNodeMix'); n.data_type = 'RGBA'; n.blend_type = how; put(k, n.inputs[0]); put(a if hasattr(a, 'node') else (*a, 1), n.inputs[6]); put(b if hasattr(b, 'node') else (*b, 1), n.inputs[7]); return n.outputs[2]
+    near = meta['name'] == 'i4' # seen from arm's length: the film of dust on the sheet has a tone of its own
+    tc = N.new('ShaderNodeTexCoord').outputs['Object']
+    def noise(sx, sz, det=3, off=0.):
+        v = N.new('ShaderNodeVectorMath'); v.operation = 'MULTIPLY_ADD'; K.new(tc, v.inputs[0]); v.inputs[1].default_value = (sx, sx, sz); v.inputs[2].default_value = (off, off * 1.7, off * .6); n = N.new('ShaderNodeTexNoise'); n.inputs['Scale'].default_value = 1; n.inputs['Detail'].default_value = det; K.new(v.outputs[0], n.inputs['Vector']); return n.outputs[0]
+    # cold-rolled sheet after a flight: dark satin that still shows the horizon but no sharp picture, a film of grime in patches, runs of it across the span, fine rolling lines
+    film, runs, fine, rub = noise(.9, .8, 4, 3.), noise(3.4, .22, 3, 8.), noise(5., 210., 2, 5.), noise(14., 14., 4, 6.)
+    dirt = M('ADD', R(film, .50, .72, 0, .55), M('MULTIPLY', R(runs, .54, .74, 0, .5), R(film, .3, .6, .2, 1.)))
+    put(M('ADD', M('ADD', .125 if near else .170, M('MULTIPLY', dirt, .085 if near else .07)), M('ADD', R(fine, .35, .7, -.02, .035), R(rub, .56, .74, 0, .025))), P.inputs['Roughness'])
+    speck = R(noise(46., 46., 3, 9.), .60, .72, 0, .5)
+    # oxide film left by the entry (blue of the object colour): every column of the quilt lay against its ribs and was cooled there, so each one runs through the colours by itself, further round the more it lies outside
+    oc = N.new('ShaderNodeSeparateColor'); K.new(N.new('ShaderNodeObjectInfo').outputs['Color'], oc.inputs[0]); H = oc.outputs[2]; sp = N.new('ShaderNodeSeparateXYZ'); K.new(tc, sp.inputs[0]); X, Y, Z = sp.outputs
+    far = M('SUBTRACT', M('SQRT', M('ADD', M('MULTIPLY', X, X), M('MULTIPLY', Y, Y)), 0), 4.6); out_ = R(far, .2, 3.6, 0, 1); row = M('FLOOR', M('DIVIDE', Z, .645), 0); wob = noise(.8, .55, 2, 21.)
+    pil = M('MULTIPLY', M('COSINE', M('ADD', M('MULTIPLY', far, 2 * math.pi / .55), M('MULTIPLY', M('SINE', M('MULTIPLY', row, 2.4), 0), .7)), 0), M('ADD', .10, M('MULTIPLY', out_, .30)))
+    T = M('MULTIPLY', M('ADD', M('ADD', M('ADD', .80, M('MULTIPLY', out_, 1.05)), pil), M('ADD', M('MULTIPLY', M('SUBTRACT', wob, .5), 1.9), M('MULTIPLY', M('SUBTRACT', noise(3.2, .5, 2, 31.), .5), .2))), R(H, 0, .6, 0, 1))
+    cc = N.new('ShaderNodeCombineColor')
+    for i, (l, a) in enumerate(((620, .09), (545, .09), (455, .10)) if near else ((620, .45), (545, .45), (455, .48))): K.new(M('SUBTRACT', 1.05 if near else 1.25, M('MULTIPLY', M('SUBTRACT', .5, M('MULTIPLY', M('COSINE', M('MULTIPLY', T, 2 * math.pi * 455 / l), 0), .5)), a)), cc.inputs[i])
+    put(mix(1. if near else R(H, 0, .9, 0, 1), mix(speck, mix(dirt, mix(R(noise(.5, .45, 2, 12.), .4, .65, 0, .7), *(((.52, .505, .49), (.70, .68, .66)) if near else ((.37, .305, .245), (.94, .79, .63)))), (.84, .80, .76)), (.80, .78, .76)), mix(R(Z, 4.4 if near else 3.4, 1.4 if near else .6, 0, 1), cc.outputs[0], (.90, .80, .72) if near else (.74, .56, .43))), P.inputs['Base Color']); put(.86 if near else .985, P.inputs['Metallic'])
+    # rows of spot welds that hold the sheet on the ribs, five or six over every bulge
+    def frac(v, w): return M('MULTIPLY', M('ABSOLUTE', M('SUBTRACT', M('FRACT', M('DIVIDE', v, w), 0), .5), 0), w)
+    u, v = frac(far, .0603), frac(Z, .030); q = P.inputs['Base Color']; q0 = q.links[0].from_socket; n = N.new('ShaderNodeMix'); n.data_type = 'RGBA'; n.blend_type = 'MULTIPLY'; n.inputs[0].default_value = 1.; K.new(q0, n.inputs[6]); cw = N.new('ShaderNodeCombineColor'); w = R(M('SQRT', M('ADD', M('MULTIPLY', u, u), M('MULTIPLY', v, v)), 0), .0022, .0042, .45, 1.); [K.new(w, cw.inputs[i]) for i in range(3)]; K.new(cw.outputs[0], n.inputs[7]); K.new(n.outputs[2], q)
+    # sheet between the ribs is not flat: long soft dents, which bend the picture in it
+    b = N.new('ShaderNodeBump'); b.inputs['Distance'].default_value = .0032; b.inputs['Strength'].default_value = 1.; put(M('ADD', noise(1.25, 1.5, 0, 2.), M('MULTIPLY', noise(3.1, 3.6, 0, 6.), .14)), b.inputs['Height']); K.new(b.outputs[0], P.inputs['Normal'])
     for k in ('Ship_AftFlap_A', 'Ship_AftFlap_B', 'Ship_ForwardFlap_A', 'Ship_ForwardFlap_B'):
         o = O.get(k)
         if o and o.type == 'MESH':
+            if 'timed' not in o:
+                vs = [FR[i]['veh']['ship'] or [0, 0, 0] for i in todo]; o.color = (*vs[0], TM[0]); o['timed'] = 1
+                for j in range(3): CV.set(o, 'color', j, XM, [v[j] for v in vs])
+                CV.set(o, 'color', 3, XM, TM)
             for i, m in enumerate(o.data.materials):
                 if m == src: o.data.materials[i] = m2
-if vis['ship']: flap_skin()
+def flap_free(): # the braces between hull and aft flaps are there on the ground only: no view of a flight shows them
+    import bmesh
+    for k, s in (('Ship_AftFlap_A_Fixed', 1), ('Ship_AftFlap_B_Fixed', -1)):
+        o = O.get(k)
+        if not o or o.type != 'MESH': continue
+        own = {i for i, m in enumerate(o.data.materials) if m and any(q in m.name for q in ('eng_dark', 'steel_cast', 'steel_bright', 'black_paint', 'steel_panel'))}
+        b = bmesh.new(); b.from_mesh(o.data); off = lambda v: v.co.y * s - 4.5 < .525 and v.co.x < -.03 and any(abs(v.co.z - z) < .26 for z in (.66, 4.01, 8.13, 11.10))
+        gone = [f for f in b.faces if f.material_index in own and all(off(v) for v in f.verts)]; print('braces', k, len(gone)); bmesh.ops.delete(b, geom=gone, context='FACES'); b.to_mesh(o.data); b.free()
+if vis['ship']: flap_skin(); flap_free()
 # ---- lights: same units as in the film renderer (irradiance of the sun, candela for the lamps)
 sl = bpy.data.lights.new('Sun', 'SUN'); so = O.new('Sun', sl); S.collection.objects.link(so); sl.angle = .0093; E = [FR[i]['sun']['i'] for i in todo]; sl.energy = E[0]; CV.set(sl, 'energy', 0, XM, E); sc = [FR[i]['sun']['c'] for i in todo]; sl.color = sc[0]
 for j in range(3): CV.set(sl, 'color', j, XM, [v[j] for v in sc])

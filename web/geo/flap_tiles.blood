@@ -3,6 +3,9 @@ namespace geo
 // Tile helpers of the flaps: hexagons on a flat face, rectangular columns, quilted stainless, half-round rims.
 
 const FLAP_T0: f64 = 0.04
+/// Half width and depth of the channels pressed into the sheet along the diagonals.
+const FLAP_CH: f64 = 0.028
+const FLAP_CD: f64 = 0.0028
 
 priv struct FlapCellOpt {
     bev: bool = true
@@ -48,6 +51,23 @@ priv struct FlapQuiltOpt {
     y0: f64 = 0.0
     // middle and two ends of the diagonal creases: the sheets are parted there like at the other seams
     fan: [V2; 3] = [V2 { x: -9.0, y: -9.0 }, V2 { x: -9.0, y: -8.0 }, V2 { x: -8.0, y: -9.0 }]
+    // fasteners set into the sheets between the creases and beside their ends
+    pins: bool = false
+    dots: bool = false
+}
+
+/// A fastener sunk into the sheet: a dimple with a bright edge and a dark middle.
+priv fn flap_dimple(mut g: Geo, x: f64, y: f64, r: f64, side: f64, z: f64) {
+    for k in 0..2u64 {
+        let q: Vec<V3> = []
+        let rr = if k == 0 { r } else { r * 0.62 }
+        for i in 0..10u64 {
+            let th = i.to_f64() * TAU / 10.0
+            q.push(v3(x + rr * th.cos(), y + rr * th.sin(), side * (z + 0.0006 + 0.0007 * k.to_f64())))
+        }
+        g.m(if k == 0 { "steel_cast" } else { "block_seam" })
+        if side > 0.0 { g.poly(q) } else { g.poly_rev(q) }
+    }
 }
 
 /// 0 at a diagonal crease, 1 away from it.
@@ -59,7 +79,7 @@ priv fn flap_calm(x: f64, y: f64, fan: [V2; 3]) -> f64 {
         let t = clamp01(((x - fan[0].x) * dx + (y - fan[0].y) * dy) / (dx * dx + dy * dy))
         r = r.min(hyp(x - fan[0].x - dx * t, y - fan[0].y - dy * t))
     }
-    clamp01(r / 0.10)
+    clamp01((r - FLAP_CH) / 0.12)
 }
 
 priv fn flap_line(a: V2, b: V2) -> FlapLine { FlapLine { a, b } }
@@ -198,37 +218,69 @@ priv fn flap_weld(id: [FlapVk], kx: i64, ky: i64) -> u32 {
 }
 
 /// Quilted stainless skin: rows of narrow pillows between dark weld lines; ang turns the rows (degrees).
-/// Parts a piece of sheet along the diagonal creases, with the same gap as at the seams.
+/// Cuts the strip of a pressed channel out of a piece of sheet.
 priv fn flap_part(p: Vec<V2>, a: V2, b: V2) -> Vec<Vec<V2>> {
     let d = v3(b.x - a.x, b.y - a.y, 0.0).norm()
     let len = hyp(b.x - a.x, b.y - a.y)
     let lo: f64 = 9.0
     let hi: f64 = -9.0
-    let t: f64 = 0.0
+    let t0: f64 = 99.0
+    let t1: f64 = -99.0
     for q in p {
         let o = (q.y - a.y) * d.x - (q.x - a.x) * d.y
+        let t = (q.x - a.x) * d.x + (q.y - a.y) * d.y
         lo = lo.min(o)
         hi = hi.max(o)
-        t += ((q.x - a.x) * d.x + (q.y - a.y) * d.y) / p.len().to_f64()
+        t0 = t0.min(t)
+        t1 = t1.max(t)
     }
-    if lo > 0.0045 || hi < -0.0045 || t < 0.0 || t > len { return [p.clone()] }
-    let l = clip_h(p) { q => 0.0045 - ((q.y - a.y) * d.x - (q.x - a.x) * d.y) }
-    let r = clip_h(p) { q => (q.y - a.y) * d.x - (q.x - a.x) * d.y + 0.0045 }
-    [l, r]
+    let w = FLAP_CH
+    if lo > w || hi < -w || t1 < 0.0 || t0 > len { return [p.clone()] }
+    let mid = clip_h(clip_h(p) { q => (q.y - a.y) * d.x - (q.x - a.x) * d.y - w }) { q => -w - ((q.y - a.y) * d.x - (q.x - a.x) * d.y) }
+    [
+        clip_h(p) { q => w - ((q.y - a.y) * d.x - (q.x - a.x) * d.y) },
+        clip_h(p) { q => (q.y - a.y) * d.x - (q.x - a.x) * d.y + w },
+        clip_h(mid) { q => (q.x - a.x) * d.x + (q.y - a.y) * d.y },
+        clip_h(mid) { q => len - ((q.x - a.x) * d.x + (q.y - a.y) * d.y) },
+    ]
+}
+
+/// The channel itself, with rounded ends; it fades out at the outline of the skin.
+priv fn flap_channel(mut g: Geo, a: V2, b: V2, side: f64, hz: fn(f64) -> f64) {
+    let len = hyp(b.x - a.x, b.y - a.y)
+    let dx = (b.x - a.x) / len
+    let dy = (b.y - a.y) / len
+    g.mk("steel_sheet", 0.98)
+    g.patch((len / 0.045).to_u64(), 16, side > 0.0) { u, v =>
+        let t = u * len
+        let o = (2.0 * v - 1.0) * FLAP_CH
+        let e = (FLAP_CH + 0.02 - t).max(t - len + FLAP_CH + 0.02).max(0.0)
+        let r = clamp01(hyp(o, e) / FLAP_CH)
+        let k = 1.0 - r * r * (3.0 - 2.0 * r)
+        let x = a.x + dx * t - dy * o
+        let y = a.y + dy * t + dx * o
+        v3(x, y, side * (hz(x) + 0.001 - FLAP_CD * k))
+    }
 }
 
 priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64) -> f64) {
     let c = (o.ang * D2R).cos()
     let s = (o.ang * D2R).sin()
     let q0 = ccw(out)
-    g.m("block_seam")
-    let seam: Vec<V3> = [v3(p.x, p.y, side * (hz(p.x) - 0.004)) for p in q0]
-    if side > 0.0 { g.poly(seam) } else { g.poly_rev(seam) }
+    // a pale weld lies in the joint, hardly lower than the sheets; the lowest part of the skin is the middle of a channel
+    g.m("steel_cast")
+    for h in flap_part(q0.clone(), o.fan[0], o.fan[1]) { for e in flap_part(h, o.fan[0], o.fan[2]) {
+        if e.len() < 3 || area2(e).abs() < 0.000001 { continue }
+        let seam: Vec<V3> = [v3(p.x, p.y, side * (hz(p.x) + 0.0002)) for p in e]
+        if side > 0.0 { g.poly(seam) } else { g.poly_rev(seam) }
+    } }
+    if o.fan[0].x > -5.0 { for i in 1..3u64 { flap_channel(mut g, o.fan[0], o.fan[i], side, hz) } }
     let poly: Vec<V2> = [v2(p.x * c + p.y * s, -p.x * s + p.y * c) for p in q0]
     let fan: Vec<V2> = [v2(p.x * c + p.y * s, -p.x * s + p.y * c) for p in o.fan]
     let b = bounds(poly)
     let rnd = Rng.new(o.seed)
     let y = b.y0 + o.y0 - o.h
+    let full: Vec<V3> = [] // lower left corner of every sheet and how far it bulges
     while y < b.y1 {
         let id: Vec<FlapVk> = []
         let y0 = y + 0.0045
@@ -239,6 +291,7 @@ priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64
         let i = k0
         while i * o.w < b.x1 {
             let a = o.amp * (0.55 + 0.9 * rnd.next())
+            full.push(v3(i * o.w, y0, a))
             for u in 0..8u64 {
                 for v in 0..10u64 {
                     let x0 = (i + u.to_f64() / 8.0) * o.w
@@ -278,6 +331,76 @@ priv fn flap_quilt(mut g: Geo, out: [V2], side: f64, o: FlapQuiltOpt, hz: fn(f64
         y += o.h
     }
     g.shade(1.0)
+    if o.dots {
+        // forward flap (onboard view of flight 16): flat sheet on frames across the span. Along every frame two weld beads with a row of studs outside each; faint rows of spot welds in pairs the other way
+        let put: Vec<V2> = []
+        let row = b.y0 + o.y0 - o.h
+        while row < b.y1 {
+            for e in [-0.024f64, 0.024] {
+                let x = b.x0
+                while x < b.x1 {
+                    let q = clip_poly([v2(x, row + e - 0.0045), v2(x + 0.16, row + e - 0.0045), v2(x + 0.16, row + e + 0.0045), v2(x, row + e + 0.0045)], poly)
+                    if q.len() > 2 {
+                        let f: Vec<V3> = []
+                        for p in q { let px = p.x * c - p.y * s
+                            f.push(v3(px, p.x * s + p.y * c, side * (hz(px) + 0.0032))) }
+                        g.m("steel_gold")
+                        if side > 0.0 { g.poly(f) } else { g.poly_rev(f) }
+                    }
+                    x += 0.16
+                }
+            }
+            for e in [-0.056f64, 0.056] {
+                let x = b.x0 + 0.02
+                while x < b.x1 {
+                    put.push(v2(x + 0.006 * (rnd.next() - 0.5), row + e))
+                    x += 0.058
+                }
+            }
+            for j in 1..6u64 {
+                let x = b.x0 + 0.05
+                while x < b.x1 {
+                    put.push(v2(x, row + o.h * j.to_f64() / 6.0))
+                    put.push(v2(x + 0.030, row + o.h * j.to_f64() / 6.0))
+                    x += 0.235
+                }
+            }
+            row += o.h
+        }
+        g.m("steel_cast")
+        for p in put {
+            if clip_poly([v2(p.x - 0.02, p.y - 0.02), v2(p.x + 0.02, p.y - 0.02), v2(p.x + 0.02, p.y + 0.02), v2(p.x - 0.02, p.y + 0.02)], poly).len() < 4 { continue }
+            let px = p.x * c - p.y * s
+            let py = p.x * s + p.y * c
+            if flap_calm(px, py, o.fan) < 0.5 { continue }
+            let h = hz(px)
+            g.cyl(v3(px, py, side * h), v3(px, py, side * (h + 0.0045)), 0.0072, 0.0050, 6)
+        }
+    }
+    if o.pins {
+        let at: Vec<V2> = []
+        // ten staggered columns over the middle, dense up to the seam half way and thinner beyond; a zigzag beside the lower end
+        let col: [f64; 10] = [-0.72, -0.60, -0.50, -0.38, -0.28, -0.17, -0.06, 0.05, 0.17, 0.29]
+        for j in 0..10u64 { for k in 0..14u64 {
+            let px = o.fan[0].x + 0.12 + 0.185 * k.to_f64() + (if j % 2 == 1 { 0.092 } else { 0.0 }) + 0.010 * (rnd.next() - 0.5)
+            let keep = rnd.next()
+            if px > 2.3 && keep < 0.35 || px > 2.9 && keep < 0.7 || (j == 1 || j == 5) && k % 2 == 1 { continue }
+            at.push(v2(px, o.fan[0].y - col[j] - 0.21 + 0.012 * (rnd.next() - 0.5)))
+        } }
+        for k in 0..13u64 { at.push(v2(o.fan[0].x + 0.55 + 0.15 * k.to_f64(), o.fan[2].y - 0.13 + (if k % 3 == 1 { 0.055 } else { 0.0 }) + 0.012 * (rnd.next() - 0.5))) }
+        for p in at {
+            if clip_poly([v2(p.x - 0.03, p.y - 0.03), v2(p.x + 0.03, p.y - 0.03), v2(p.x + 0.03, p.y + 0.03), v2(p.x - 0.03, p.y + 0.03)], q0).len() < 4 || flap_calm(p.x, p.y, o.fan) < 0.10 { continue }
+            let rx = p.x * c + p.y * s
+            let ry = -p.x * s + p.y * c
+            for e in full {
+                let t = (rx - e.x) / o.w
+                let z = (ry - e.y) / (o.h - 0.009)
+                if t < 0.0 || t >= 1.0 || z < 0.02 || z > 0.98 { continue }
+                let k = 4.0 * t * (1.0 - t) * (z.min(1.0 - z) / 0.10).min(1.0)
+                flap_dimple(mut g, p.x, p.y, 0.015, side, hz(p.x) + 0.001 + e.z * k * flap_calm(p.x, p.y, o.fan))
+            }
+        }
+    }
 }
 
 priv fn flap_rim_mix(a: FlapSt, b: FlapSt, u: f64) -> FlapSt {
@@ -291,6 +414,9 @@ priv fn flap_rim_h(kind: u64, x: f64) -> f64 {
     if kind == 0 { 0.165 - 0.1 * x.max(0.0) / 3.7 + 0.036 } else if kind == 1 { 0.35 + (0.165 - 0.35) * x / 4.0 + 0.036 } else { 0.455 - 0.235 * clamp01((0.8 - x) / 1.05) }
 }
 
+/// How far the rounding of the rim reaches in over the steel side; the aft flap has a steeper one there.
+priv fn flap_rim_lee(b: f64, kind: u64) -> f64 { if kind == 1 { 0.11 } else { b } }
+
 priv fn flap_rim_pt(st: FlapSt, s: f64, d: f64, la: f64, arc: f64, b: f64, kind: u64) -> V3 {
     let h = flap_rim_h(kind, st.p.x)
     let off: f64 = 0.0
@@ -302,17 +428,18 @@ priv fn flap_rim_pt(st: FlapSt, s: f64, d: f64, la: f64, arc: f64, b: f64, kind:
         z = h
         nz = 1.0
     } else if s >= la + arc {
-        off = -(s - la - arc)
+        off = b - flap_rim_lee(b, kind) - (s - la - arc)
         z = -h
         nz = -1.0
     } else {
         let f = PI / 2.0 - PI * (s - la) / arc
         let cf = f.cos()
         let sf = f.sin()
-        let l = hyp(cf / b, sf / h)
-        off = b * cf
+        let c = if sf < 0.0 { flap_rim_lee(b, kind) } else { b }
+        let l = hyp(cf / c, sf / h)
+        off = b - c + c * cf
         z = h * sf
-        no = cf / b / l
+        no = cf / c / l
         nz = sf / h / l
     }
     off += no * d
@@ -381,16 +508,16 @@ priv fn flap_rim(mut g: Geo, pts: [V2], b: f64, o: FlapRimOpt, kind: u64) -> Fla
             let q0 = flap_rim_quad(ta, te, e_s - 0.004, e_s + 0.022, -0.012, la, arc, b, kind)
             g.poly(q0)
             g.shade(1.0)
-            g.m("steel_bright")
+            g.m(if o.trim < 0.10 { "steel_panel" } else { "steel_bright" })
             let q1 = flap_rim_quad(ta, te, e_s + 0.018, e_s + o.trim, -0.006, la, arc, b, kind)
             g.poly(q1)
             g.m("steel_cast")
-            for k in 0..2u64 {
+            if o.trim >= 0.10 { for k in 0..2u64 {
                 let sm = flap_rim_mix(ta, te, (k.to_f64() + 0.5) / 2.0)
                 let pa = flap_rim_pt(sm, e_s + 0.5 * (o.trim + 0.02), -0.006, la, arc, b, kind)
                 let pc = flap_rim_pt(sm, e_s + 0.5 * (o.trim + 0.02), 0.001, la, arc, b, kind)
                 g.cyl(pa, pc, 0.008, 0.007, 6, Cyl { cap0: false })
-            }
+            } }
         }
     }
     if o.lip {

@@ -128,7 +128,7 @@ pub fn forward_flap(mir: f64, skin: bool = true) -> Geo {
     let r1 = v2(it.x + w * cth, it.y + w * sth)
     let hc = v2(ib.x - 2.66 * sth + 0.46 * cth, ib.y + 2.66 * cth + 0.46 * sth)
     let fan: [V2; 3] = [hc, v2(hc.x + 1.15 * ((th + 45.0) * D2R).cos(), hc.y + 1.15 * ((th + 45.0) * D2R).sin()), v2(hc.x + 2.2 * ((th - 45.0) * D2R).cos(), hc.y + 2.2 * ((th - 45.0) * D2R).sin())]
-    flap_quilt(mut g, flap_region([flap_line(v2(ib.x, ib.y + 0.03), v2(pa.x, pa.y + 0.03)), flap_line(inl[0], inl[1]), flap_line(inl[1], inl[2]), flap_line(r1, r0)]), -1.0, FlapQuiltOpt { ang: th, w: 0.172, h: 0.645, seed: 4, fan }, flap_fwd_hz_lee)
+    flap_quilt(mut g, flap_region([flap_line(v2(ib.x, ib.y + 0.03), v2(pa.x, pa.y + 0.03)), flap_line(inl[0], inl[1]), flap_line(inl[1], inl[2]), flap_line(r1, r0)]), -1.0, FlapQuiltOpt { ang: th, w: 0.47, h: 0.72, amp: 0.0016, seed: 4, fan, dots: true }, flap_fwd_hz_lee)
     g.m("duct_dark")
     let duct: Vec<V3> = [v3(p.x, p.y, -flap_fwd_hz(p.x)) for p in face]
     g.poly_rev(duct)
@@ -241,53 +241,79 @@ priv fn flap_aft_yt(x: f64) -> f64 {
     yk + slope * (x - xo)
 }
 
+/// Place of the aft hinge assembly on the hull, measured on a reference model of the real ship: AFT_W towards windward, AFT_IN inwards. The hinge pin lies at 5.005 out and 0.27 windward.
+const AFT_W: f64 = 0.27
+const AFT_IN: f64 = 0.25
 /// The round hull under the root of the aft flap, in the frame of the flap: x at a sideways distance z.
-priv fn flap_hull_x(z: f64) -> f64 { (4.5 * 4.5 - z * z).sqrt() - 4.5 }
+priv fn flap_hull_x(z: f64) -> f64 { (4.5 * 4.5 - (z + AFT_W) * (z + AFT_W)).sqrt() - 4.5 + AFT_IN }
+priv fn flap_flat(x: f64) -> f64 { 0.0 }
 
-// Bullet-shaped tiled cover over the upper end of the aft hinge: a half dome on the hull from its open rim up to the tip.
+// Tiled cover over the upper end of the aft hinge: from windward the ramp of the root climbs on in one plane, then the cover rounds over the edge of the flap and falls back to the hull just behind it.
+// Towards the top it runs out in a tip near its windward foot, below it is open.
 const CAP_Z0: f64 = 12.0
-const CAP_Z1: f64 = 13.85
-const CAP_OUT: f64 = 1.16
-const CAP_HALF: f64 = 0.80
-/// Size of the section at height y, 1 at the rim.
-priv fn flap_cap_s(y: f64) -> f64 { (1.0 - clamp01((y - CAP_Z0) / (CAP_Z1 - CAP_Z0))).pow(0.72) }
-/// Section of the rim, w from -1 (windward) to 1 (leeward): reach from the hull and place along it.
-priv fn flap_cap_section(w: f64) -> V2 {
-    let a = w * PI / 2.0
-    let c = a.cos().abs().pow(2.0 / 2.4)
-    let s = a.sin().abs().pow(2.0 / 2.4)
-    v2(CAP_OUT * c, if w < 0.0 { CAP_HALF * s } else { -CAP_HALF * s })
-}
-/// Lengths along the section of the rim from its middle.
-priv fn flap_cap_arcs() -> Vec<f64> {
-    let o: Vec<f64> = [0.0]
-    for i in 1..=96u64 { o.push(o[i - 1] + flap_cap_section(i.to_f64() / 96.0).dist(flap_cap_section((i.to_f64() - 1.0) / 96.0))) }
-    o
-}
-priv fn flap_cap_base(l: [f64], a: f64, y: f64) -> V3 {
-    let s = flap_cap_s(y).max(0.0001)
-    let d = (a.abs() / s).min(l[96])
+const CAP_Z1: f64 = 13.80
+const CAP_C: f64 = 0.80
+/// The section of the rim in 193 evenly spaced points from windward to leeward, x = reach from the hull, y = place along it, windward positive; half = half its length.
+struct CapRim { p: Vec<V2>, half: f64 }
+priv fn flap_cap_rim() -> CapRim {
+    let c: [V2; 4] = [v2(0.0, 1.30), v2(0.97, 0.47), v2(0.98, -0.16), v2(0.0, -0.25)]
+    let cut: [f64; 4] = [0.0, 0.32, 0.31, 0.0]
+    let d: Vec<V2> = [c[0]]
+    for i in 1..3u64 {
+        let u = v2(c[i - 1].x - c[i].x, c[i - 1].y - c[i].y)
+        let v = v2(c[i + 1].x - c[i].x, c[i + 1].y - c[i].y)
+        let a = cut[i] / hyp(u.x, u.y)
+        let b = cut[i] / hyp(v.x, v.y)
+        for k in 0..=12u64 {
+            let t = k.to_f64() / 12.0
+            let p = (1.0 - t) * (1.0 - t) * a
+            let q = t * t * b
+            d.push(v2(c[i].x + u.x * p + v.x * q, c[i].y + u.y * p + v.y * q))
+        }
+    }
+    d.push(c[3])
+    let all = 0.0
+    for i in 1..d.len() { all += d[i].dist(d[i - 1]) }
+    let o: Vec<V2> = []
     let i = 1u64
-    while i < 96 && l[i] < d { i += 1 }
-    let w = (i.to_f64() - 1.0 + (d - l[i - 1]) / (l[i] - l[i - 1])) / 96.0
-    let q = flap_cap_section(if a < 0.0 { -w } else { w })
-    let z = q.y * s
-    v3((SR * SR - z * z).sqrt() - SR + q.x * s, y, z)
+    let done = 0.0
+    for k in 0..193u64 {
+        let w = all * k.to_f64() / 192.0
+        while i < d.len() - 1 && done + d[i].dist(d[i - 1]) < w {
+            done += d[i].dist(d[i - 1])
+            i += 1
+        }
+        let t = clamp01((w - done) / d[i].dist(d[i - 1]))
+        o.push(v2(d[i - 1].x + (d[i].x - d[i - 1].x) * t, d[i - 1].y + (d[i].y - d[i - 1].y) * t))
+    }
+    CapRim { p: o, half: all / 2.0 }
+}
+/// Size of the section at height y, 1 at the rim.
+priv fn flap_cap_s(y: f64) -> f64 { (1.0 - clamp01((y - CAP_Z0) / (CAP_Z1 - CAP_Z0))).pow(0.92) }
+priv fn flap_cap_base(l: CapRim, a: f64, y: f64) -> V3 {
+    let s = flap_cap_s(y).max(0.0001)
+    let w = (clamp01(a / s / l.half * 0.5 + 0.5) * 192.0).min(191.999)
+    let i = w.floor()
+    let t = w - i
+    let p = l.p[i.to_u64()]
+    let n = l.p[i.to_u64() + 1]
+    let z = CAP_C + (p.y + (n.y - p.y) * t - CAP_C) * s
+    v3((SR * SR - z * z).sqrt() - SR + AFT_IN + (p.x + (n.x - p.x) * t) * s, y, z - AFT_W)
 }
 /// Point on the cover: a = way round it in metres from the middle, positive to leeward, y = height, h = above the skin.
-priv fn flap_cap_pt(l: [f64], a: f64, y: f64, h: f64) -> V3 {
+priv fn flap_cap_pt(l: CapRim, a: f64, y: f64, h: f64) -> V3 {
     let e = 0.004
     let u = flap_cap_base(l, a + e, y).sub(flap_cap_base(l, a - e, y))
     let v = flap_cap_base(l, a, y + e).sub(flap_cap_base(l, a, y - e))
     flap_cap_base(l, a, y).mad(u.cross(v).norm(), h)
 }
 priv fn flap_cap(mut g: Geo) {
-    let l = flap_cap_arcs()
+    let l = flap_cap_rim()
     let rnd = Rng.new(29)
     let out: Vec<V2> = []
     for i in 0..=14u64 {
         let y = CAP_Z0 + (CAP_Z1 - 0.02 - CAP_Z0) * i.to_f64() / 14.0
-        out.push(v2(l[96] * flap_cap_s(y), y))
+        out.push(v2(l.half * flap_cap_s(y), y))
     }
     for i in 0..=14u64 { out.push(v2(-out[14 - i].x, out[14 - i].y)) }
     let w = 0.2356
@@ -307,15 +333,15 @@ priv fn flap_cap(mut g: Geo) {
     }
     // open rim: thickness of the tiles, a rounded edge and the dark inside a little higher up
     let edge: Vec<V3> = []
-    let inner: Vec<V3> = [v3(-0.03, CAP_Z0 + 0.30, 0.0)]
+    let inner: Vec<V3> = [v3(AFT_IN - 0.03, CAP_Z0 + 0.30, 0.2)]
     g.m("tile_edge")
     for i in 0..48u64 {
-        let a = l[96] * (i.to_f64() / 24.0 - 1.0)
-        let b = l[96] * ((i.to_f64() + 1.0) / 24.0 - 1.0)
+        let a = l.half * (i.to_f64() / 24.0 - 1.0)
+        let b = l.half * ((i.to_f64() + 1.0) / 24.0 - 1.0)
         g.poly([flap_cap_pt(l, a, CAP_Z0 + 0.0041, -0.03), flap_cap_pt(l, b, CAP_Z0 + 0.0041, -0.03), flap_cap_pt(l, b, CAP_Z0 + 0.0041, 0.040), flap_cap_pt(l, a, CAP_Z0 + 0.0041, 0.040)])
     }
     for i in 0..=48u64 {
-        let a = l[96] * (i.to_f64() / 24.0 - 1.0)
+        let a = l.half * (i.to_f64() / 24.0 - 1.0)
         edge.push(flap_cap_pt(l, a, CAP_Z0 + 0.0041, 0.032))
         inner.push(flap_cap_pt(l, a * flap_cap_s(CAP_Z0 + 0.30), CAP_Z0 + 0.30, -0.02))
     }
@@ -328,9 +354,9 @@ priv fn flap_cap(mut g: Geo) {
 pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
     let g = Geo.new(if mir > 0.0 { "Ship_AftFlap_A" } else { "Ship_AftFlap_B" })
     let t = if mir > 0.0 { ID } else { ms(1.0, -1.0, 1.0) }
-    let f = basis(v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 0.0), v3(0.0, SR, 0.0))
+    let f = basis(v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 0.0), v3(AFT_W, SR - AFT_IN, 0.0))
     let keep = flap_push(mut g, t.mul(f))
-    let x0 = 0.80
+    let x0 = 0.92
     let xo = 3.9
     let yb = 0.04
     let yk = 7.6
@@ -338,7 +364,7 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
     let pa = v2(xo, yb)
     let pb = v2(xo, yk)
     let pc = v2(0.60, flap_aft_yt(0.60))
-    let rim = flap_rim(mut g, [pa, pb, pc], b, FlapRimOpt { seed: 17, trim: 0.115, lb: 0.045 }, 1)
+    let rim = flap_rim(mut g, [pa, pb, pc], b, FlapRimOpt { seed: 17, trim: 0.060, lb: 0.030 }, 1)
     let slope = (12.2 - yk) / (0.80 - xo)
     // the flat faces end along the inner line of the rim
     let top = rim.p[2].y + slope * (x0 - rim.p[2].x)
@@ -353,10 +379,10 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
         v3(x0, yb, -flap_aft_hh(x0) + 0.02),
     ]
     g.poly(duct)
-    let il = flap_inset_chain([pa, pb, pc], b + 0.045 + 0.110).p
+    let il = flap_inset_chain([pa, pb, pc], flap_rim_lee(b, 1) + 0.030 + 0.055).p
     let xs = 0.78
     let fan: [V2; 3] = [v2(0.80, 4.05), v2(3.39, 6.41), v2(3.43, 1.75)]
-    flap_quilt(mut g, flap_region([flap_line(v2(0.0, yb + 0.02), v2(4.0, yb + 0.02)), flap_line(il[0], il[1]), flap_line(il[1], il[2]), flap_line(v2(xs, 9.0), v2(xs, 0.0))]), -1.0, FlapQuiltOpt { w: 0.3617, h: 0.806, amp: 0.0095, seed: 9, fan }, flap_aft_hh_lee)
+    flap_quilt(mut g, flap_region([flap_line(v2(0.0, yb + 0.02), v2(4.0, yb + 0.02)), flap_line(il[0], il[1]), flap_line(il[1], il[2]), flap_line(v2(xs, 9.0), v2(xs, 0.0))]), -1.0, FlapQuiltOpt { w: 0.3617, h: 0.806, amp: 0.0050, seed: 9, fan, pins: true }, flap_aft_hh_lee)
     // heights of the struts, of the seams and of the grooves measured in a photo of S43
     let lk: [f64; 4] = [0.66, 4.01, 8.13, 11.10]
     // flat strip along the root, in front of the hinge, up to the cover; on the hull side it ends in a round edge that stays clear of the wall
@@ -388,14 +414,45 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
         if i < 4 { y0 = lk[i] + cu[i] / 2.0 }
     }
     // the sheets meet along one upright seam, the strip at the root has seams at the heights of the sheets
-    g.m("block_seam")
+    g.m("steel_cast")
     let yt = il[2].y + slope * (2.17 - il[2].x)
-    g.box(2.17, (yb + yt) / 2.0, -flap_aft_hh_lee(2.17) - 0.0024, 0.006, yt - yb - 0.02, 0.0012)
+    let bar: [V2; 3] = [v2(yb + 0.02, 2.785), v2(2.905, 5.24), v2(5.36, yt)]
+    for q in bar { g.box(2.17, (q.x + q.y) / 2.0, -flap_aft_hh_lee(2.17) - 0.0014, 0.007, q.y - q.x, 0.0026) }
+    // a narrow strip covers the joint of the two middle sheets: a second seam beside the first one
+    let y2 = 5.0 * 0.806 + 0.115
+    let far = il[1].x.max(il[2].x).min(3.62)
+    let nd = ((far - xs) / 0.12).ceil()
+    for i in 0..nd.to_u64() {
+        let x0 = xs + (far - xs) * i.to_f64() / nd
+        let x1 = xs + (far - xs) * (i.to_f64() + 1.0) / nd
+        let xm = (x0 + x1) / 2.0
+        g.m("steel_cast")
+        g.box(xm, y2, -flap_aft_hh_lee(xm) - 0.0040, x1 - x0, 0.0036, 0.0085)
+        g.m("block_seam")
+        g.box(xm, y2 + 0.0052, -flap_aft_hh_lee(xm) - 0.0034, x1 - x0, 0.0036, 0.0085)
+    }
+    // round cover with its screws near the root, two hexagonal plugs near the slanted edge
+    let zc = -flap_aft_hh_lee(1.16)
+    g.m("steel_cast")
+    g.cyl(v3(1.16, 1.86, zc), v3(1.16, 1.86, zc - 0.012), 0.128, 0.122, 40)
+    g.m("black_block")
+    g.cyl(v3(1.16, 1.86, zc - 0.012), v3(1.16, 1.86, zc - 0.017), 0.108, 0.104, 40)
+    for k in 0..12u64 {
+        let a = k.to_f64() * TAU / 12.0
+        g.cyl(v3(1.16 + 0.115 * a.cos(), 1.86 + 0.115 * a.sin(), zc - 0.010), v3(1.16 + 0.115 * a.cos(), 1.86 + 0.115 * a.sin(), zc - 0.022), 0.013, 0.012, 6)
+    }
+    for q in [v2(2.05, 9.62), v2(1.62, 10.22)] {
+        let z = -flap_aft_hh_lee(q.x)
+        g.m("steel_cast")
+        g.cyl(v3(q.x, q.y, z), v3(q.x, q.y, z - 0.008), 0.092, 0.088, 6)
+        g.m("black_block")
+        g.cyl(v3(q.x, q.y, z - 0.008), v3(q.x, q.y, z - 0.026), 0.080, 0.074, 6)
+    }
     for i in 1..14u64 {
         let y = 0.06 + 0.806 * i.to_f64()
         let open = true
         for k in 0..4u64 { if (y - lk[k]).abs() < cu[k] / 2.0 + 0.03 { open = false } }
-        if open { g.box((xa + xb) / 2.0, y, flap_aft_root_z((xa + xb) / 2.0) - 0.0168, xb - xa - 0.01, 0.006, 0.004) }
+        if open { g.m("steel_cast"); g.box((xa + xb) / 2.0, y, flap_aft_root_z((xa + xb) / 2.0) - 0.0168, xb - xa - 0.01, 0.007, 0.004) }
     }
     let lo = flap_rim_end(rim, 1)
     let plate: Vec<V3> = [v3(x0, yb, flap_aft_h(x0))]
@@ -404,14 +461,23 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
     g.m("aft_black")
     g.poly_rev(plate)
     g.m("steel_cast")
-    g.box((xs + rim.p[0].x) / 2.0, yb + 0.005, -flap_aft_h(2.4) + 0.015, rim.p[0].x - xs, 0.02, 0.045)
-    let xf = 0.70
-    let xc = 0.55
+    // rolled lower edge of the sheets, it follows the taper of the flap
+    let tip = rim.p[0].x
+    g.tube([v3(xs, yb + 0.012, -flap_aft_hh_lee(xs) + 0.006), v3(tip, yb + 0.012, -flap_aft_hh_lee(tip) + 0.006)], 0.010, 8)
+    let xf = 0.82
     // from here on: the fairing at the root, which stays on the hull
     g.fixed = g.fs.len()
-    let root = [v2(-0.06, 0.02), v2(xc, 0.02), v2(xc, CAP_Z0 + 0.03), v2(-0.06, CAP_Z0 + 0.03)]
-    if skin { flap_planar_tiles(mut g, root, 1.0, flap_aft_fz) } else { flap_hex_tiles(mut g, root, 1.0, 12, 1.1, flap_aft_fz) }
-    flap_rect_column(mut g, xc, xf, 0.02, CAP_Z0 + 0.03, 1.0, 14, 0.24, FlapCellOpt { felt: 1.1 }, flap_aft_fz)
+    // tiled ramp from the hull up to the face of the flap, over the whole height of the root
+    let rx = flap_hull_x(1.27 - AFT_W)
+    let rz = 1.27 - AFT_W
+    let rl = hyp(xf - rx, rz - 0.362)
+    let rc = (xf - rx) / rl
+    let rs = (rz - 0.362) / rl
+    let keep2 = flap_push(mut g, basis(v3(rc, 0.0, -rs), v3(0.0, 1.0, 0.0), v3(rs, 0.0, rc), v3(xf, 0.0, 0.362)))
+    let root = [v2(-rl - 0.06, 0.02), v2(-0.15, 0.02), v2(-0.15, CAP_Z0 + 0.03), v2(-rl - 0.06, CAP_Z0 + 0.03)]
+    if skin { flap_planar_tiles(mut g, root, 1.0, flap_flat) } else { flap_hex_tiles(mut g, root, 1.0, 12, 1.1, flap_flat) }
+    flap_rect_column(mut g, -0.15, 0.0, 0.02, CAP_Z0 + 0.03, 1.0, 14, 0.24, FlapCellOpt { felt: 1.1 }, flap_flat)
+    flap_pop(mut g, keep2)
     g.mk("tile_felt", 0.8)
     g.box((xf + x0) / 2.0, 6.02, 0.362 + 0.024, x0 - xf + 0.004, 12.0, 0.006)
     g.shade(1.0)
@@ -422,8 +488,8 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
     for e in [v2(2.1, 1.3), v2(5.8, 1.9), v2(9.4, 0.8), v2(11.0, 1.2)] { g.box(xf + 0.035, e.x, 0.362 + 0.0405, 0.008, e.y, 0.003) }
     // inside of the root, between the bare hull and the hinge
     g.m("steel_cast")
-    g.patch(1, 1, false) { u, v => v3(0.50 - 0.52 * u, 0.02 + (CAP_Z0 + 0.10) * v, 0.05 + 0.11 * u) }
-    let cap: Vec<V3> = [v3(xf, 0.02, 0.392), v3(xf, 0.02, 0.05), v3(0.50, 0.02, 0.05), v3(-0.02, 0.02, 0.16), v3(-0.12, 0.02, 0.392)]
+    g.patch(1, 1, false) { u, v => v3(0.50 - 0.27 * u, 0.02 + (CAP_Z0 + 0.10) * v, 0.05 + 0.11 * u) }
+    let cap: Vec<V3> = [v3(xf, 0.02, 0.392), v3(xf, 0.02, 0.05), v3(0.50, 0.02, 0.05), v3(0.23, 0.02, 0.16), v3(rx, 0.02, rz)]
     g.poly(cap)
     // hinge tube: seen only through the gap, or when the flap is folded
     g.m("steel_cast")
@@ -451,14 +517,15 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
     g.cyl(v3(0.755, 0.05, 0.0), v3(0.755, -0.03, 0.0), 0.12, 0.12, 24)
     flap_cap(mut g)
     for y in lk {
-        let h0 = v3(-0.13, y, -1.16)
+        let hx = flap_hull_x(-1.16)
+        let h0 = v3(hx + 0.022, y, -1.16)
         let f0 = v3(0.58, y, -flap_aft_hh(0.78) - 0.07)
         // the upper two stand on the black insulation
         g.m(if y > 7.0 { "black_paint" } else { "steel_panel" })
-        g.cbox(-0.13, y, -1.16, 0.05, 0.46, 0.42, 0.01)
+        g.cbox(hx + 0.022, y, -1.16, 0.05, 0.46, 0.42, 0.01)
         for s in [-1.0f64, 1.0] {
             g.m(if y > 7.0 { "eng_dark" } else { "steel_cast" })
-            g.cbox(-0.06, y + s * 0.07, -1.17, 0.20, 0.03, 0.20, 0.012)
+            g.cbox(hx + 0.092, y + s * 0.07, -1.17, 0.20, 0.03, 0.20, 0.012)
             g.m("steel_cast")
             g.cbox(0.57, y + s * 0.085, -flap_aft_hh(0.78) - 0.03, 0.30, 0.03, 0.16, 0.012)
         }
@@ -484,7 +551,7 @@ pub fn aft_flap(mir: f64, skin: bool = true) -> Geo {
 // out of the gap under the round edge, along the wall and back in
             let z = -0.98 + k
             let x = flap_hull_x(z) + 0.09
-            g.pipe([v3(0.09, span.y - k, -0.02), v3(x, span.y - k, z), v3(x, span.x + k, z), v3(0.09, span.x + k, -0.02)], 0.034, 0.16, 14)
+            g.pipe([v3(AFT_IN + 0.06, span.y - k, -0.02), v3(x, span.y - k, z), v3(x, span.x + k, z), v3(AFT_IN + 0.06, span.x + k, -0.02)], 0.034, 0.16, 14)
         }
     }
     flap_pop(mut g, keep)

@@ -140,12 +140,18 @@ class Mat: # one material on its way to a function; numbers appear as {{i}} unti
             if a is None and b is None: return None
             return f"mix({a or '1.0'}, {b or '1.0'}, sat({s.inp(i, 'Factor', F)}))"
         return None
+    def below(s, i): # all shaders under a mix
+        q = [s.L[i, j][0] for j, w in enumerate(s.N[i]['in']) if w['t'] == 'SHADER' and (i, j) in s.L]; return q + [y for x in q if s.N[x]['type'].endswith('MixShader') for y in s.below(x)]
     def surface(s, i):
         t = s.N[i]['type'][10:]; pad = '    ' * s.ind
         if t == 'MixShader':
             sh = [s.L[i, j][0] for j, q in enumerate(s.N[i]['in']) if q['t'] == 'SHADER']; solid = [x for x in sh if s.N[x]['type'] != 'ShaderNodeBsdfTransparent']
             if len(solid) == 1: return s.surface(solid[0])
-            k = s.inp(i, 'Factor', F); memo = dict(s.memo); s.lines.append(f'{pad}if roll(c, {len(s.known)}) < {k} {{'); s.known[i] = 1; s.ind += 1; s.surface(sh[1]); s.ind -= 1; s.lines.append(pad + '} else {'); s.memo = dict(memo); s.ind += 1; s.surface(sh[0]); s.ind -= 1; s.lines.append(pad + '}'); s.memo = memo; return
+            k = s.inp(i, 'Factor', F); memo = dict(s.memo)
+            if not any(s.N[x]['type'].endswith('BsdfTranslucent') for x in s.below(i)): # both looks are mixed: drawing one of them by lot shows as grain where few samples share a look
+                j = len(s.known); s.known[i] = 1; s.lines += [f'{pad}let f{j} = sat({k})', f'{pad}if f{j} > 0.0 {{']; s.ind += 1; s.surface(sh[1]); s.ind -= 1; s.lines += [pad + '}', f'{pad}let o{j} = o', f'{pad}if f{j} < 1.0 {{']
+                s.memo = dict(memo); s.ind += 1; s.surface(sh[0]); s.ind -= 1; s.lines += [f'{pad}    o = two_looks(o, o{j}, f{j})', pad + '}']; s.memo = memo; return
+            s.lines.append(f'{pad}if roll(c, {len(s.known)}) < {k} {{'); s.known[i] = 1; s.ind += 1; s.surface(sh[1]); s.ind -= 1; s.lines.append(pad + '} else {'); s.memo = dict(memo); s.ind += 1; s.surface(sh[0]); s.ind -= 1; s.lines.append(pad + '}'); s.memo = memo; return
         if t == 'BsdfTranslucent': s.lines.append(f"{pad}o = Look {{ base: {s.inp(i, 'Color', V)}, rough: 1.0, metal: 0.0, n: c.n, spec: 0.0, glow: v3(0.0, 0.0, 0.0), through: 1.0 }}"); return
         if t != 'BsdfPrincipled': raise Unknown(t)
         b = s.inp(i, 'Base Color', V); r = s.inp(i, 'Roughness', F); m = s.inp(i, 'Metallic', F); nn = s.inp(i, 'Normal', V) if s.linked(i, 'Normal') else 'c.n'; sp = s.inp(i, 'Specular IOR Level', F)

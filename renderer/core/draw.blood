@@ -63,7 +63,22 @@ pub fn draw_air(px: u32, py: u32) {
 /// Lays an effect over what was drawn before.
 fn lay(i: u32, l: Four, front: f32) {
     let v = veil_at(i)
-    put_veil(i, Veil { r: v.r * l.w + l.x, g: v.g * l.w + l.y, b: v.b * l.w + l.z, tr: v.tr * l.w, tg: v.tg * l.w, tb: v.tb * l.w, front, pad: 0.0 })
+    put_veil(i, Veil { r: v.r * l.w + l.x, g: v.g * l.w + l.y, b: v.b * l.w + l.z, tr: v.tr * l.w, tg: v.tg * l.w, tb: v.tb * l.w, front, pad: v.pad })
+}
+/// The same for a cloud whose middle lies `deep` metres away: what was drawn before and lies nearer stays in front of it.
+pub fn lay_deep(i: u32, l: Four, front: f32, deep: f32) {
+    let v = veil_at(i)
+    if v.pad <= 0.0 { lay(i, l, front) } else {
+        let k = smoothstep(v.pad - 14.0, v.pad + 14.0, deep)
+        // spray in front of a bright cloud is lit by it
+        let o = 0.8 / max(1.0 - l.w, 0.02)
+        v = Veil { r: max(v.r, (1.0 - v.tr) * l.x * o * k), g: max(v.g, (1.0 - v.tg) * l.y * o * k), b: max(v.b, (1.0 - v.tb) * l.z * o * k), ..v }
+        put_veil(i, Veil {
+            r: mix(v.r * l.w + l.x, v.r + v.tr * l.x, k), g: mix(v.g * l.w + l.y, v.g + v.tg * l.y, k), b: mix(v.b * l.w + l.z, v.b + v.tb * l.z, k),
+            tr: v.tr * l.w, tg: v.tg * l.w, tb: v.tb * l.w, front, pad: v.pad,
+        })
+    }
+    if l.w < 0.98 && deep > 0.0 { let q = veil_at(i); put_veil(i, Veil { pad: if q.pad > 0.0 { min(q.pad, deep) } else { deep }, ..q }) }
 }
 pub fn draw_steam(px: u32, py: u32) {
     let e = view_at(0)
@@ -73,8 +88,9 @@ pub fn draw_steam(px: u32, py: u32) {
         let far = layer_far(at, c)
         if far > 0.0 {
             let front: f32 = 1.0
-            let l = steam(v3(e.ex, e.ey, e.ez), d, far, stagger(px, py), mut front)
-            lay(at * 3 + c, l, front)
+            let deep: f32 = 0.0
+            let l = steam(v3(e.ex, e.ey, e.ez), d, far, stagger(px, py), mut front, mut deep)
+            lay_deep(at * 3 + c, l, front, deep)
         }
     }
 }
@@ -266,7 +282,16 @@ fn exposed(u: f32, v: f32) -> simd<f32, 4> {
     let c = mix3(tap(false, u, v, shot().wide, shot().high), tap(true, u, v, shot().v0, shot().v1), min(k.bloom + dull, 0.5))
     let e = v2(u - 0.5, v - 0.5)
     c = camera(mul(c * k.tint, k.exposure * (1.0 - k.vignette * dot2(e, e) * 2.0) * (1.0 - x(k.fish) * 0.75 * smoothstep(0.62, 1.02, length2(v2(x2(e), y2(e) * 0.9)) * 1.45))))
-    v3(srgb(x(c)), srgb(y(c)), srgb(z(c)))
+    c = v3(srgb(x(c)), srgb(y(c)), srgb(z(c)))
+    // small onboard cameras: hard contrast, strong colours, shadows without any drawing
+    let h = x2(k.more)
+    if h > 0.0 {
+        let e_ = max3(c - all3(0.055 * h), all3(0.0))
+        c = mix3(c, e_ * e_ * (all3(3.0) - mul(e_, 2.0)), h)
+        let g_ = dot(c, v3(0.2126, 0.7152, 0.0722))
+        c = clamp3(all3(g_) + mul(c - all3(g_), 1.0 + 0.45 * h), all3(0.0), all3(1.0))
+    }
+    c
 }
 /// Lens and film (the rays already bend like in a wide lens, see `eye_ray`): glow around bright light (picture of `v0` by `v1`), exposure, curve and grain. Video cameras draw brightness finer than colour and sharpen the edges, wide lenses let the colours drift apart towards the corners.
 pub fn draw_film(px: u32, py: u32) {
@@ -298,7 +323,7 @@ pub fn draw_film(px: u32, py: u32) {
     // brightness a little soft, then with the halo of a sharpened edge; colour from a wider place
     let soft = mix(dot(mid, way), dot(near, way), 0.35)
     let edge = soft - dot(wide, way)
-    let y0 = soft + clamp(edge * 0.55, -0.07, 0.07)
+    let y0 = soft + clamp(edge * 0.35, -0.05, 0.05)
     let hue = mix3(mid, wide, 0.6)
     let c = hue + all3(y0 - dot(hue, way))
     let i = px.to_f32() + 0.5

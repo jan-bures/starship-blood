@@ -4,7 +4,7 @@ const no = (n, f) => Array.from({ length: n }, (_, i) => f(String(i + 1).padStar
 /* payload bay (web/geo/payload.blood): satellites, their distance in the stack, the two columns */
 export const BAY = { z0: 31.95, z1: 44.5, r: 4.40, slotZ: 34.92, h: .88, half: 54 }, SAT = { l: 6.04, w: 2.90, t: .30 }, PITCH = .56, COLX = 1.53, SATS = Array.from({ length: 24 }, (_, i) => 'Sat_' + String(i).padStart(2, '0'));
 /* nodes that keep their own transform in the film */
-export const MOVE = { booster: ['Grid_Fin_0', 'Grid_Fin_90', 'Grid_Fin_270', ...TVC(no(13, i => 'E' + i))], ship: ['Ship_ForwardFlap_A', 'Ship_ForwardFlap_B', 'Ship_AftFlap_A', 'Ship_AftFlap_B', ...TVC(['S1', 'S2', 'S3'])], boosterEngines: no(13, i => 'Raptor3_E' + i), shipEngines: ['SL0', 'SL1', 'SL2'], pad: ['Booster_QD_A', 'Booster_QD_B'], tower: ['Chopstick_Assembly', 'Chopstick_A', 'Chopstick_B', 'Landing_Beam_A', 'Landing_Beam_B', 'Hoist_Cables', 'Ship_QD_Arm'], bay: [...SATS, 'Bay_Door'], site: [] };
+export const MOVE = { booster: ['Grid_Fin_0', 'Grid_Fin_90', 'Grid_Fin_270', ...TVC(no(13, i => 'E' + i))], ship: ['Ship_ForwardFlap_A', 'Ship_ForwardFlap_B', 'Ship_AftFlap_A', 'Ship_AftFlap_B', ...TVC(['S1', 'S2', 'S3'])], boosterEngines: no(13, i => 'Raptor3_E' + i), shipEngines: ['SL0', 'SL1', 'SL2'], pad: ['Booster_QD_A', 'Booster_QD_B'], tower: ['Chopstick_Assembly', 'Chopstick_A', 'Chopstick_B', 'Landing_Beam_A', 'Landing_Beam_B', 'Hoist_Cables', 'Ship_QD_Arm', 'Ship_QD_Plate', 'Ship_QD_Cover'], bay: [...SATS, 'Bay_Door'], site: [] };
 /* only: names of the trees to read; bare: names and places without the meshes */
 export function readModel(buf, { only = null, bare = false } = {}) {
   const dv = new DataView(buf), td = new TextDecoder(); let o = 0;

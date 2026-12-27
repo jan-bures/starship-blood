@@ -20,7 +20,7 @@ pub fn axis_way(ro: simd<f32, 4>, rd: simd<f32, 4>) -> f32 {
     let p = sm().pa + mul(u, s)
     dot(p - ro, rd)
 }
-pub fn steam(cam: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32, mut Tf: f32) -> Four {
+pub fn steam(cam: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32, mut Tf: f32, mut deep: f32) -> Four {
     let ro = cam + air().o
     let b = crate(ro, rd, sm().lo, sm().lo + sm().sz)
     let t = max(x2(b), 0.0)
@@ -158,6 +158,7 @@ pub fn steam(cam: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32, mut Tf: f32) 
     }
     if tw > 0.001 {
         tm = tm / tw
+        deep = tm
         let At = all3(0.0)
         let A = march(air().height, air().up, rd, air().sun, 0.0, tm * 0.001, 4, 0.5, mut At)
         L = (L * At) + mul(A, 1.0 - Tr)

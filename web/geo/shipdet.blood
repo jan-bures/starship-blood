@@ -95,16 +95,52 @@ priv fn shipdet_near(a: f64, l: [V2]) -> bool {
 }
 
 /// Row of welded ribs at height zc, skipped near the raceways and other fittings.
+/// Stiffener folded from sheet: a hat with two flanges, cut off at a slant and open at both ends, held by a row of short welds on each side.
+/// x points out of the hull, y along it, z up; w is the width of the hat, d its height, h its length.
+priv fn shipdet_hat(mut g: Geo, w: f64, d: f64, h: f64) {
+    let t = 0.0030
+    let fl = 0.015
+    let half: [V2; 5] = [v2(0.0005, w / 2.0 + fl), v2(t, w / 2.0 + fl), v2(t, w / 2.0), v2(d * 0.84, w * 0.36), v2(d, w * 0.25)]
+    let hin: [V2; 3] = [v2(0.0005, w / 2.0 - t * 1.2), v2(d * 0.84 - t * 0.6, w * 0.36 - t), v2(d - t, w * 0.25 - t * 0.3)]
+    let po: Vec<V2> = []
+    for q in half { po.push(v2(q.x, -q.y)) }
+    for i in 0..5u64 { po.push(half[4 - i]) }
+    let pi: Vec<V2> = []
+    for q in hin { pi.push(v2(q.x, -q.y)) }
+    for i in 0..3u64 { pi.push(hin[2 - i]) }
+    let lo = -h / 2.0
+    let hi = h / 2.0
+    let cut = 0.75
+    g.m("steel_panel")
+    for i in 0..9u64 {
+        let a = po[i]
+        let b = po[i + 1]
+        g.poly([v3(a.x, a.y, lo + cut * a.x), v3(b.x, b.y, lo + cut * b.x), v3(b.x, b.y, hi - cut * b.x), v3(a.x, a.y, hi - cut * a.x)])
+    }
+    for i in 0..5u64 {
+        let a = po[i + 2]
+        let b = po[i + 3]
+        let c = pi[i]
+        let e = pi[i + 1]
+        g.m("steel_bright")
+        g.poly([v3(a.x, a.y, lo + cut * a.x), v3(c.x, c.y, lo + cut * c.x), v3(e.x, e.y, lo + cut * e.x), v3(b.x, b.y, lo + cut * b.x)])
+        g.poly([v3(b.x, b.y, hi - cut * b.x), v3(e.x, e.y, hi - cut * e.x), v3(c.x, c.y, hi - cut * c.x), v3(a.x, a.y, hi - cut * a.x)])
+        g.m("duct_dark")
+        g.poly([v3(c.x, c.y, hi - cut * c.x), v3(e.x, e.y, hi - cut * e.x), v3(e.x, e.y, lo + cut * e.x), v3(c.x, c.y, lo + cut * c.x)])
+    }
+    g.m("steel_cast")
+    let n = (h / 0.085).floor().max(1.0)
+    for i in 0..n.to_u64() {
+        let z = lo + h * (i.to_f64() + 0.5) / n
+        for s in [-1.0f64, 1.0] { g.cbox(t + 0.0006, s * (w / 2.0 + fl * 0.62), z, 0.0022, 0.0075, 0.026, 0.0009) }
+    }
+}
 priv fn shipdet_ribs(mut g: Geo, zc: f64, h: f64, step: f64, a0: f64, a1: f64, w: f64, d: f64, skip: [V2]) {
     let a = a0
     while a <= a1 {
         if !shipdet_near(a, skip) {
             g.m("steel_panel")
-            g.with(radial(SR, a, zc)) { k =>
-                k.cbox(d / 2.0, 0.0, 0.0, d, w, h, 0.009)
-                k.m("dark_hole")
-                k.box(0.002, w * 1.3, 0.0, 0.005, 0.012, h * 0.8)
-            }
+            g.with(radial(SR, a, zc)) { k => shipdet_hat(mut k, w, d, h) }
         }
         a += step
     }
@@ -133,15 +169,18 @@ priv fn shipdet_bar(mut g: Geo, a: f64, z0: f64, p: V2, q: V2, t: f64) {
 
 /// Louvre slot of an engine-section vent, built in a radial frame.
 priv fn shipdet_slot1(mut g: Geo, a: f64, z: f64, h: f64, w: f64) {
-    g.m("steel_cast")
     g.with(radial(SR, a, z)) { k =>
-        for y in [-1.0f64, 1.0] {
-            k.cbox(0.006, y * (w / 2.0 + 0.008), 0.0, 0.014, 0.012, h + 0.03, 0.003)
+        // slot with round ends, a narrow flat edge round it
+        for e in 0..2u64 {
+            let r = w / 2.0 + (if e == 0 { 0.005 } else { 0.0 })
+            let q: Vec<V3> = []
+            for i in 0..18u64 {
+                let th = (if i < 9 { i.to_f64() } else { i.to_f64() - 1.0 }) * PI / 8.0
+                q.push(v3(0.0012 + 0.0008 * e.to_f64(), r * th.cos(), (if i < 9 { 1.0 } else { -1.0 }) * (h - w) / 2.0 + r * th.sin()))
+            }
+            k.m(if e == 0 { "steel_cast" } else { "dark_hole" })
+            k.poly(q)
         }
-        k.cbox(0.006, 0.0, h / 2.0 + 0.01, 0.014, w + 0.02, 0.012, 0.003)
-        k.cbox(0.006, 0.0, -h / 2.0 - 0.01, 0.014, w + 0.02, 0.012, 0.003)
-        k.m("dark_hole")
-        k.box(0.003, 0.0, 0.0, 0.004, w, h)
     }
 }
 
@@ -349,9 +388,9 @@ pub fn ship_details() -> Geo {
     shipdet_ribs(mut g, 31.64, 0.80, 2.4, 115.0, 245.0, 0.058, 0.024, rw)
     shipdet_ribs(mut g, 22.40, 0.40, 2.2, 106.0, 254.0, 0.05, 0.02, midr)
     shipdet_ribs(mut g, 22.06, 0.15, 2.2, 107.0, 253.0, 0.05, 0.018, midr)
-    shipdet_ribs(mut g, 5.485, 0.83, 1.75, 106.0, 254.0, 0.046, 0.024, lowr)
+    shipdet_ribs(mut g, 5.43, 0.94, 1.5, 106.0, 254.0, 0.050, 0.040, lowr)
     shipdet_ribs(mut g, 1.88, 0.14, 1.2, 100.0, 260.0, 0.055, 0.016, [v2(153.5, 1.2), v2(206.5, 1.2)])
-    for z in [4.99f64, 4.22, 3.91, 5.98, 32.10, 31.18] {
+    for z in [4.99f64, 4.26, 4.19, 3.91, 5.98, 32.10, 31.18] {
         let lo = z < 6.5
         let e = if lo { 102.0 } else { 105.0 }
         let segs: [[f64; 2]; 3] = [
@@ -364,13 +403,14 @@ pub fn ship_details() -> Geo {
             let a1 = seg[1]
             if z < 4.6 && a0 > 160.0 && a1 < 200.0 { continue }
             let p: Vec<V3> = []
-            let n = ((a1 - a0) / 2.0).ceil()
+            let n = ((a1 - a0) / 0.6).ceil()
             for i in 0..=n.to_u64() {
                 let t = i.to_f64() / n
-                p.push(cylp(SR + 0.012, a0 + (a1 - a0) * t, z))
+                p.push(cylp(SR + 0.0005, a0 + (a1 - a0) * t, z))
             }
-            g.m("steel_cast")
-            g.tube(p, if z > 4.1 && z < 4.3 { 0.02 } else { 0.012 }, 6)
+            // weld beads: hardly standing out of the wall
+            g.m(if z > 4.1 && z < 4.3 { "dark_hole" } else { "steel_cast" })
+            g.tube(p, if z > 4.1 && z < 4.3 { 0.0040 } else { 0.0045 }, 8)
         }
     }
     let no_s: [V2; 3] = [v2(180.0 - SHIPDET_RW, 7.4), v2(180.0 + SHIPDET_RW, 7.4), v2(180.0, 9.8)]
@@ -380,6 +420,21 @@ pub fn ship_details() -> Geo {
             shipdet_slot1(mut g, a, 4.57, 0.55, 0.048)
         }
         a += 3.75
+    }
+    // clips over the seam below the slots, tinted by their welds
+    a = 106.2
+    while a <= 253.8f64 {
+        if !shipdet_near(a, no_s) {
+            g.with(radial(SR, a, 3.915)) { k =>
+                k.m("seam_rust")
+                k.cbox(0.0035, 0.0, 0.0, 0.005, 0.050, 0.046, 0.0016)
+                k.m("rail_rust")
+                k.cbox(0.0100, 0.0, 0.0, 0.012, 0.030, 0.017, 0.003)
+                k.m("steel_cast")
+                for y in [-0.018f64, 0.018] { k.cyl(v3(0.004, y, 0.014), v3(0.0095, y, 0.014), 0.0048, 0.0042, 6) }
+            }
+        }
+        a += 1.55
     }
     a = 107.0
     while a <= 253.0f64 {

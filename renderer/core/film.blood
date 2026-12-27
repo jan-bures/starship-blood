@@ -27,8 +27,21 @@ pub fn agx(light: simd<f32, 4>, more: f32, contrast: f32) -> simd<f32, 4> {
 }
 /// The curve of a video camera (after Narkowicz): bright light really gets white and colours stay clean, as in broadcasts and phone videos. A little of every colour spills into the others.
 pub fn camera(light: simd<f32, 4>) -> simd<f32, 4> {
-    let c = mul(max3(light, all3(0.0)), 0.85)
-    c = mix3(c, all3((x(c) + y(c) + z(c)) / 3.0), 0.06)
-    clamp3((c * (mul(c, 2.51) + all3(0.03))) / (c * (mul(c, 2.43) + all3(0.59)) + all3(0.14)), all3(0.0), all3(1.0))
+    let c = mul(min3(max3(light, all3(0.0)), all3(1e4)), 0.77)
+    c = mix3(c, all3((x(c) + y(c) + z(c)) / 3.0), 0.04)
+    // each colour through the curve on its own turns a bright blue sky teal; brightness alone keeps the hue but never burns out: a sensor lies between
+    let l = max(dot(c, v3(0.2126, 0.7152, 0.0722)), 1e-6)
+    let own = curve(c)
+    let hue = mul(c, x(curve(all3(l))) / l)
+    let over = max(x(hue), max(y(hue), z(hue)))
+    let grey = dot(hue, v3(0.2126, 0.7152, 0.0722))
+    let k = if over > 0.96 { sat((0.96 - grey) / max(over - grey, 1e-4)) } else { 1.0 }
+    // fire goes to yellow and white like in a real sensor, only cool light keeps its hue
+    let cool = 0.65 * sat((z(c) - x(c)) / max(z(c), 1e-5) * 2.5)
+    clamp3(mix3(own, all3(grey) + mul(hue - all3(grey), k), cool), all3(0.0), all3(1.0))
+}
+/// Light to picture: a soft shoulder, and a foot that keeps shadows open like a video camera does.
+fn curve(c: simd<f32, 4>) -> simd<f32, 4> {
+    min3((c * (mul(c, 2.51) + all3(0.075))) / (c * (mul(c, 2.50) + all3(0.60)) + all3(0.14)), all3(1.0))
 }
 @inline pub fn srgb(a: f32) -> f32 { if a < 0.0031308 { 12.92 * a } else { 1.055 * pow(a, 1.0 / 2.4) - 0.055 } }

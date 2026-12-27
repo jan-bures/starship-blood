@@ -144,7 +144,7 @@ pub fn Effects.set(mut e: Effects, mut s: Stage, i: u64) needs { std.Unsafe, std
     let key = ""
     for p in ps { for n in p.names { key.push(n); key.push(" "); if p.kind == 0 && n != "" { files.push(std.sys.Fs.read("${e.sim}/$n.gz")?) } } }
     let flames: Vec<Vec<u8>> = []
-    for p in ps { for n in p.names { if p.kind == 2 && n != "" { flames.push(std.sys.Fs.read("${e.sim}/$n.gz")?) } } }
+    for p in ps { for n in p.names { if (p.kind == 1 || p.kind == 2) && n != "" { flames.push(std.sys.Fs.read("${e.sim}/$n.gz")?) } } }
     let clouds = std.tasks.par_map_dynamic(files, 1, { z => cloud(z) })
     let fires = std.tasks.par_map_dynamic(flames, 1, { z => plain(z) })
     e.read_ms = (std.perf.now_ns() - t0).to_f64() / 1e6
@@ -176,15 +176,17 @@ pub fn Effects.set(mut e: Effects, mut s: Stage, i: u64) needs { std.Unsafe, std
             fill.push((p.slot + 2, at + (64 + m + coarse + 3) / 4 * 4 - 64))
             at += (q.len() + 15) / 16 * 16
         }
-        if p.kind == 2 {
+        if p.kind == 1 || p.kind == 2 {
             for k in 0..4u64 {
                 if p.names[k] == "" { continue }
                 let q: [u8] = fires[r]
                 r += 1
                 if q.len() < 64 { fail vk.Error { what: "a flame can't be read: ${p.names[k]}", code: 0 } }
-                s.d.solid(p.slot + k.to_u32(), head(q, 0), head(q, 1), head(q, 2), 37, false)?
+                // the gas between the stages has a place of its own
+                let to: u32 = if p.kind == 1 { if p.names[k].starts_with("flame") { 33 } else { 32 } } else { p.slot + k.to_u32() }
+                s.d.solid(to, head(q, 0), head(q, 1), head(q, 2), 37, false)?
                 let _ = vk.Sys.put8(e.send.map + at, q[64..q.len()], q.len() - 64)
-                fill.push((p.slot + k.to_u32(), at))
+                fill.push((to, at))
                 at += (q.len() + 15) / 16 * 16
             }
         }

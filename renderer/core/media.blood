@@ -58,6 +58,9 @@ pub struct Plume {
     pub vap: Four // uVap
     pub spl: Four // uSpl
     pub wa: Four // uWa
+    pub cl: Four // uCl
+    pub web: Four // uWeb
+    pub wd: simd<f32, 4> // uWd
     pub thru: f32 // uThru
     pub vz: simd<f32, 2> // uVz
     pub gs: Four // uGs
@@ -74,7 +77,7 @@ pub struct Plume {
     pub eh: [Four; 33] // uEh
 }
 //! at pc.F.v[0].part
-pub fn pl() -> Plume { Plume { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), ig: four(0.0, 0.0, 0.0, 0.0), af: four(0.0, 0.0, 0.0, 0.0), io: all2(0.0), ao: all2(0.0), ic: 0.0, ak: 0.0, len: 0.0, sp: 0.0, tt: 0.0, rich: 0.0, gain: 0.0, p: 0.0, flow: 0.0, alt: 0.0, wob: 0.0, tur: 0.0, tl: 0.0, hz: 0.0, new: 0.0, box: all3(0.0), fd: all3(0.0), sl: all3(0.0), far: four(0.0, 0.0, 0.0, 0.0), hs: four(0.0, 0.0, 0.0, 0.0), vap: four(0.0, 0.0, 0.0, 0.0), spl: four(0.0, 0.0, 0.0, 0.0), wa: four(0.0, 0.0, 0.0, 0.0), thru: 0.0, vz: all2(0.0), gs: four(0.0, 0.0, 0.0, 0.0), ga: all3(0.0), gw: all3(0.0), gt: 0.0, cel: 0.0, shr: 0.0, exg: 0.0, exs: 0.0, en: [four(0.0, 0.0, 0.0, 0.0); 33], ed: [four(0.0, 0.0, 0.0, 0.0); 33], eg: [four(0.0, 0.0, 0.0, 0.0); 33], eh: [four(0.0, 0.0, 0.0, 0.0); 33] } }
+pub fn pl() -> Plume { Plume { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), ig: four(0.0, 0.0, 0.0, 0.0), af: four(0.0, 0.0, 0.0, 0.0), io: all2(0.0), ao: all2(0.0), ic: 0.0, ak: 0.0, len: 0.0, sp: 0.0, tt: 0.0, rich: 0.0, gain: 0.0, p: 0.0, flow: 0.0, alt: 0.0, wob: 0.0, tur: 0.0, tl: 0.0, hz: 0.0, new: 0.0, box: all3(0.0), fd: all3(0.0), sl: all3(0.0), far: four(0.0, 0.0, 0.0, 0.0), hs: four(0.0, 0.0, 0.0, 0.0), vap: four(0.0, 0.0, 0.0, 0.0), spl: four(0.0, 0.0, 0.0, 0.0), wa: four(0.0, 0.0, 0.0, 0.0), cl: four(0.0, 0.0, 0.0, 0.0), web: four(0.0, 0.0, 0.0, 0.0), wd: all3(0.0), thru: 0.0, vz: all2(0.0), gs: four(0.0, 0.0, 0.0, 0.0), ga: all3(0.0), gw: all3(0.0), gt: 0.0, cel: 0.0, shr: 0.0, exg: 0.0, exs: 0.0, en: [four(0.0, 0.0, 0.0, 0.0); 33], ed: [four(0.0, 0.0, 0.0, 0.0); 33], eg: [four(0.0, 0.0, 0.0, 0.0); 33], eh: [four(0.0, 0.0, 0.0, 0.0); 33] } }
 pub struct Flow {
     pub mx: Four // uMx
     pub my: Four // uMy

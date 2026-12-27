@@ -160,6 +160,8 @@ pub fn net_mean(px: u32, py: u32) {
             all += k
         }
     } }
+    // where the network has lost its way (points brighter than its numbers can say) the pixel stays as it is
+    if !(all > 1e-4) { let c = open4(two_at(at * 2)); let d = open4(two_at(at * 2 + 1)); s = c; t = d; all = 1.0 }
     let g = 1.0 / (all + 1e-6)
     put_half(at * 2, shut4(four(s.x * g, s.y * g, s.z * g, s.w * g)))
     put_half(at * 2 + 1, shut4(four(t.x * g, t.y * g, t.z * g, 0.0)))
@@ -189,6 +191,7 @@ pub fn net_last(px: u32, py: u32) {
             all += e
         }
     }
+    if !(all > 1e-4) { let c = open4(two_at(at * 2)); let d = open4(two_at(at * 2 + 1)); s = c; t = d; all = 1.0 }
     let g = 1.0 / all
     put_half(at * 2, shut4(four(s.x * g, s.y * g, s.z * g, s.w * g)))
     put_half(at * 2 + 1, shut4(four(t.x * g, t.y * g, t.z * g, 0.0)))
@@ -203,8 +206,10 @@ pub fn net_done(px: u32, py: u32) {
     let d = open4(two_at(at * 2 + 1))
     let a = paint_of(m, n)
     let k = logit(told(at, 10))
+    if !(k >= 0.0) { k = 0.0 }
     let g = k / (c.w + 1e-4)
     let kp = logit(told(at, 11))
+    if !(kp >= 0.0) { kp = 0.0 }
     let e = 1.0 / shot().limit
     put_four(at, four((c.x * x(a) * g + d.x * (1.0 - k)) * e, (c.y * y(a) * g + d.y * (1.0 - k)) * e, (c.z * z(a) * g + d.z * (1.0 - k)) * e, clamp(c.w * kp + p * (1.0 - kp), 0.0, 1.0)))
 }

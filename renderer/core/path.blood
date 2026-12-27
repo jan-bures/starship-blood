@@ -327,7 +327,8 @@ pub fn render(px: u32, py: u32) {
                 let near: u32 = if depth == 0 { 2 } else { if spread < 0.01 { 1 } else { 0 } }
                 let old = none
                 let calm = none
-                let mirror = false
+                let lean = none
+                let round = false
                 if depth == 0 && shot().hold > 1 {
                     let m = tri(body_at(h.body, now).first + h.prim).m
                     let rough = none
@@ -335,12 +336,16 @@ pub fn render(px: u32, py: u32) {
                         let c = paint[(i + s / split) % PAINTS]
                         if c.m == m { if near == 2 { old = c; near = 3 }; if c.fine { rough = c } else { calm = c } }
                     }
-                    // fine bumps lean one way as often as the other: every second sample takes them reversed, so that their scatter cancels and only their shade remains
-                    if near == 3 && rough.m == m && calm.m == m { old.n = rough.n; mirror = s / split / PAINTS % 2 == 1 }
+                    // bumps finer than the pixel lean to all sides: every sample turns their slope another way round, so that a few points spread the light as evenly as many
+                    if near == 3 && rough.m == m && calm.m == m { lean = rough; round = true }
                 }
                 q = spot(h, d, wide, now, dice, near)
                 if near == 3 { q = painted(q, old) }
-                if mirror { let c = normalize(q.f + calm.n); q.n = mul(c, 2.0 * dot(c, q.n)) - q.n }
+                if round {
+                    let e = lean.n - calm.n
+                    let a = TAU * fract((s / split).to_f32() * 0.61803399 + unit(hash2(seed, 91)))
+                    q.n = normalize(q.f + calm.n + mul(e, cos(a)) + mul(cross(q.f, e), sin(a)) + mul(q.f, dot(q.f, e) * (1.0 - cos(a))))
+                }
                 hit = true
                 if depth == 0 { q0 = q; d0 = d; w0 = wide }
             }
@@ -408,6 +413,9 @@ pub fn render(px: u32, py: u32) {
             }
         }
         if fresh {
+            // a number that got out of hand must not swallow all other samples of the pixel
+            let most = top(own)
+            if !(most < 3000.0) { own = if most < 1e30 { mul(own, 3000.0 / most) } else { v3(0.0, 0.0, 0.0) } }
             light = light + own
             if slot == 0 { la.r += x(own); la.g += y(own); la.b += z(own) }
             if slot == 1 { lb.r += x(own); lb.g += y(own); lb.b += z(own) }

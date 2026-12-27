@@ -33,7 +33,7 @@ priv fn pay_smooth(p: [V3], n: u64) -> Vec<V3> {
 }
 priv fn pay_wire(mut g: Geo, mat: str, q: [V3], rad: f64, n: u64) {
     g.m(mat)
-    g.tube(pay_smooth(q, 7), rad, n)
+    g.tube(pay_smooth(q, 14), rad, n)
 }
 priv fn pay_pick(mut r: Rng, a: f64, b: f64) -> f64 { a + (b - a) * r.next() }
 
@@ -54,6 +54,42 @@ priv fn pay_rbox(mut h: Geo, a: f64, b: f64, z0: f64, z1: f64, rc: f64, rr: f64,
     h.m("sat_black")
     h.patch(n, ls.len() - 1, false) { u, v => o[jround(v * (ls.len() - 1).to_f64()).to_u64()][jround(u * n.to_f64()).to_u64() % n] }
     h.poly(o[o.len() - 1])
+}
+/// What makes a plain housing of `a` by `b` by `c` (middle at 0) a piece of equipment: a lid with screws on every side, seams closed with golden tape, a label, a plug with its cable.
+priv fn pay_dress(mut h: Geo, mut r: Rng, a: f64, b: f64, c: f64) {
+    for i in 0..4u64 {
+        let f = i % 2 == 0
+        let far = if f { a / 2.0 } else { b / 2.0 }
+        let w = if f { b } else { a }
+        h.with(rz(i.to_f64() * 90.0).mul(mt(far, 0.0, 0.0))) { s =>
+            // lid and its screws
+            s.m("sat_dark")
+            s.cbox(0.0015, 0.0, 0.0, 0.005, w * 0.66, c * 0.58, 0.0015)
+            s.m("steel_bright")
+            for u in [-1.0f64, 0.0, 1.0] {
+                for v in [-1.0f64, 1.0] {
+                    s.cyl(v3(0.003, u * w * 0.29, v * c * 0.25), v3(0.0068, u * w * 0.29, v * c * 0.25), 0.0042, 0.0038, 6)
+                    s.cyl(v3(0.003, u * w * 0.29, v * c * 0.25), v3(0.0046, u * w * 0.29, v * c * 0.25), 0.0068, 0.0068, 16)
+                }
+            }
+            // tape over the seams of the foil
+            s.m("sat_frame")
+            for u in [-1.0f64, 1.0] { s.cbox(0.0005, u * w * 0.41, 0.0, 0.0022, 0.016, c * 0.84, 0.0008) }
+            s.cbox(0.0006, w * 0.03, c * 0.38, 0.0022, w * 0.78, 0.014, 0.0008)
+            // label with lines of print
+            s.m("white_paint")
+            let y = (if r.next() < 0.5 { -1.0 } else { 1.0 }) * w * 0.12
+            s.cbox(0.0046, y, c * 0.10, 0.0014, w * 0.26, c * 0.17, 0.0004)
+            s.m("black_paint")
+            for k in 0..4u64 { s.cbox(0.0055, y - w * pay_pick(mut r, 0.0, 0.03), c * (0.155 - 0.035 * k.to_f64()), 0.0006, w * pay_pick(mut r, 0.12, 0.21), c * 0.013, 0.0001) }
+            // plug and cable down to the deck
+            let q = -y * 1.3
+            s.m("steel_bright")
+            s.cyl(v3(0.002, q, -c * 0.12), v3(0.020, q, -c * 0.12), 0.0125, 0.0125, 18)
+            s.cyl(v3(0.020, q, -c * 0.12), v3(0.034, q, -c * 0.12), 0.0105, 0.0075, 18)
+            pay_wire(mut s, "steel_braid", [v3(0.030, q, -c * 0.12), v3(0.060, q + 0.006, -c * 0.14), v3(0.066, q + 0.02, -c * 0.32), v3(0.040, q + 0.05, -c * 0.52)], 0.0052, 8)
+        }
+    }
 }
 /// Ribbed wheel lying along y.
 priv fn pay_ribbed(mut g: Geo, p: V3, l: f64, rad: f64, mat: str) {
@@ -186,6 +222,21 @@ priv fn pay_antenna(mut g: Geo, mut r: Rng, x1: f64, hw: f64, zt: f64) {
     g.m("sat_line")
     for i in 1..60u64 { g.box(-x1 + 2.0 * x1 * i.to_f64() / 60.0, 0.0, zp + 0.0104, 0.0035, 2.0 * y1 - 0.02, 0.0006) }
     for i in 1..19u64 { g.box(0.0, -y1 + 2.0 * y1 * i.to_f64() / 19.0, zp + 0.0104, 2.0 * x1 - 0.06, 0.0035, 0.0006) }
+    // the small patches of the antenna
+    let (nx, ny) = (240u64, 76u64)
+    for i in 1..nx { if i % 4 != 0 { g.box(-x1 + 2.0 * x1 * i.to_f64() / nx.to_f64(), 0.0, zp + 0.0102, 0.0011, 2.0 * y1 - 0.02, 0.0004) } }
+    for i in 1..ny { if i % 4 != 0 { g.box(0.0, -y1 + 2.0 * y1 * i.to_f64() / ny.to_f64(), zp + 0.0102, 2.0 * x1 - 0.06, 0.0011, 0.0004) } }
+    // both ends: a plate with screws, marks for the crane and a number
+    for s in [-1.0f64, 1.0] {
+        g.m("steel_bright")
+        for i in 0..34u64 { let y = -hw + 0.10 + (w - 0.20) * i.to_f64() / 33.0; g.cyl(v3(s * (x1 - 0.045), y, zp + 0.010), v3(s * (x1 - 0.045), y, zp + 0.0145), 0.0062, 0.0056, 6) }
+        for v in [-1.0f64, 1.0] { for i in 0..48u64 { let x = -x1 + 0.08 + (2.0 * x1 - 0.16) * i.to_f64() / 47.0; g.cyl(v3(x, v * (y1 + 0.030), zp + 0.010), v3(x, v * (y1 + 0.030), zp + 0.0135), 0.0052, 0.0047, 6) } }
+        g.m("white_paint")
+        g.box(s * (x1 - 0.16), 0.30, zp + 0.0103, 0.045, 0.12, 0.0005)
+        g.box(s * (x1 - 0.16), -0.52, zp + 0.0103, 0.03, 0.03, 0.0005)
+        g.m("black_paint")
+        for k in 0..4u64 { g.box(s * (x1 - 0.148 - 0.009 * k.to_f64()), 0.30 - 0.004 * k.to_f64(), zp + 0.0107, 0.003, 0.09 - 0.014 * (k % 3).to_f64(), 0.0003) }
+    }
     g.m("black_paint")
     for i in 1..3u64 { g.box(xs[i], 0.0, zp + 0.009, 0.020, w - 0.14, 0.004) }
     g.box(0.0, 0.0, zp + 0.009, 2.0 * x1 - 0.06, 0.010, 0.004)
@@ -244,7 +295,32 @@ priv fn pay_end(mut g: Geo, mut r: Rng, e: f64, q: f64, hw: f64) {
         g.m(sorts[i % 5])
         g.cbox(q + e * (0.425 + b / 2.0), y, z, b, a, pay_pick(mut r, 0.05, 0.10), 0.008)
     }
-    pay_camera(mut g, e, q)
+    pay_camera(mut g, mut r, e, q)
+    // deck of the end: bare milled metal with pockets and screws; a loom of cables runs over it, bound with white tape and held by glued feet
+    g.m("sat_deck")
+    g.cbox(q + e * 0.17, 0.0, 0.022, 0.34, w - 0.36, 0.010, 0.002)
+    g.cbox(q - e * 0.055, 0.0, 0.079, 0.10, w - 0.12, 0.006, 0.002)
+    g.m("sat_dark")
+    for i in 0..22u64 { let y = -hw + 0.24 + (w - 0.48) * i.to_f64() / 21.0; g.cbox(q + e * 0.315, y, 0.0275, 0.030, 0.050, 0.0016, 0.0005) }
+    g.m("steel_bright")
+    for i in 0..44u64 { let y = -hw + 0.12 + (w - 0.24) * i.to_f64() / 43.0; g.cyl(v3(q - e * 0.085, y, 0.082), v3(q - e * 0.085, y, 0.0868), 0.0055, 0.005, 6); g.cyl(v3(q - e * 0.022, y, 0.082), v3(q - e * 0.022, y, 0.0868), 0.0055, 0.005, 6) }
+    let loom: [V3; 8] = [v3(-0.03, -1.10, 0.10), v3(0.04, -0.82, 0.115), v3(0.02, -0.52, 0.110), v3(0.07, -0.22, 0.125), v3(0.02, 0.06, 0.112), v3(0.05, 0.36, 0.120), v3(0.01, 0.66, 0.112), v3(-0.02, 1.0, 0.10)]
+    for k in 0..7u64 {
+        let t = k.to_f64() * 51.4 * D2R
+        let c = if k == 6 { 0.0 } else { 0.0125 }
+        let way: Vec<V3> = []
+        for i in 0..8u64 { let p = loom[i]; let u = t + i.to_f64() * 0.55; way.push(pay_o(e, q, p.x + c * u.cos() + pay_pick(mut r, -0.002, 0.002), p.y, p.z + c * u.sin())) }
+        pay_wire(mut g, if k == 3 { "steel_braid" } else { "hose_black" }, way, 0.0058, 10)
+    }
+    for i in 1..7u64 {
+        let p = loom[i]
+        g.m("white_paint")
+        g.cyl(pay_o(e, q, p.x - 0.001, p.y - 0.016, p.z), pay_o(e, q, p.x + 0.001, p.y + 0.016, p.z), 0.0205, 0.0205, 20)
+        g.m("hose_black")
+        g.cbox(q + e * p.x, p.y + 0.045, 0.092, 0.034, 0.034, 0.012, 0.003)
+        g.cyl(pay_o(e, q, p.x, p.y + 0.0425, p.z), pay_o(e, q, p.x, p.y + 0.0475, p.z), 0.0212, 0.0212, 20)
+        g.cbox(q + e * (p.x + 0.004), p.y + 0.045, p.z + 0.024, 0.009, 0.007, 0.010, 0.001)
+    }
     g.m("sat_dark")
     for i in 0..15u64 { g.cbox(q + e * 0.20, -hw + 0.24 + i.to_f64() * (w - 0.48) / 14.0, 0.034, 0.38, 0.022, 0.030, 0.003) }
     for t in [v3(-0.98, 0.10, 0.15), v3(-0.98, 0.10, 0.345), v3(0.92, 0.10, 0.15), v3(0.92, 0.10, 0.345)] {
@@ -259,8 +335,9 @@ priv fn pay_end(mut g: Geo, mut r: Rng, e: f64, q: f64, hw: f64) {
         let a = t[2]
         let b = t[3]
         let c = t[4]
-        g.m("black_paint")
+        g.m("sat_wrap")
         g.cbox(q + e * d, y, 0.025 + c / 2.0, a, b, c, 0.012)
+        g.with(mt(q + e * d, y, 0.03 + c / 2.0)) { s => pay_dress(mut s, mut r, a, b, c * 0.9) }
         g.m("steel_bright")
         for u in [-1.0f64, 1.0] {
             for v in [-1.0f64, 1.0] { g.cyl(v3(q + e * d + u * a * 0.42, y + v * b * 0.42, 0.025 + c), v3(q + e * d + u * a * 0.42, y + v * b * 0.42, 0.033 + c), 0.010, 0.009, 6) }
@@ -270,8 +347,9 @@ priv fn pay_end(mut g: Geo, mut r: Rng, e: f64, q: f64, hw: f64) {
     }
     // laser terminal: housing with a round window that looks along the orbit
     g.with(mt(q + e * 0.22, if e > 0.0 { 0.20 } else { -0.90 }, 0.235).mul(rz(e * 25.0))) { h =>
-        h.m("black_block")
+        h.m("sat_wrap")
         h.cbox(0.0, 0.0, 0.05, 0.26, 0.24, 0.19, 0.045)
+        h.with(mt(0.0, 0.0, 0.05)) { s => pay_dress(mut s, mut r, 0.26, 0.24, 0.13) }
         h.m("steel_bright")
         h.cyl(v3(e * 0.125, 0.0, 0.06), v3(e * 0.150, 0.0, 0.06), 0.074, 0.070, 36)
         h.m("dark_panel")
@@ -296,7 +374,7 @@ priv fn pay_end(mut g: Geo, mut r: Rng, e: f64, q: f64, hw: f64) {
     g.cbox(q + e * 0.385, -0.144, 0.030, 0.036, 0.42, 0.014, 0.003)
     for k in 0..7u64 {
         let i = k.to_f64()
-        pay_wire(mut g, "hose_black", [pay_o(e, q, 0.38, -0.30 + i * 0.052, 0.088), pay_o(e, q, 0.33, -0.27 + i * 0.046, 0.15), pay_o(e, q, 0.24, -0.20 + i * 0.03, 0.17 + 0.006 * i), pay_o(e, q, 0.12, -0.14 + i * 0.02, 0.10), pay_o(e, q, 0.02, -0.1 + i * 0.02, 0.06)], 0.0065, 6)
+        pay_wire(mut g, "hose_black", [pay_o(e, q, 0.38, -0.30 + i * 0.052, 0.088), pay_o(e, q, 0.33, -0.27 + i * 0.046, 0.15), pay_o(e, q, 0.24, -0.20 + i * 0.03, 0.17 + 0.006 * i), pay_o(e, q, 0.12, -0.14 + i * 0.02, 0.10), pay_o(e, q, 0.02, -0.1 + i * 0.02, 0.06)], 0.0065, 14)
     }
     pay_wire(mut g, "cable_white", [pay_o(e, q, 0.05, -1.25, 0.04), pay_o(e, q, 0.12, -1.12, 0.12), pay_o(e, q, 0.24, -0.76, 0.20), pay_o(e, q, 0.36, -0.62, 0.13), pay_o(e, q, 0.37, -0.44, 0.07)], 0.015, 10)
     pay_wire(mut g, "cable_white", [pay_o(e, q, 0.04, 0.54, 0.05), pay_o(e, q, 0.18, 0.62, 0.20), pay_o(e, q, 0.30, 0.70, 0.24), pay_o(e, q, 0.40, 0.68, 0.10), pay_o(e, q, 0.41, 0.60, 0.0)], 0.013, 10)
@@ -340,9 +418,29 @@ priv fn pay_end(mut g: Geo, mut r: Rng, e: f64, q: f64, hw: f64) {
     for y in [-0.72f64, -0.58, 0.60] { g.cyl(pay_o(e, q, 0.40, y, -0.05), pay_o(e, q, 0.455, y, -0.05), 0.030, 0.042, 20, Cyl { cap1: false }) }
 }
 /// Camera housing with a round window and its hinge.
-priv fn pay_camera(mut g: Geo, e: f64, q: f64) {
+priv fn pay_camera(mut g: Geo, mut r: Rng, e: f64, q: f64) {
     g.with(mt(q + e * 0.305, if e > 0.0 { -0.60 } else { -0.30 }, 0.285)) { h =>
         pay_rbox(mut h, 0.24, 0.29, -0.125, 0.135, 0.055, 0.045, 0.026)
+        // moulded shell: a lip round its foot, a bead at half height, ribs inside of the lip, sunk screws
+        h.m("sat_black")
+        for l in [v3(0.262, 0.312, -0.112), v3(0.250, 0.300, -0.060)] {
+            let o: Vec<Vec<V3>> = []
+            for t in [v2(0.010, -0.006), v2(0.0, -0.004), v2(0.0, 0.002), v2(0.003, 0.004), v2(0.014, 0.005)] {
+                let ring: Vec<V3> = [v3(p.x, p.y, l.z + t.y) for p in round_rect(l.x - 2.0 * t.x, l.y - 2.0 * t.x, 0.060, 10)]
+                o.push(move ring)
+            }
+            let n = o[0].len()
+            h.patch(n, 4, false) { u, v => o[jround(v * 4.0).to_u64()][jround(u * n.to_f64()).to_u64() % n] }
+        }
+        for u in [-1.0f64, 1.0] { for k in 0..6u64 { h.cbox(u * 0.124, -0.10 + 0.04 * k.to_f64(), -0.088, 0.012, 0.0045, 0.040, 0.0015) } }
+        for v in [-1.0f64, 1.0] { for k in 0..5u64 { h.cbox(-0.08 + 0.04 * k.to_f64(), v * 0.149, -0.088, 0.0045, 0.012, 0.040, 0.0015) } }
+        h.m("steel_bright")
+        for u in [-1.0f64, 0.0, 1.0] { for v in [-1.0f64, 1.0] { h.cyl(v3(u * 0.090, v * 0.1525, -0.108), v3(u * 0.090, v * 0.1525, -0.1045), 0.0046, 0.0044, 16); h.cyl(v3(v * 0.1275, u * 0.105, -0.108), v3(v * 0.1275, u * 0.105, -0.1045), 0.0046, 0.0044, 16) } }
+        // serial number on a small plate
+        h.m("sat_frame")
+        h.cbox(-0.1225, 0.062, 0.022, 0.0016, 0.044, 0.022, 0.0005)
+        h.m("black_paint")
+        for k in 0..3u64 { h.cbox(-0.1236, 0.062, 0.028 - 0.006 * k.to_f64(), 0.0004, 0.034 - 0.006 * k.to_f64(), 0.0018, 0.0001) }
         h.m("sat_dark")
         h.cbox(0.0, 0.0, -0.135, 0.27, 0.32, 0.022, 0.005)
         h.m("steel_bright")
@@ -354,6 +452,9 @@ priv fn pay_camera(mut g: Geo, e: f64, q: f64) {
             c.revolve([v2(0.058, -0.006), v2(0.058, 0.0015), v2(0.0, 0.0015)], 56)
             c.m("sat_black")
             c.revolve([v2(0.058, 0.0015), v2(0.060, 0.006), v2(0.068, 0.006), v2(0.071, -0.004)], 56)
+            c.m("steel_bright")
+            c.revolve([v2(0.071, -0.002), v2(0.071, 0.004), v2(0.086, 0.004), v2(0.086, -0.002)], 56)
+            for i in 0..12u64 { let t = i.to_f64() * 30.0 * D2R; c.cyl(v3(0.0785 * t.cos(), 0.0785 * t.sin(), 0.004), v3(0.0785 * t.cos(), 0.0785 * t.sin(), 0.0085), 0.0044, 0.004, 6) }
         }
         h.m("sat_black")
         h.cbox(0.03, 0.178, -0.070, 0.10, 0.085, 0.085, 0.010)

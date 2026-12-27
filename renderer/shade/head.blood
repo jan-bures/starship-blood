@@ -14,7 +14,7 @@ pub fn head(kind: str) -> str {
     let s = DESK.clone()
     // groups of 32 that work on one matrix together
     if kind == "crew" { s.push("#extension GL_KHR_memory_scope_semantics : require\n#extension GL_KHR_cooperative_matrix : require\n#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n#extension GL_EXT_shader_16bit_storage : require\n#pragma use_vulkan_memory_model\nlayout(local_size_x = 32) in;\n") } else { if kind == "comp" { s.push("layout(local_size_x = 8, local_size_y = 8) in;\n") } else { s.push("#extension GL_EXT_ray_tracing : require\n") } }
-    s.push("layout(set = 0, binding = 0) uniform sampler2D tex[];\nlayout(set = 0, binding = 1) uniform sampler3D vol[32];\nlayout(buffer_reference) buffer Buf_Shot;\nlayout(push_constant) uniform PC { Buf_Shot F; } pc;\n")
+    s.push("layout(set = 0, binding = 0) uniform sampler2D tex[];\nlayout(set = 0, binding = 1) uniform sampler3D vol[36];\nlayout(buffer_reference) buffer Buf_Shot;\nlayout(push_constant) uniform PC { Buf_Shot F; } pc;\n")
     s
 }
 pub fn tail(kind: str, entry: str) -> str {

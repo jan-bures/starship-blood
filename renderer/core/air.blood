@@ -8,6 +8,8 @@ pub const PI_: f32 = 3.14159265
 @inline pub fn bR_() -> simd<f32, 4> { v3(6.5e-3, 14.2e-3, 31.4e-3) }
 @inline pub fn aO_() -> simd<f32, 4> { v3(1.75e-3, 1.45e-3, 0.12e-3) }
 pub const gM_: f32 = 0.80
+// salt haze over the coast is a little blue
+@inline fn HZ() -> simd<f32, 4> { v3(0.93, 1.0, 1.10) }
 
 pub fn dith(j: f32, k: f32) -> f32 {
     fract(j + (k * 0.7548776662))
@@ -15,7 +17,7 @@ pub fn dith(j: f32, k: f32) -> f32 {
 pub fn air_at(h: f32, mut r: simd<f32, 4>, mut ms: f32, mut ext: simd<f32, 4>) {
     let m = exp((-h) / 1.2) * air().mie
     r = mul(bR_(), exp((-h) / 8.0))
-    ms = 3.996e-3 * m
+    ms = 4.20e-3 * m
     ext = (r + all3(4.40e-3 * m)) + mul(aO_(), max(0.0, 1.0 - (abs(h - 25.0) / 15.0)))
 }
 pub fn way_uv(h: f32, mu: f32) -> simd<f32, 2> {
@@ -39,7 +41,8 @@ pub fn ray_phase(c: f32) -> f32 {
 pub fn mie_phase(c: f32) -> f32 {
     let g = gM_
     let k = ((((1.5 * (1.0 - (g * g))) / (2.0 + (g * g))) / 6.2831853) * 0.5) * 2.0
-    ((k * 0.5) * (1.0 + (c * c))) / pow(max(1e-4, (1.0 + (g * g)) - ((2.0 * g) * c)), 1.5)
+    // haze by the sea also sends a good part of the light back and sideways: without it the horizon opposite the sun turns dark grey
+    0.62 * ((k * 0.5) * (1.0 + (c * c))) / pow(max(1e-4, (1.0 + (g * g)) - ((2.0 * g) * c)), 1.5) + 0.38 * 0.0795775
 }
 pub fn to_ground(h: f32, mu: f32) -> f32 {
     let b = (Re_ + h) * mu
@@ -105,7 +108,7 @@ pub fn march(h: f32, up: simd<f32, 4>, d: simd<f32, 4>, s: simd<f32, 4>, t0: f32
         let X = all3(0.0)
         let M: f32 = 0.0
         air_at(hh, mut R, mut M, mut X)
-        let S = ((mul(R, pr) + all3(M * pm)) * sun_at(hh, ms)) + ((R + all3(M)) * msc(hh, ms))
+        let S = ((mul(R, pr) + mul(HZ(), M * pm)) * sun_at(hh, ms)) + ((R + mul(HZ(), M)) * msc(hh, ms))
         let E = exp3(mul(mul(X, -1.0), dt))
         L = L + (((Tr * S) * (all3(1.0) - E)) / max3(X, all3(1e-9)))
         Tr = Tr * E
@@ -133,12 +136,13 @@ pub fn crate(ro: simd<f32, 4>, rd: simd<f32, 4>, lo: simd<f32, 4>, hi: simd<f32,
     let n = max3(a, b)
     v2(max(max(x(m), y(m)), z(m)), min(min(x(n), y(n)), z(n)))
 }
-pub fn near_land(r: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>, mut dt: f32) -> simd<f32, 4> {
+pub fn near_land(r: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>, to_sun: simd<f32, 2>, mut dt: f32, mut sunward: f32) -> simd<f32, 4> {
     let N = region_size()
     let x_ = r * N
     let px = max(length2(dx * N), length2(dy * N))
     let mg = smoothstep(0.75, 0.22, px)
     dt = 0.0
+    sunward = -1.0
     let s = four_xyz(look_wide(shot().pics + 7, r, dx, dy))
     if mg <= 0.0 {
         return s
@@ -147,17 +151,27 @@ pub fn near_land(r: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>, mut dt: f3
     let a: f32 = 0.62
     let f: f32 = 0.55
     let n: f32 = 0.0
+    let an: f32 = 0.42
     for i in 0..5u32 {
         let k = smoothstep(0.55, 0.25, px * f)
         w = w + mul2(v2(grain(v3(x2(mul2(x_, f)), y2(mul2(x_, f)), 3.1)), grain(v3(x2(mul2(x_, f) + all2(57.3)), y2(mul2(x_, f) + all2(57.3)), 8.7))) - all2(0.5), k * a)
         if i > 0 {
-            n += (k * a) * (grain(v3(x2(mul2(mul2(x_, f), 1.3) + all2(19.7)), y2(mul2(mul2(x_, f), 1.3) + all2(19.7)), 5.5)) - 0.5)
+            n += (k * an) * (grain(v3(x2(mul2(mul2(x_, f), 1.3) + all2(19.7)), y2(mul2(mul2(x_, f), 1.3) + all2(19.7)), 5.5)) - 0.5)
         }
+        an = an * 0.80
         a = a * 0.60
         f = f * 2.07
     }
-    x_ = x_ + mul2(w, 1.9)
-    dt = n * mg
+    x_ = x_ + mul2(w, 1.3)
+    // clouds are heaps of round puffs: eat away the gaps between them
+    let fine = mix(0.72, vol(0, v3(x2(x_) * 0.83, y2(x_) * 0.83, 0.13)).x, smoothstep(0.55, 0.15, px))
+    let pu = vol(0, v3(x2(x_) * 0.11, y2(x_) * 0.11, 0.37)).x * 0.42 + vol(0, v3(x2(x_) * 0.31, y2(x_) * 0.31, 0.71)).x * 0.34 + fine * 0.24
+    dt = (n + (0.74 - pu) * 1.10) * mg
+    // the puffs stand up: the side turned to the sun is bright, the other one lies in shadow
+    let xs = x_ + mul2(to_sun, 3.2)
+    let up0 = vol(0, v3(x2(x_) * 0.021, y2(x_) * 0.021, 0.37)).x * 0.62 + vol(0, v3(x2(x_) * 0.058, y2(x_) * 0.058, 0.71)).x * 0.38
+    let up1 = vol(0, v3(x2(xs) * 0.021, y2(xs) * 0.021, 0.37)).x * 0.62 + vol(0, v3(x2(xs) * 0.058, y2(xs) * 0.058, 0.71)).x * 0.38
+    let relief = clamp(1.0 - 1.3 * (up1 - up0) - 0.45 * (0.74 - up0), 0.66, 1.10)
     x_ = x_ - all2(0.5)
     let i = floor2(x_)
     let g = x_ - i
@@ -174,8 +188,12 @@ pub fn near_land(r: simd<f32, 2>, dx: simd<f32, 2>, dy: simd<f32, 2>, mut dt: f3
     let b = mul(mul(four_xyz(look(shot().pics + 7, p0, 0.0)), x2(a0)) + mul(four_xyz(look(shot().pics + 7, v2(x2(p1), y2(p0)), 0.0)), x2(a1)), y2(a0)) + mul(mul(four_xyz(look(shot().pics + 7, v2(x2(p0), y2(p1)), 0.0)), x2(a0)) + mul(four_xyz(look(shot().pics + 7, p1, 0.0)), x2(a1)), y2(a1))
     // the picture was softened by the satellite and by the curve above: bring its edges back
     let soft = four_xyz(look(shot().pics + 7, (x_ + all2(0.5)) / N, 1.6))
-    b = max3(b + mul(b - soft, 1.1 + 1.2 * dt), mul(b, 0.5))
-    mix3(s, mul(b, 1.0 - (0.5 * dt)), mg)
+    // only the edges of a cloud are torn, its thick middle is smooth
+    dt = dt * (1.0 - 0.85 * smoothstep(0.30, 0.60, dot(soft, v3(0.3, 0.6, 0.1))))
+    b = max3(b + mul(b - soft, 1.0 + 1.0 * dt), mul(b, 0.5))
+    b = mul(b, mix(1.0, relief, mg * smoothstep(0.28, 0.55, dot(soft, v3(0.3, 0.6, 0.1)))))
+    sunward = dot(four_xyz(look(shot().pics + 7, (x_ + all2(0.5) + mul2(to_sun, 1.3)) / N, 0.7)), v3(0.3, 0.6, 0.1))
+    mix3(s, mul(b, 1.0 - (0.25 * dt)), mg)
 }
 pub fn places(e: simd<f32, 4>, gx: simd<f32, 4>, gy: simd<f32, 4>) -> Four {
     let c = max((x(e) * x(e)) + (y(e) * y(e)), 1e-6)
@@ -200,10 +218,16 @@ pub fn ground(P: simd<f32, 4>, q0: simd<f32, 2>, gx: simd<f32, 4>, gy: simd<f32,
     let a = mix3(mul(c, 0.9), v3(0.004, 0.011, 0.021), sea)
     if air().gk.y > 0.0 {
         let m = min2(r, all2(1.0) - r)
-        let w = smoothstep(0.0, 0.04, min(x2(m), y2(m))) * air().gk.y
+        let w = smoothstep(0.0, 0.04, min(x2(m), y2(m))) * min(air().gk.y, 1.0)
         if w > 0.0 {
             let dt: f32 = 0.0
-            let s = near_land(r, four_xy(pl) / rs, four_zw(pl) / rs, mut dt)
+            // where the sun stands, as a direction in the picture: clouds have a bright and a dark side and throw shadows on the sea
+            let se = v3(dot(air().gx, air().sun), dot(air().gy, air().sun), dot(air().gz, air().sun))
+            let ce = sqrt(max(1.0 - z(e) * z(e), 1e-4))
+            let ts_ = v2((y(se) * x(e) - x(se) * y(e)) / ce, z(se) * ce - z(e) * (x(se) * x(e) + y(se) * y(e)) / ce)
+            let sunw: f32 = -1.0
+            let s = if (deep_clouds()) { four_xyz(look_wide(shot().pics + 7, r, four_xy(pl) / rs, four_zw(pl) / rs)) } else { near_land(r, four_xy(pl) / rs, four_zw(pl) / rs, mul2(ts_, 1.0 / max(length2(ts_), 1e-3)), mut dt, mut sunw) }
+            let hires: f32 = 0.0
             // a sharp picture of South Texas and the sea off it (flight/gulf_hi.py) lies over the wide one
             if air().gk.w > 0.0 {
                 let ts = v2(5.44, 3.2)
@@ -214,19 +238,29 @@ pub fn ground(P: simd<f32, 4>, q0: simd<f32, 2>, gx: simd<f32, 4>, gy: simd<f32,
                     let hp = four_xyz(look_wide(shot().pics + 8, h, four_xy(pl) / ts, four_zw(pl) / ts))
                     s = mix3(s, hp + mul(air().reg_k, 0.8) * (all3(1.0) - hp), hw)
                     dt = dt * (1.0 - hw)
+                    hires = hw
                 }
             }
             let lm = dot(s, v3(0.3, 0.6, 0.1))
-            let wh = smoothstep(0.20 + (dt * 0.22), 0.48 + (dt * 0.10), lm - (0.9 * (max(x(s), max(y(s), z(s))) - min(x(s), min(y(s), z(s))))))
+            let wh = smoothstep(0.26 + dt, 0.45 + dt, lm - (0.9 * (max(x(s), max(y(s), z(s))) - min(x(s), min(y(s), z(s))))))
             let hz = mul(mul(air().reg_k, 0.8), 1.0 - (0.6 * wh))
             s = max3(s - hz, all3(0.0)) / (all3(1.0) - hz)
-            s = mix3(s, mul(mul(v3(0.90, 1.0, 1.17), lm), 1.25), wh * 0.9)
+            // clouds: thick ones are bright, thin ones let the sea through
+            s = mix3(s, mul(v3(0.95, 1.0, 1.08), lm * (0.62 + 0.40 * smoothstep(0.12, 0.60, lm)) * clamp(1.0 - 0.35 * dt, 0.8, 1.1) * (if sunw >= 0.0 { clamp(1.02 - 1.7 * (sunw - lm), 0.58, 1.22) } else { 1.0 })), wh * 0.9)
+            if sunw > 0.0 { s = mul(s, 1.0 - 0.45 * smoothstep(0.22, 0.60, sunw) * (1.0 - wh)) }
             {
                 let ld = smoothstep(0.0, 0.035, x(s) - y(s)) * (1.0 - wh)
                 s = mix3(s, mix3(all3(dot(s, v3(0.3, 0.6, 0.1))), v3(x(s), max(y(s), x(s) * 0.52), min(z(s), y(s) * 0.72)), 0.80), ld)
             }
+            if deep_clouds() {
+                // the clouds of the picture stand in the air as real ones (cumulus): take them off the sea and the land here
+                // 2 says that the picture shows nothing but open sea
+                if air().gk.y > 1.5 { sea = 1.0 }
+                let un = max(wh, sea) * (1.0 - hires)
+                s = mix3(s, mix3(a, v3(0.007, 0.023, 0.068), sea), un)
+            }
             let sb = smoothstep(0.010, 0.035, z(s) - x(s)) * smoothstep(0.16, 0.07, x(s))
-            a = mix3(a, mul(s, mix(1.0, 0.55, sb)), w)
+            a = mix3(a, s * mix3(all3(1.0), v3(0.52, 0.86, 1.0), sb), w)
             sea = mix(sea, sb, w)
         }
     }
@@ -248,18 +282,20 @@ pub fn ground(P: simd<f32, 4>, q0: simd<f32, 2>, gx: simd<f32, 4>, gy: simd<f32,
                 s = mix3(s, sm, ge * 0.88)
                 sb = max(sb, ge)
             }
-            s = mul(power3(s, all3(1.15)), 0.74)
+            s = mul(power3(s, all3(1.35)), 0.86)
             k = min2(m, all2(1.0) - m)
             let v = smoothstep(0.0, 0.1, min(x2(k), y2(k)))
             let s2 = four_xyz(look_wide(shot().pics + 5, m, mul2(mx, 1.0 / 16384.0), mul2(my, 1.0 / 16384.0)))
             let b2 = smoothstep(0.0, 0.03, z(s2) - (x(s2) * 0.95)) * smoothstep(0.17, 0.10, x(s2))
-            s = mix3(s, mul(power3(s2, all3(1.15)), 0.74), v)
+            s = mix3(s, mul(power3(s2, all3(1.35)), 0.86), v)
             sb = mix(sb, b2, v)
             k = min2(n, all2(1.0) - n)
             v = smoothstep(0.0, 0.1, min(x2(k), y2(k)))
             let s3 = four_xyz(look_wide(shot().pics + 4, n, mul2(mx, 1.0 / 3072.0), mul2(my, 1.0 / 3072.0)))
-            s = mix3(s, mul(power3(s3, all3(1.15)), 0.74), v)
-            let tq = smoothstep(0.0, 0.05, min(y(s), z(s)) - x(s))
+            s = mix3(s, mul(power3(s3, all3(1.35)), 0.86), v)
+            // told apart in a coarser picture: the small one has colour in blocks
+            let wide = mix3(mix3(four_xyz(look(shot().pics + 6, f, 2.0)), four_xyz(look(shot().pics + 5, m, 4.0)), smoothstep(0.0, 0.1, min(x2(min2(m, all2(1.0) - m)), y2(min2(m, all2(1.0) - m))))), four_xyz(look(shot().pics + 4, n, 5.0)), v)
+            let tq = smoothstep(-0.015, 0.055, min(y(wide), z(wide)) - x(wide))
             s = s * mix3(all3(1.0), v3(0.50, 0.52, 0.70), tq)
             a = mix3(a, s, w)
             sea = mix(sea, sb, w)
@@ -364,7 +400,123 @@ pub fn cloudShade(q: simd<f32, 2>, ms: f32) -> f32 {
     let od = vol(shot().shade, clamp3(e + mul(d, t0), all3(0.004), all3(0.996)) * air().sm_k).x
     max(exp(-od), 0.16 / (1.0 + 0.1 * od))
 }
-pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32, 4>) -> simd<f32, 4> {
+/// True when the lens is high above the clouds and a picture tells where they are.
+@inline pub fn deep_clouds() -> bool { (air().gk.y > 0.0) && (air().height > 8.0) }
+const CU_LO: f32 = 0.6
+const CU_HI: f32 = 3.8
+/// What holds for all points on one line of sight through the clouds: the place in the picture (`r` on the ground, `rv` and `rs` its change with one kilometre along the sight and to the sun), how cloudy the wider place is and how fine the shapes are drawn.
+pub struct Cu {
+    pub r: simd<f32, 2>
+    pub rv: simd<f32, 2>
+    pub rs: simd<f32, 2>
+    pub warp: simd<f32, 2>
+    pub field: f32
+    /// how bright the cloud is in the picture: far away this alone gives it its shape
+    pub tone: f32
+    pub pic: f32
+    pub k2: f32
+    pub k3: f32
+}
+pub fn cu_at(P: simd<f32, 4>, d: simd<f32, 4>, q: simd<f32, 2>, px: f32) -> Cu {
+    let e = v3(dot(air().gx, P), dot(air().gy, P), dot(air().gz, P))
+    let lat = asin(clamp(z(e), -1.0, 1.0)) * 57.2957795
+    let lon = atan2(y(e), x(e)) * 57.2957795
+    let sz = v2(air().reg_b.w - air().reg_b.z, air().reg_b.y - air().reg_b.x)
+    let r = v2(lon - air().reg_b.z, lat - air().reg_b.x) / sz
+    let g = places(e, mul(d, 1000.0), mul(air().sun, 1000.0))
+    let m = min2(r, all2(1.0) - r)
+    let w = smoothstep(0.0, 0.04, min(x2(m), y2(m)))
+    if air().gk.w > 0.0 {
+        let h = (v2(lon, lat) - v2(-99.04, 23.7)) / v2(5.44, 3.2)
+        let hm = min2(h, all2(1.0) - h)
+        w = w * (1.0 - smoothstep(0.0, 0.12, min(x2(hm), y2(hm))))
+    }
+    // bent space hides that the billows repeat
+    let wp = mul2(v2(grain(v3(x2(q) * 0.055, y2(q) * 0.055, 4.3)), grain(v3(x2(q) * 0.055, y2(q) * 0.055, 9.1))) - all2(0.5), 9.0)
+    // fields of small heaps over the open sea, in groups and rows
+    let u = v2(dot2(q, v2(0.86, 0.51)), dot2(q, v2(-0.51, 0.86)))
+    let big = wisps(mul2(q, 0.011) + all2(5.0))
+    let row = wisps(v2(x2(u) * 0.035, y2(u) * 0.10) + all2(big * 2.0))
+    let f = smoothstep(0.40, 0.60, big) * (0.22 + 0.42 * smoothstep(0.38, 0.62, row)) + smoothstep(0.42, 0.66, row) * 0.14
+    // the picture is bent along, which also breaks the straight seams between the days it was put together from
+    let gw = places(e, v3(1000.0, 0.0, 0.0), v3(0.0, 1000.0, 0.0))
+    r = r + (mul2(four_xy(gw), x2(wp) * 1.2) + mul2(four_zw(gw), y2(wp) * 1.2)) / sz
+    let far = smoothstep(0.30, 1.4, px) * w
+    let sp = four_xyz(look(shot().pics + 7, r, 0.0))
+    let tn = mix(1.0, clamp(0.46 + 0.92 * dot(sp, v3(0.3, 0.6, 0.1)), 0.5, 1.2), far)
+    Cu { r: r, tone: tn, rv: four_xy(g) / sz, rs: four_zw(g) / sz, warp: wp, field: f, pic: w, k2: smoothstep(1.3, 0.4, px), k3: smoothstep(0.45, 0.12, px) }
+}
+/// How thick the cloud is at a place: 0 in clear air, 1 inside. `q` and `h` in kilometres, `r` the place in the picture.
+pub fn cu_thick(c: Cu, q: simd<f32, 2>, h: f32, r: simd<f32, 2>, fine: bool) -> f32 {
+    let u = (h - CU_LO) / (CU_HI - CU_LO)
+    if (u <= 0.0) || (u >= 1.0) { return 0.0 }
+    let s = four_xyz(look(shot().pics + 7, r, 1.0))
+    let wl = dot(s, v3(0.3, 0.6, 0.1)) - 0.8 * (max(x(s), max(y(s), z(s))) - min(x(s), min(y(s), z(s))))
+    let cov = max(c.field * (1.0 - 0.35 * c.pic), smoothstep(0.10, 0.62, wl) * c.pic * 0.95)
+    let lid = 0.56 + 0.62 * u
+    if cov * 1.1 + 0.75 < lid { return 0.0 }
+    let p = v3(x2(q) + x2(c.warp), y2(q) + y2(c.warp), h * 1.25)
+    let e = (vol(0, mul(p, 0.075) + all3(0.3)).x - 0.72) * 1.7
+    let p2 = v3(x(p) * 0.80 - y(p) * 0.60, x(p) * 0.60 + y(p) * 0.80, z(p))
+    e += (vol(0, mul(p2, 0.23) + all3(0.1)).x - 0.72) * 1.0 * c.k2
+    if fine { e += (vol(0, mul(p, 0.81) + all3(0.6)).x - 0.72) * 0.50 * c.k3 }
+    let v = cov * 1.1 + e - lid
+    // a thin veil of damp air hangs round the heaps
+    max(smoothstep(0.0, 0.13, v), 0.005 * smoothstep(-0.30, 0.0, v) * smoothstep(0.45, 0.10, u)) * smoothstep(0.0, 0.05, u)
+}
+/// The share of the sunlight that comes down to the ground between the clouds.
+pub fn cu_shade(c: Cu, q: simd<f32, 2>, ms: f32) -> f32 {
+    let k = 1.0 / max(ms, 0.12)
+    let od: f32 = 0.0
+    for i in 0..5u32 {
+        let h = CU_LO + 0.12 + 0.42 * i.to_f32()
+        let s = h * k
+        od += cu_thick(c, q + mul2(xy(air().sun), s), h, c.r + mul2(c.rs, s), false) * 0.42 * k
+    }
+    0.20 + 0.80 * exp(-od * 5.0)
+}
+/// The clouds along one line of sight that meets the ground after `t` kilometres: light in rgb, what comes through in w.
+pub fn cumulus(c: Cu, P: simd<f32, 4>, d: simd<f32, 4>, q: simd<f32, 2>, j: f32) -> Four {
+    let dn = max(-dot(d, P), 0.02)
+    let ms = dot(P, air().sun)
+    let N: u32 = 48
+    let L = all3(0.0)
+    let T: f32 = 1.0
+    let Es = mul(sun_at(2.0, ms), air().power * smoothstep(-0.05, 0.10, ms))
+    let Ek = sky_on(ms)
+    let cs = dot(d, air().sun)
+    let ph = 0.86 + 0.30 * pow(max(0.5 + 0.5 * cs, 0.0), 4.0)
+    let mz = max(ms, 0.05)
+    let dh = (CU_HI - CU_LO) / N.to_f32()
+    let ds = dh / dn
+    for i in 0..N {
+        let h = CU_HI - (i.to_f32() + dith(j, 3.0 + i.to_f32())) * dh
+        let b = h / dn
+        let qp = q - mul2(xy(d), b)
+        let rp = c.r - mul2(c.rv, b)
+        let k = cu_thick(c, qp, h, rp, true)
+        if k <= 0.0004 { continue }
+        let od: f32 = 0.0
+        let s0: f32 = 0.0
+        let s1: f32 = 0.10
+        for n in 0..5u32 {
+            let s = (s0 + s1) * 0.5
+            od += cu_thick(c, qp + mul2(xy(air().sun), s), h + s * mz, rp + mul2(c.rs, s), n < 3) * (s1 - s0)
+            s0 = s1
+            s1 = s1 * 2.1
+        }
+        // light that was thrown about many times goes deep: three layers of it, each weaker and farther
+        let sun = 0.60 * exp(-od * 10.0) + 0.28 * exp(-od * 2.4) + 0.12 * exp(-od * 0.5)
+        let up = clamp((h - CU_LO) / 2.2, 0.0, 1.0)
+        let l = mul(Es, 0.318 * 0.74 * ph * sun * (0.35 + 0.65 * smoothstep(0.0, 0.6, ms))) + mul(Ek, 0.318 * (0.40 + 0.60 * up))
+        let o = exp(-k * 16.0 * ds)
+        L = L + mul(l, c.tone * T * (1.0 - o))
+        T = T * o
+        if T < 0.01 { break }
+    }
+    four(x(L), y(L), z(L), T)
+}
+pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32, 4>, j: f32) -> simd<f32, 4> {
     let r0 = Re_ + air().height
     let P = normalize(mul(air().up, r0) + mul(d, t))
     let fl = 1000.0 * t
@@ -376,6 +528,9 @@ pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32,
     let ms = dot(P, air().sun)
     let Es = mul(mul(mul(sun_at(0.0, ms), air().power), max(0.0, ms)), cloudShade(q, ms))
     let Ek = sky_on(ms)
+    let qk = mul2(q, 0.001)
+    let cu = cu_at(P, d, qk, sqrt(length(gx) * length(gy)) * 0.001)
+    if deep_clouds() { Es = mul(Es, cu_shade(cu, qk, ms)) }
     let c = mul(four_xyz(a), 1.0 / PI_) * (Es + Ek)
     if a.w > 0.0 {
         let nv = max(0.001, dot(P, mul(d, -1.0)))
@@ -416,6 +571,10 @@ pub fn earth(d: simd<f32, 4>, mu: f32, t: f32, ddx: simd<f32, 4>, ddy: simd<f32,
         let nl = places(e, gx, gy)
         let n = four_xyz(look_wide(shot().pics + 8, r, four_xy(nl) / v2(air().reg_b.w - air().reg_b.z, air().reg_b.y - air().reg_b.x), four_zw(nl) / v2(air().reg_b.w - air().reg_b.z, air().reg_b.y - air().reg_b.x)))
         c = c + mul(mul(power3(max3(n - all3(0.03), all3(0.0)), all3(1.5)) * v3(1.0, 0.80, 0.54), air().gk.z), smoothstep(0.02, -0.10, ms))
+    }
+    if deep_clouds() {
+        let k = cumulus(cu, P, d, qk, j)
+        c = mul(c, k.w) + four_xyz(k)
     }
     c
 }
@@ -483,10 +642,10 @@ pub fn beyond(d: simd<f32, 4>, ddx: simd<f32, 4>, ddy: simd<f32, 4>, j: f32) -> 
                 let r = Re_ + air().height
                 t0 = max(0.0, ((-r) * mu) - sqrt(max(0.0, (((r * r) * mu) * mu) + ((Rt_ - r) * (Rt_ + r)))))
             }
-            c = earth(d, mu, t, ddx, ddy)
+            c = earth(d, mu, t, ddx, ddy, j)
             L = march(air().height, air().up, d, air().sun, t0, t, 16, j, mut Tr)
             let dn = smoothstep(0.10, 0.55, -mu) * max(air().clr, smoothstep(100.0, 200.0, air().height))
-            c = (c * mix3(Tr, sqrt3(Tr), dn)) + mul(L, mix(1.0, 0.50, dn))
+            c = (c * mix3(Tr, sqrt3(Tr), dn)) + mul(L * mix3(all3(1.0), v3(0.62, 0.80, 1.0), dn), mix(1.0, 0.52, dn))
         } else {
             c = heaven(d, mu, j, 24)
         }
