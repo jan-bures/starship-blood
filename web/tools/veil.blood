@@ -1,0 +1,252 @@
+namespace tools
+
+/// Rays per triangle, and how far one looks for what may stand in front of a surface, in metres.
+const SEEN: u64 = 12
+const WIDE: f32 = 3.0
+/// Part of a body that may be covered closer than its share of the depth allows.
+const SHARE: f64 = 0.05
+/// What sees more of the open air than this stands outside, where things cross each other everywhere and the full depth does no harm.
+const OPEN: f64 = 0.45
+/// A corner that sees less of the sky than this is in the dark.
+const DARK: f64 = 0.2
+/// Free depths, in metres, for the numbers 1 to 7; 0 has no limit.
+fn free_depth(c: u64) -> f64 { if c == 0 { 1.0e9 } else { 0.4 / (1u64 << c).to_f64() } }
+/// How much nearer than it is the vertex shader draws a surface, `unit` being the depth of one layer: see shaders/look/corners.blood.
+fn drawn_nearer(l: u8, unit: f64) -> f64 {
+    let k = (l & 15).to_f64() - 3.0
+    let u = unit.min(free_depth((l >> 4 & 7).to_u64()))
+    if l > 127 { (k + 1.0) * u - unit } else { k * u }
+}
+priv struct Sheet { obj: u32, l: u8, area: f64 = 0.0, need: [f64; 8] = [0.0; 8], skin: f64 = 0.0, roof: f64 = 0.0, open: f64 = 1.0, c: u64 = 0, under: bool = false, at: F3, m: u8, dark: bool, twin: u32 = 0xFFFFFFFF }
+@derive(Copy)
+priv struct Find { key: u64, w: f64 }
+priv struct Tally { at: Map<u64, u32> = Map.new(), all: Vec<Find> = [] }
+
+/// Every layer is drawn a little nearer than it is, and more so from far away: deep inside the ship a sheet with a high layer would come through the hull. So each connected surface learns how close to it others stand in front, and takes no more depth than that. What only the hull covers moves back together with the hull. A surface that stands outside may go on into the dark, like the shield under a fairing or the sheets inside of a flap: that part learns its own limit.
+pub fn veil(mut os: Vec<Obj>, show: bool = false) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let sheets: Vec<Sheet> = []
+    let of: Vec<Vec<u32>> = []
+    for oi in 0..os.len() {
+        let own: Vec<u32> = []
+        let o = os[oi]
+        if o.name == "ship" || o.name.starts_with("Ship_") || o.name == "booster" || o.name == "bfit" {
+            let can = canon(o.mesh.v, 20000.0)
+            let up: Vec<u32> = [i.to_u32() for i in 0..o.mesh.v.len()]
+            for t in 0..o.mesh.tris() {
+                let a = root(mut up, can[o.mesh.i[t * 3].to_u64()])
+                for q in 1..3u64 {
+                    let b = root(mut up, can[o.mesh.i[t * 3 + q].to_u64()])
+                    if a != b { up[b.to_u64()] = a }
+                }
+            }
+            let ids: Map<u64, u32> = Map.new()
+            for i in 0..o.mesh.v.len() {
+                let whole = root(mut up, can[i]).to_u64() << 9 | o.mesh.v[i].l.to_u64()
+                let key = whole | (if o.mesh.v[i].sky() < DARK { 256u64 } else { 0 })
+                own.push(if ids.get_view(key) is .Some(x) { x.to_owned() } else {
+                    let n = sheets.len().to_u32()
+                    ids.insert(key, n)
+                    sheets.push(Sheet { obj: oi.to_u32(), l: o.mesh.v[i].l, at: vf(o.mesh.v[i].p), m: o.mesh.v[i].m, dark: key & 256 != 0 })
+                    // both parts know each other
+                    if ids.get_view(key ^ 256) is .Some(y) {
+                        sheets[y.to_owned().to_u64()].twin = n
+                        sheets[n.to_u64()].twin = y.to_owned()
+                    }
+                    n
+                })
+            }
+        }
+        of.push(move own)
+    }
+    let lies = Tally {}
+    let felt = geo.mat_id("tile_felt")
+    let bed = geo.mat_id("tile_bed")
+    let dirs = cosdirs(SEEN)
+    let view: [Obj] = os
+    for q in [(false, 0u64), (true, 0), (true, 2)] {
+        let s = Stage.build(view, q.0, q.1)
+        let n = s.bvh.tri.len()
+        let jobs: Vec<u64> = [i for i in 0..(n + 8191) / 8192]
+        let found: Vec<Vec<Find>> = std.tasks.par_map_dynamic(jobs, 1) { j =>
+            let sum = Tally {}
+            for i in j * 8192..std.num.min(n, (j + 1) * 8192) {
+                let t = s.bvh.tri[i]
+                let f = s.from[t.tag.to_u64()]
+                if of[f[0].to_u64()].len() == 0 { continue }
+                let v = view[f[0].to_u64()].mesh.i[f[1].to_u64()]
+                let l = view[f[0].to_u64()].mesh.v[v.to_u64()].l
+                let c = t.e1.cross(t.e2)
+                let len = c.dot(c).sqrt()
+                if l < 3 || len < 1.0e-10 { continue }
+                let me = of[f[0].to_u64()][v.to_u64()]
+                let u = c.mul(1.0 / len)
+                let w = len.to_f64() * 0.5 / SEEN.to_f64()
+                let p = t.a.mad(t.e1, 0.333).mad(t.e2, 0.333)
+                add(mut sum, me.to_u64() << 32, w * SEEN.to_f64())
+                for d in dirs {
+                    let h = s.bvh.trace(p.mad(u, 0.0003), turned_to(u, d), 0.0, WIDE, false)
+                    if h.t >= WIDE {
+                        add(mut sum, me.to_u64() << 32 | 9, w)
+                        continue
+                    }
+                    let g = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+                    let x = view[g[0].to_u64()].mesh.v[view[g[0].to_u64()].mesh.i[g[1].to_u64()].to_u64()]
+                    let e = x.l
+                    // what a tile sees in the gap beside it does not cover it
+                    if (x.m == felt || x.m == bed) && !h.back { continue }
+                    if x.m == bed { add(mut sum, me.to_u64() << 32 | 11, w) }
+                    // a hull covers only what is inside of it
+                    if e >= l || e == 2 && !h.back || e < 2 && h.back { continue }
+                    let low = std.num.max(e, 2u8)
+                    let most = h.t.to_f64() / (1.4 * (l - low).to_f64())
+                    let k = 7u64
+                    while k > 0 && free_depth(k - 1) <= most { k -= 1 }
+                    if most > 0.8 { k = 0 }
+                    if k > 0 { add(mut sum, me.to_u64() << 32 | k, w) }
+                    if low == 2 { add(mut sum, me.to_u64() << 32 | 8, w) }
+                }
+                // what it lies on
+                let h = s.bvh.trace(p.mad(u, -0.0003), u.mul(-1.0), 0.0, NEAR.to_f32(), false)
+                if h.t < NEAR.to_f32() && !h.back {
+                    let g = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+                    if of[g[0].to_u64()].len() > 0 {
+                        let r = of[g[0].to_u64()][view[g[0].to_u64()].mesh.i[g[1].to_u64()].to_u64()]
+                        if r != me { add(mut sum, 1 << 63 | me.to_u64() << 32 | r.to_u64(), w * SEEN.to_f64()) }
+                    }
+                }
+            }
+            sum.all
+        }
+        // the worst of the arrangements counts
+        let now: Vec<[f64; 12]> = Vec.filled(sheets.len(), [0.0; 12])
+        for b in found { for e in b {
+            if e.key >> 63 == 1 {
+                add(mut lies, e.key, e.w)
+                continue
+            }
+            let k = e.key & 0xFFFFFFFF
+            now[e.key >> 32][if k == 0 { 10 } else { k }] += e.w
+        } }
+        for i in 0..sheets.len() {
+            let a = now[i][10]
+            if a <= 0.0 { continue }
+            sheets[i].area = sheets[i].area.max(a)
+            for k in 1..8u64 { sheets[i].need[k] = sheets[i].need[k].max(now[i][k] / a) }
+            sheets[i].skin = sheets[i].skin.max(now[i][8] / a)
+            sheets[i].open = sheets[i].open.min(now[i][9] / a)
+            sheets[i].roof = sheets[i].roof.max(now[i][11] / a)
+        }
+    }
+    // unless the whole surface stands outside its lit part goes by what is true for all of it, and the dark part by whatever is stricter
+    for i in 0..sheets.len() {
+        let j = sheets[i].twin.to_u64()
+        if j >= sheets.len() || j < i { continue }
+        let a = sheets[i].area
+        let b = sheets[j].area
+        if a + b <= 0.0 { continue }
+        let part = a / (a + b)
+        let open = sheets[j].open + (sheets[i].open - sheets[j].open) * part
+        if open > OPEN { continue }
+        let skin = sheets[j].skin + (sheets[i].skin - sheets[j].skin) * part
+        for k in 1..8u64 {
+            let need = sheets[j].need[k] + (sheets[i].need[k] - sheets[j].need[k]) * part
+            for q in [i, j] { sheets[q].need[k] = if sheets[q].dark { sheets[q].need[k].max(need) } else { need } }
+        }
+        for q in [i, j] {
+            sheets[q].open = if sheets[q].dark { sheets[q].open.min(open) } else { open }
+            sheets[q].skin = if sheets[q].dark { sheets[q].skin.max(skin) } else { skin }
+        }
+    }
+    for s in mut sheets {
+        // right under the closed sheet of a cover; a tile may also lie half outside and half under a seal
+        let below = s.roof > 0.001 && (s.open <= OPEN || geo.MATS[s.m.to_u64()].name.starts_with("tile"))
+        let sum = 0.0
+        let k = 7u64
+        while k > 0 {
+            sum += s.need[k]
+            if sum > (if below { SHARE / 20.0 } else { SHARE }) {
+                s.c = k
+                break
+            }
+            k -= 1
+        }
+        if s.open > OPEN && !below { s.c = 0 }
+        // what lies deep in the dark never has to come forward, and its edges may be nearer to the outside than most of it
+        if s.dark && s.open < 0.05 && s.c > 0 { s.c = 7 }
+        s.under = s.skin > 0.25 && s.open <= OPEN && s.m != felt && s.m != bed
+        // in an engine bay one also sees them from below, and there they have to keep their order; the hull is never closer than this
+        if s.under && !below && s.open > 0.08 && s.c > 4 { s.c = 4 }
+    }
+    // what lies on another surface has to stay in front of it
+    let pair: Vec<Find> = [Find { key: e.key & ((1 << 63) - 1), w: e.w } for e in lies.all]
+    let turn = 0u64
+    let more = true
+    while more && turn < 12 {
+        more = false
+        turn += 1
+        for e in pair {
+            let a = e.key >> 32
+            let b = e.key & 0xFFFFFFFF
+            if sheets[a].l <= sheets[b].l || sheets[b].l < 3 || e.w < sheets[a].area * 0.08 { continue }
+            if sheets[a].under && !sheets[b].under {
+                // the surface below goes back with it, unless it is seen from outside
+                if sheets[b].open <= OPEN { sheets[b].under = true } else { sheets[a].under = false }
+                more = true
+            }
+            if sheets[b].l == 3 { continue }
+            // felt goes with its tile, and under a cover it is the lower one that gives way
+            if (sheets[b].m == felt || sheets[a].roof > 0.01 && sheets[b].open <= OPEN) && sheets[b].c < sheets[a].c {
+                sheets[b].c = sheets[a].c
+                more = true
+            }
+            let hi = (sheets[a].l - 3).to_f64()
+            let lo = (sheets[b].l - 3).to_f64()
+            while sheets[a].c > 0 && free_depth(sheets[a].c) * hi <= free_depth(sheets[b].c) * lo * 1.05 {
+                sheets[a].c -= 1
+                more = true
+            }
+        }
+    }
+    let count: [u64; 9] = [0; 9]
+    let area: [f64; 9] = [0.0; 9]
+    for s in sheets { if s.l >= 3 {
+        count[s.c] += 1
+        area[s.c] += s.area
+        if s.under {
+            count[8] += 1
+            area[8] += s.area
+        }
+    } }
+    let line = "limits of the depth:"
+    for k in 0..9u64 { line = "$line ${if k == 8 { "hull" } else { "$k" }} ${count[k]} (${geo.jround(area[k])} m2)" }
+    say(line)
+    if show {
+        let done: Vec<bool> = Vec.filled(sheets.len(), false)
+        for _ in 0..260 {
+            let b = 0u64
+            for i in 0..sheets.len() { if !done[i] && sheets[i].l > 3 && sheets[i].c > 0 && (done[b] || sheets[b].l < 4 || sheets[i].area > sheets[b].area) { b = i } }
+            done[b] = true
+            let s = sheets[b]
+            let need = ""
+            for k in 1..8u64 { need = "$need ${geo.jround(s.need[k] * 100.0)}" }
+            say("  ${os[s.obj.to_u64()].name} layer ${s.l.to_i32() - 3} ${geo.jround(s.area * 100.0) / 100.0} m2 limit ${s.c}${if s.under { " hull" } else { "" }} at ${short(s.at)}: $need, skin ${geo.jround(s.skin * 100.0)} open ${geo.jround(s.open * 100.0)} ${geo.MATS[s.m.to_u64()].name}")
+        }
+    }
+    for oi in 0..os.len() {
+        // the engines hang more than a metre behind the skirts
+        if os[oi].name.starts_with("Raptor") || os[oi].name.starts_with("TVC") || os[oi].name.starts_with("SL") {
+            for v in mut os[oi].mesh.v { if v.l >= 3 && v.l < 16 { v.l = v.l | 32u8 } }
+        }
+        if of[oi].len() == 0 { continue }
+        for i in 0..of[oi].len() {
+            let s = sheets[of[oi][i].to_u64()]
+            if s.l >= 3 { os[oi].mesh.v[i].l = s.l | (s.c << 4).to_u8() | (if s.under { 128u8 } else { 0 }) }
+        }
+    }
+}
+priv fn add(mut m: Tally, k: u64, w: f64) {
+    if m.at.get_view(k) is .Some(x) { m.all[x.to_owned().to_u64()].w += w } else {
+        m.at.insert(k, m.all.len().to_u32())
+        m.all.push(Find { key: k, w })
+    }
+}

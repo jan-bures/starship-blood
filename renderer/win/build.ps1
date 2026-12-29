@@ -14,8 +14,9 @@ if ($what -ne 'program') {
     "$($todo.Count) shaders"
 }
 if ($what -ne 'shaders') {
-    'Workspace { members: ["core", "vk", "film"] }' | Set-Content -Encoding ascii workspace.blood
+    'Workspace { members: ["shade", "core", "vk", "film"] }' | Set-Content -Encoding ascii workspace.blood
     if (!(Test-Path package.lock) -and !(Test-Path film\package.lock)) { & blood pkg lock 2>&1 | % { "$_" } }
     & blood --all-errors --color never build film.main -o film.exe 2>&1 | % { "$_" } | select -First 90; if ($LASTEXITCODE) { exit 1 }
+    & blood --all-errors --color never build shade.main -o gen\shade.exe 2>&1 | % { "$_" } | select -First 40; if ($LASTEXITCODE) { exit 1 }
 }
 'built'

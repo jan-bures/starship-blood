@@ -180,6 +180,8 @@ pub fn layers(mut o: Obj, show: bool = false) -> [u64; 10] needs { std.sys.Stdio
         }
     }
     for l in mut lay { l = std.num.min(l, TOP) }
+    // the square blocks bend round the hull just over their dark sealant, so they keep more of their shape
+    let block = geo.mat_id("black_block")
     for t in 0..nt {
         let k = (lay[body[t].to_u64()] + 3).to_u8()
         count[k.to_u64()] += 1
@@ -187,11 +189,53 @@ pub fn layers(mut o: Obj, show: bool = false) -> [u64; 10] needs { std.sys.Stdio
         for q in 0..3u64 {
             let i = o.mesh.i[t * 3 + q].to_u64()
             o.mesh.v[i].l = k
-            if mark[body[t].to_u64()] { o.mesh.v[i].mark = true }
+            if mark[body[t].to_u64()] || o.mesh.v[i].m == block { o.mesh.v[i].mark = true }
         }
     }
     sink(mut o, bvh, body, size)
+    tuck(mut o, bvh)
     count
+}
+/// What lies right under the tiles counts as lying under everything: it is only there because a look between two tiles meets it, and its body may have a high layer for what it carries elsewhere. The closed sheet under the tiles of the flaps and the felt above it stay in order below the tiles: right behind them other parts turn, which would come through.
+priv fn tuck(mut o: Obj, bvh: Bvh) {
+    let copy: Map<u64, u32> = Map.new()
+    let bed = geo.mat_id("tile_bed")
+    let felt = geo.mat_id("tile_felt")
+    let roof: Vec<bool> = [m.name == "tile" || m.name == "tile_felt" || m.name.starts_with("shield") for m in geo.MATS]
+    for t in 0..o.mesh.tris() {
+        let v = o.mesh.v[o.mesh.i[t * 3].to_u64()]
+        if v.l < 3 { continue }
+        let a = vf(v.p)
+        let e1 = vf(o.mesh.v[o.mesh.i[t * 3 + 1].to_u64()].p).sub(a)
+        let e2 = vf(o.mesh.v[o.mesh.i[t * 3 + 2].to_u64()].p).sub(a)
+        let n = e1.cross(e2)
+        if n.dot(n) < 1.0e-14 { continue }
+        let u = n.norm()
+        let under = if v.m == bed { 10u64 } else { 0 }
+        let new = if v.m == bed { 3u8 } else { 2 }
+        if v.m == felt {
+            let h = bvh.trace(a.mad(e1, 0.33).mad(e2, 0.33).mad(u, -0.0005), u.mul(-1.0), 0.0, 0.055, false)
+            if h.t < 1.0 && o.mesh.v[o.mesh.i[bvh.tri[h.tri.to_u64()].tag.to_u64() * 3].to_u64()].m == bed { new = 4 }
+        }
+        for k in 0..(if v.m == bed { 0u64 } else { 10 }) {
+            let (x, y) = [(0.33f32, 0.33f32), (0.1, 0.1), (0.8, 0.1), (0.1, 0.8), (0.45, 0.1), (0.1, 0.45), (0.45, 0.45), (0.22, 0.55), (0.55, 0.22), (0.22, 0.22)][k]
+            let h = bvh.trace(a.mad(e1, x).mad(e2, y).mad(u, 0.0005), u, 0.0, NEAR.to_f32() * 1.5, false)
+            if h.t > 1.0 || !h.back { continue }
+            let r = bvh.tri[h.tri.to_u64()]
+            if r.e1.cross(r.e2).norm().dot(u) > 0.7 && roof[o.mesh.v[o.mesh.i[r.tag.to_u64() * 3].to_u64()].m.to_u64()] { under += 1 }
+        }
+        // rays through the gaps between the tiles find nothing
+        if under < 4 { continue }
+        for q in 0..3u64 {
+            let i = o.mesh.i[t * 3 + q]
+            o.mesh.i[t * 3 + q] = if copy.get_view(i.to_u64()) is .Some(x) { x.to_owned() } else {
+                let id = o.mesh.v.len().to_u32()
+                o.mesh.v.push(Vt { l: new, ..o.mesh.v[i.to_u64()] })
+                copy.insert(i.to_u64(), id)
+                id
+            }
+        }
+    }
 }
 /// Two parts often share a plane, and then chance decides which one shows, piece by piece. The covered one got no light and goes one layer down; if both are lit, the larger one does.
 priv fn sink(mut o: Obj, bvh: Bvh, body: [u32], size: [f64]) {

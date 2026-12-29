@@ -49,9 +49,12 @@ void main() { vec3 rr = rayRaw(uv), d = normalize(rr); float D = depthD(uv, rr),
   else { float t = hitG(uH, mu); if (t > 0.) { float t0 = 0.; if (uH > 100.) { float r = Re + uH; t0 = max(0., -r * mu - sqrt(max(0., r * r * mu * mu + (Rt - r) * (Rt + r)))); } c = earth(d, mu, t); L = march(uH, uUp, d, uSun, t0, t, 16, j, Tr); float dn = smoothstep(.10, .55, -mu) * max(uClr, smoothstep(100., 200., uH)); c = c * mix(Tr, sqrt(Tr), dn) + L * mix(1., .50, dn); } else c = sky(d, mu, j, 24); }
   o = vec4(min(c, vec3(6e4)), 1.); }`, this.U);
     // panorama without the sun disc: feeds the reflections on the model and on the sea
-    this.env = rt(512, 256); this.env.texture.wrapS = T.RepeatWrapping; this.env.texture.mapping = T.EquirectangularReflectionMapping; this.UE = { ...this.U, uDisc: { value: 0 }, uStar: { value: 0 }, tEnv: { value: null }, uGr: { value: new T.Vector4(.22, .19, .14, 1) }, uFl: { value: new T.Vector4(0, 0, 0, 0) }, uFd: { value: new T.Vector3(0, 0, -1) } };
+    this.env = rt(1024, 512); this.wide = rt(4096, 2048, { minFilter: T.NearestFilter, magFilter: T.NearestFilter }); this.env.texture.wrapS = T.RepeatWrapping; this.env.texture.mapping = T.EquirectangularReflectionMapping; this.UE = { ...this.U, uDisc: { value: 0 }, uStar: { value: 0 }, tEnv: { value: null }, uGr: { value: new T.Vector4(.22, .19, .14, 1) }, uFl: { value: new T.Vector4(0, 0, 0, 0) }, uFd: { value: new T.Vector3(0, 0, -1) } };
     this.pe = new Pass(this.head + /* glsl */`uniform vec4 uGr, uFl; uniform vec3 uFd;
 void main() { float a = (uv.x - .5) * 6.2831853, e = (uv.y - .5) * PI; vec3 w = vec3(cos(e) * cos(a), sin(e), cos(e) * sin(a)), d = vec3(w.x, -w.z, w.y); float mu = dot(uUp, d), t = hitG(uH, mu); vec3 c, Tr, L; if (t > 0.) { float ms = dot(uUp, uSun); if (uGr.a > .5) c = uGr.rgb / PI * (sunT(0., ms) * max(0., ms) * uE + skyIrr(ms)); else { c = earth(d, mu, t); L = march(uH, uUp, d, uSun, uH > 100. ? max(0., t - 900.) : 0., t, 12, .5, Tr); c = c * Tr + L; } } else c = sky(d, mu, .5, 20); c += uFl.rgb * smoothstep(uFl.a, 1., dot(d, uFd)); o = vec4(min(c, vec3(400.)), 1.); }`, this.UE);
+    // sixteen looks for each of its pixels: with one the clouds below would sparkle in polished steel as the ship moves on
+    this.less = new Pass('uniform sampler2D tWide; void main() { ivec2 p = ivec2(gl_FragCoord.xy) * 4; vec3 c = vec3(0.); for (int i = 0; i < 16; i++) c += texelFetch(tWide, p + ivec2(i & 3, i >> 2), 0).rgb; o = vec4(c * .0625, 1.); }', { tWide: { value: this.wide.texture } });
     this.U.tEnv.value = this.env.texture;
   }
+  panorama(r) { this.pe.tiles(r, this.wide, 4, 2); this.less.run(r, this.env); }
 }

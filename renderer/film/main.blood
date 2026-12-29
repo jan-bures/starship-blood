@@ -5,6 +5,11 @@
 //   NAME -       no files, for clean times
 //   step=N samples in one go, depth=N, seed=N, limit=X, blur=X (mirrors behind rough surfaces, 0.5 as in Cycles), split=N paths per visible point, hold=N samples that share one pattern, moments=N, check=1
 //   pairs=N      for learning how to remove noise: N pictures with few samples as NAME_1NNNN_K_SAMPLES_SPLIT.raw (light and marks), then the one with many as .pfm
+//   calm=X       means over the pictures before and after (core/calm.blood); X: how much of its noise a picture may differ and still count, about 1; lead=N, tail=N pictures at the ends that only help
+//   more=X most=N grain=N  with calm: pixels that still have more noise than X get more ways, up to `most` each and at least `grain` in one go, because the start of every go costs as much as 20 ways; X is a part of their brightness, about 0.02; steps=1 lists the goes
+//   far=N        with calm: above 4 km sky and Earth get N rounds of their own and are averaged over time as well
+//   own=FILE     names of the materials in the order in which the scene counts them, when PROGRAM holds those of several scenes
+//   cover=1      also NAME_1NNNN.layers (what share of a pixel lies where) and .need (ways that `more` asks for)
 //   net=FILE     takes the noise out with what tools/learn.py learned
 //   air=SHOT.air data=FOLDER rounds=N   sky, clouds, exhaust and lens as tools/media.mjs wrote them, with the film's pictures and clouds in FOLDER; gives NAME_1NNNN.pam too
 namespace film
@@ -22,6 +27,25 @@ fn key(a: [str], k: str, d: str) -> str {
 }
 fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$s\n")? } catch { _ => return } }
 
+/// Air, exhaust and lens for picture `at` of the file, whose surfaces shine as `light` says, and its files. `far`: sky and Earth, or 0 when they are still to be drawn.
+fn finish(mut s: Stage, mut fx: Vec<Effects>, light: vk.Buf, clean: bool, far: u64, at: u64, a: [str]) needs { std.Unsafe, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vk.Sys, vk.Call, Lay, Floats } fails { vk.Error, std.sys.IoError, std.Malformed, std.Overflow } {
+    let count = std.num.parse_u32(a[6])?
+    let t0 = std.perf.now_ns()
+    let image: Vec<u8> = []
+    if fx.len() > 0 { fx[0].draw(mut s, at, std.num.parse_u32(key(a, "rounds", "10"))?, count, if clean { light.at } else { 0 }, far)?; image = fx[0].develop(mut s, at)? }
+    let t1 = std.perf.now_ns()
+    if a[3] != "-" && key(a, "pfm", "1") != "0" { std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.pfm", pfm(s.wide, s.high, s.fetch(if fx.len() > 0 { fx[0].light } else { light }, if fx.len() > 0 || clean { 1 } else { count })?))? }
+    if fx.len() == 0 { return }
+    let e = fx[0]
+    say("  files ${e.read_ms} bodies ${e.ms[0]} air ${e.ms[1]} steam ${e.ms[2]} plume ${e.ms[3]} flow ${e.ms[4]} jets ${e.ms[5]} plasma ${e.ms[6]} sum ${e.ms[7]} lens ${e.ms[8]} water ${e.ms[9]} wall ${(t1 - t0) / 1000000}")
+    if a[3] != "-" {
+        let o = std.bytes.Bytes.with_capacity(image.len() + 99)
+        o.push_str("P7\nWIDTH ${s.wide}\nHEIGHT ${s.high}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n")
+        o.push_bytes(image)
+        std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.pam", std.bytes.Bytes.into_vec(move o))?
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()
     if a.len() < 8 { std.sys.Stdio.eprintln("film SCENE.star PROGRAM OUTDIR NAME width height samples frames [key=value ...]"); return 2 }
@@ -32,7 +56,11 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     let code = std.sys.Fs.read("${a[1]}.spv")?
     let bake = std.sys.Fs.read("${a[1]}_bake.spv")?
     let calls: Vec<Vec<u8>> = []
-    for l in std.sys.Fs.read_text("${a[1]}.list")?.split("\n") { let n = l.trim(); if n.len() > 0 { calls.push(std.sys.Fs.read("gen/call/$n.spv")?) } }
+    let all: Vec<str> = []
+    for l in std.sys.Fs.read_text("${a[1]}.list")?.split("\n") { let n = l.trim(); if n.len() > 0 { all.push(n.clone()); calls.push(std.sys.Fs.read("gen/call/$n.spv")?) } }
+    let own: Vec<str> = []
+    if key(a, "own", "") != "" { for l in std.sys.Fs.read_text(key(a, "own", ""))?.split("\n") { own.push(l.trim().clone()) } }
+    if own.len() > 0 { star.rename(own, all) catch { BadFile { why } => { say("materials: $why"); return 1 } } }
     let t1 = std.perf.now_ns()
     provide { std.Unsafe } { provide { std.tasks.PoolTasks } { provide { vk.Sys, vk.Call, Lay, Floats } {
         try {
@@ -44,57 +72,98 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
             s.split = std.num.parse_u32(key(a, "split", "1"))?
             let seed = std.num.parse_u32(key(a, "seed", "1"))?
             let t2 = std.perf.now_ns()
-            let p = s.d.rays(code, [], calls)?
-            let pb = s.d.rays(bake, [], calls)?
+            let progs = s.d.rays([code, bake], [], calls)?
+            let (p, pb) = (progs[0], progs[1])
             let t3 = std.perf.now_ns()
             say("${s.d.name}: read ${(t1 - t0) / 1000000} ms, sent ${(t2 - t1) / 1000000} ms, program ${(t3 - t2) / 1000000} ms, ${s.d.on_card / 1048576} MB on the card, ${s.star.bodies} bodies, ${s.star.frames} frames")
             let air = key(a, "air", "")
-            let rounds = std.num.parse_u32(key(a, "rounds", "10"))?
             let fx: Vec<Effects> = []
             if air != "" { fx.push(Effects.new(mut s, std.sys.Fs.read(air)?, key(a, "data", "."))?); say("effects ${(std.perf.now_ns() - t3) / 1000000} ms, ${s.d.on_card / 1048576} MB on the card") }
             let net: Vec<Cleaner> = []
             if key(a, "net", "") != "" { net.push(Cleaner.new(mut s, std.sys.Fs.read(key(a, "net", ""))?)?) }
             let many = std.num.parse_u64(a[7])?
             let from = std.num.parse_u64(key(a, "from", "0"))?
-            for i in 0..if many == 0 { s.star.frames } else { many } {
-                s.seed = sh.hash2(seed, i.to_u32())
+            // calm=X: means over the pictures before and after; the first `lead` and the last `tail` pictures only help the others
+            let far = std.num.parse_u32(key(a, "far", "0"))?
+            let calm: Vec<Calm> = []
+            let room = std.num.parse_f32(key(a, "calm", "0"))?
+            if room > 0.0 && net.len() > 0 { calm.push(Calm.new(mut s, room, far > 0)?) }
+            let more = std.num.parse_f32(key(a, "more", "0"))?
+            let most = std.num.parse_u32(key(a, "most", "1024"))?
+            let lead = std.num.parse_u64(key(a, "lead", "0"))?
+            let tail = std.num.parse_u64(key(a, "tail", "0"))?
+            let count_all = if many == 0 { s.star.frames - from } else { many }
+            for i in 0..count_all {
                 let b0 = std.perf.now_ns()
                 let at = (i + from) % s.star.frames
+                // the number of the picture, so that parts of a shot fit together
+                let no = s.star.frame(at).no
+                s.seed = sh.hash2(seed, no)
                 if fx.len() > 0 { s.fish = fx[0].fish(at) }
                 let put = s.set(at)?
                 let skin = s.bake(pb)?
-                if fx.len() > 0 { fx[0].set(mut s, at)? }
+                if fx.len() > 0 && (calm.len() == 0 || i == 0 || fx[0].shades(at)) { fx[0].set(mut s, at)? }
                 let b1 = std.perf.now_ns()
                 for k in 0..std.num.parse_u64(key(a, "pairs", "0"))? {
                     let (n, split) = [(16u32, 4u32), (32, 2), (64, 2), (8, 2), (128, 2), (64, 4)][(k + i) % 6]
                     let own = s.split
                     s.split = split
-                    s.seed = sh.hash2(seed + 1000 + k.to_u32(), i.to_u32())
-                    let _ = s.trace(p, n, n)?
+                    s.seed = sh.hash2(seed + 1000 + k.to_u32(), no)
+                    let _ = s.trace(p, 0, n, n)?
                     s.split = own
                     std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}_${k}_${n}_$split.raw", s.raw(s.sums, 16)?)?
                     std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}_${k}_${n}_$split.marks", s.raw(s.marks, 40)?)?
                 }
-                s.seed = sh.hash2(seed, i.to_u32())
-                let ms = s.trace(p, count, step)?
-                let image: Vec<u8> = []
+                s.seed = sh.hash2(seed, no)
+                let ms: f64 = 0.0
+                let half: u32 = 0
+                if calm.len() > 0 {
+                    calm[0].open(mut s, i)
+                    half = (count / 2 + step - 1) / step * step
+                    ms = s.trace(p, 0, half, step)?
+                    calm[0].first(mut s, mut net[0], half)?
+                }
+                ms += s.trace(p, half, count, step)?
                 if net.len() > 0 { net[0].run(mut s, count)? }
-                if fx.len() > 0 { fx[0].draw(mut s, at, rounds, count, if net.len() > 0 { net[0].light.at } else { 0 })?; image = fx[0].develop(mut s, at)? }
+                let extra: f64 = 0.0
+                if calm.len() > 0 && more > 0.0 {
+                    extra = calm[0].more(mut s, p, net[0].light.at, net[0].bright, count, more, most, std.num.parse_u32(key(a, "grain", "32"))?)?
+                    net[0].run(mut s, count)?
+                }
+                if key(a, "cover", "0") == "1" {
+                    std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.layers", s.raw(s.layers, 40)?)?
+                    if calm.len() > 0 { std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.need", s.raw(calm[0].need, 4)?)? }
+                }
                 let b2 = std.perf.now_ns()
                 if key(a, "pairs", "0") != "0" { std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.marks", s.raw(s.marks, 40)?)? }
-                if a[3] != "-" && key(a, "pfm", "1") != "0" { std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.pfm", pfm(s.wide, s.high, s.fetch(if fx.len() > 0 { fx[0].light } else { if net.len() > 0 { net[0].light } else { s.sums } }, if fx.len() > 0 || net.len() > 0 { 1 } else { count })?))? }
-                if fx.len() > 0 {
-                    let e = fx[0]
-                    say("  files ${e.read_ms} bodies ${e.ms[0]} air ${e.ms[1]} steam ${e.ms[2]} plume ${e.ms[3]} flow ${e.ms[4]} jets ${e.ms[5]} plasma ${e.ms[6]} sum ${e.ms[7]} lens ${e.ms[8]} water ${e.ms[9]}")
-                    if a[3] != "-" {
-                        let o = std.bytes.Bytes.with_capacity(image.len() + 99)
-                        o.push_str("P7\nWIDTH ${s.wide}\nHEIGHT ${s.high}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n")
-                        o.push_bytes(image)
-                        std.sys.Fs.write("${a[2]}/${a[3]}_${10000 + s.f.no}.pam", std.bytes.Bytes.into_vec(move o))?
-                    }
-                }
+                say("frame ${s.f.no} trace $ms more $extra (${if calm.len() > 0 { calm[0].extra / 1000000 } else { 0 }} M ways) trees $put skin $skin set ${(b1 - b0) / 1000000} wall ${(b2 - b0) / 1000000} lamps ${s.f.nlamps} moments ${s.nviews}")
+                if calm.len() > 0 && key(a, "steps", "0") == "1" { for t in calm[0].steps { say("  step ${t.0} ${t.1} ${t.2}") } }
                 if net.len() > 0 { say("  noise: network ${net[0].ms[0]} averages ${net[0].ms[1]}") }
-                say("frame ${s.f.no} trace $ms trees $put skin $skin set ${(b1 - b0) / 1000000} wall ${(b2 - b0) / 1000000} lamps ${s.f.nlamps} moments ${s.nviews}")
+                if calm.len() == 0 { finish(mut s, mut fx, if net.len() > 0 { net[0].light } else { s.sums }, net.len() > 0, 0, at, a)?; continue }
+                // pictures wait until the ones after them are there
+                let side = sh.CALM.to_u64()
+                calm[0].keep(mut s, i, count, half, more > 0.0, net[0].light.at, net[0].bright)?
+                // from high above, sky and Earth hardly change between pictures
+                if far > 0 && fx.len() > 0 && fx[0].height(at) > 4.0 { calm[0].sky(mut s, mut fx[0], i, at, far, count)? }
+                let ready: Vec<u64> = []
+                if i >= side { ready.push(i - side) }
+                if i + 1 == count_all { for j in (if count_all > side { count_all - side } else { 0 })..count_all { ready.push(j) } }
+                // which picture's places the bodies have
+                let placed = i
+                for j in ready {
+                    if j < lead || j + tail >= count_all { continue }
+                    let to = (j + from) % s.star.frames
+                    calm[0].mix(mut s, j)?
+                    if j != placed {
+                        if fx.len() > 0 { s.fish = fx[0].fish(to) }
+                        let _ = s.set(to)?
+                        placed = j
+                    }
+                    if fx.len() > 0 { fx[0].set(mut s, to)? }
+                    s.seed = sh.hash2(seed, s.f.no)
+                    say("  calm: kept ${calm[0].ms[0]} mixed ${calm[0].ms[1]} sky ${calm[0].ms[2]}")
+                    finish(mut s, mut fx, calm[0].light, true, calm[0].far(j), to, a)?
+                }
             }
             0
         } catch {

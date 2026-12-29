@@ -133,8 +133,12 @@ pub fn actuators(mut s: Scene, parent: i32, name: str, geo: i32, e: [Seat], plus
             let w = q.m.pt(v3(WELL_X, WELL_Y * y, q.zw))
             let p = q.m.pt(v3(LUG.x, LUG.y * y, LUG.z))
             let n = s.node("TVC_${id}_$half", root, hi, along(w, p, q.m.x))
+            // both follow the lug on the engine; the rod slides in the housing
+            let way = Motion { kind: J_LINK, from: AT_A, to: AT_P, side: q.m.x, pt: [p, w, w, w], ..eng_swing(q.m) }
+            s.hang(n, way)
             s.one(n, label(l, NO[k % 26] + plus, e.len() == 3))
-            s.node("TVC_${id}_${half}_Rod", root, r, along(p, w, q.m.x))
+            let o = s.node("TVC_${id}_${half}_Rod", root, r, along(p, w, q.m.x))
+            s.hang(o, Motion { from: AT_P, to: AT_A, ..way })
             k += 1
         }
     }

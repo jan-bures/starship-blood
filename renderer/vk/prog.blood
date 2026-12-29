@@ -2,7 +2,7 @@
 namespace vk
 
 /// A program; `table` is the entry that a ray program is started from.
-@derive(Copy) pub struct Prog { id: u64, table: u64 = 0, pub calls: u64 = 0 }
+@derive(Copy) pub struct Prog { id: u64, table: u64 = 0, asked: u64 = 0, pub calls: u64 = 0 }
 
 fn Dev.module(mut d: Dev, code: [u8]) -> u64 needs { std.Unsafe, Sys, Call } fails { Error } {
     let b = d.buf(code.len(), .Send)?
@@ -51,14 +51,16 @@ pub fn Dev.compute(mut d: Dev, code: [u8], set: [u32]) -> Prog needs { std.Unsaf
     ok("vkCreateComputePipelines", Call.c6(d.fun("vkCreateComputePipelines"), d.dev, 0, 1, p, 0, out))?
     Prog { id: peek64(out) }
 }
-/// A ray program that does all its work in the first stage; it may ask the programs `calls` by their number.
-pub fn Dev.rays(mut d: Dev, code: [u8], set: [u32], calls: [Vec<u8>]) -> Prog needs { std.Unsafe, Sys, Call } fails { Error } {
-    let n = calls.len() + 1
-    let ms: Vec<u64> = [d.module(code)?]
+/// Ray programs that do all their work in the first stage; they may ask the programs `calls` by their number. They are made together, because the driver takes long for so many.
+pub fn Dev.rays(mut d: Dev, codes: [Vec<u8>], set: [u32], calls: [Vec<u8>]) -> Vec<Prog> needs { std.Unsafe, Sys, Call } fails { Error } {
+    let first = codes.len()
+    let n = calls.len() + first
+    let ms: Vec<u64> = []
+    for c in codes { ms.push(d.module(c)?) }
     for c in calls { ms.push(d.module(c)?) }
     d.m.clear()
     let ss: Vec<u64> = []
-    for i in 0..n { let s = d.stage(ms[i], set[0..if i == 0 { set.len() } else { 0 }], if i == 0 { 256 } else { 0x2000 }); ss.push(s) }
+    for i in 0..n { let s = d.stage(ms[i], set[0..if i < first { set.len() } else { 0 }], if i < first { 256 } else { 0x2000 }); ss.push(s) }
     let none: u32 = 0xffffffff
     let g0: u64 = 0
     for i in 0..n {
@@ -87,7 +89,7 @@ pub fn Dev.rays(mut d: Dev, code: [u8], set: [u32], calls: [Vec<u8>]) -> Prog ne
     let id = peek64(out)
     let t = d.buf(n * 64, .Send)?
     for i in 0..n { ok("vkGetRayTracingShaderGroupHandlesKHR", Call.c6(d.fun("vkGetRayTracingShaderGroupHandlesKHR"), d.dev, id, i, 1, 32, t.map + i * 64))? }
-    Prog { id, table: t.at, calls: n - 1 }
+    [Prog { id, table: t.at + i * 64, asked: t.at + first * 64, calls: calls.len() } for i in 0..first]
 }
 /// Runs a program over `w` by `h` places; `data` goes along (at most 64 bytes).
 pub fn Dev.run(mut d: Dev, p: Prog, data: [u32], w: u32, h: u32) needs { std.Unsafe, Sys, Call } {
@@ -106,7 +108,7 @@ pub fn Dev.run(mut d: Dev, p: Prog, data: [u32], w: u32, h: u32) needs { std.Uns
     d.m.q(64)
     let z = d.m.zeros(24)
     let c_ = d.m.here(8)
-    d.m.q(if p.calls > 0 { p.table + 64 } else { 0 })
+    d.m.q(if p.calls > 0 { p.asked } else { 0 })
     d.m.q(if p.calls > 0 { 64 } else { 0 })
     d.m.q(p.calls * 64)
     let _ = Call.c8(d.fun("vkCmdTraceRaysKHR"), d.cmd, r, z, z, c_, w.to_u64(), h.to_u64(), 1)

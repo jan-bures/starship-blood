@@ -5,7 +5,7 @@ const Z_BOOSTER: f64 = 12.1
 const Z_SHIP: f64 = 84.4
 const Z_RAIL: f64 = 123.17
 const Z_CABLE: f64 = 142.0
-const Z_STAND: f64 = 8.55
+const Z_STAND: f64 = 10.5
 const Z_BSTAND: f64 = 6.25
 const LIFT: f64 = 9.5
 
@@ -89,11 +89,22 @@ priv fn layer_of(w: World, i: u64) -> u32 {
         k = w.parts[k].parent.to_u64()
     }
 }
+/// The joint that moves a part, or -1.
+priv fn way_of(w: World, i: u64) -> i32 {
+    let k = i
+    while w.parts[k].way < 0 && w.parts[k].parent >= 0 { k = w.parts[k].parent.to_u64() }
+    w.parts[k].way
+}
 priv fn place(w: World, i: u64, m: geo.M4) -> Place {
     let a = part_at(w, i, false).mul(m)
     let (r, k) = rig_part(w, i)
     let layer = layer_of(w, i)
-    Place { a, b: part_at(w, i, true).mul(m), in_a: layer < 6, m: if r == 0 { if layer < 6 { a } else { part_at(w, i, true).mul(m) } } else { inverse(part_at(w, k, false)).mul(a) }, rig: r, layer }
+    let b = part_at(w, i, true).mul(m)
+    let own = if r == 0 { if layer < 6 { a } else { b } } else { inverse(part_at(w, k, false)).mul(a) }
+    let way = way_of(w, i)
+    let turned: [geo.M4; 4] = [b; 4]
+    if way >= 0 { for q in 0..4u64 { turned[q] = part_at(w, k, true).mul(w.ways[way.to_u64()].pose(POSES[q + 1])).mul(own) } }
+    Place { a, b, in_a: layer < 6, m: own, rig: r, layer, way, turned }
 }
 priv fn inverse(m: geo.M4) -> geo.M4 {
     let d = m.x.dot(m.y.cross(m.z))
@@ -113,7 +124,7 @@ priv fn edge_of(name: str) -> f64 {
         "site" => 2.6
         "pad" | "tower" => 0.7
         "booster" | "ship" | "bfit" => 0.35
-        _ => 0.5
+        _ => if name.starts_with("Ship_") { 0.35 } else { 0.5 }
     }
 }
 /// The meshes `ms` in the same pieces as `os`.
@@ -155,15 +166,17 @@ pub fn pieces(w: World, move ms: Vec<Mesh>) -> Vec<Obj> {
 }
 /// Small plants hide nothing and get the light of the ground.
 fn Obj.plant(o: Obj) -> bool { o.name.starts_with("Tuft") }
+/// Eyes that look for sides which were wrongly taken for hidden, each time.
+const EYES: u64 = 400000
 /// Keeps the sides of triangles that can be seen from outside in either arrangement; a grating becomes two faces back to back, each with its own light. The answer is kept in a file, because it takes a while to find.
-pub fn cull(mut os: Vec<Obj>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+pub fn cull(mut card: Card, mut os: Vec<Obj>) needs { std.sys.Stdio, std.sys.Fs, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
     let total = 0u64
     let sum = 0.0
     for o in os {
         total += o.mesh.tris()
         for v in o.mesh.v { sum += v.p.x * 1.7 + v.p.y * 2.3 + v.p.z }
     }
-    let path = "build/sides2_${total}_${sum.abs().to_u64()}.bin"
+    let path = "build/sides3_${total}_${sum.abs().to_u64()}.bin"
     let flags: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => [] }
     if flags.len() != total {
         flags = Vec.filled(total, 0u8)
@@ -174,16 +187,32 @@ pub fn cull(mut os: Vec<Obj>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks
             b += o.mesh.tris()
         }
         for side in [false, true] {
-            let s = Stage.build(os, side)
+            let s = Stage.build(os, side, 0, false)
             // solids are closed, so only their front counts; gratings show both sides
             let need: Vec<u8> = [(if kind_of(geo.MATS[os[f[0].to_u64()].mesh.v[os[f[0].to_u64()].mesh.i[f[1].to_u64()].to_u64()].m.to_u64()]) == 4 { 3u8 } else { 1u8 }) & (3 ^ flags[base[f[0].to_u64()] + f[1].to_u64() / 3]) for f in s.from]
-            let v = seen(s, need)
+            let v = seen(mut card, s, need)?
             for i in 0..v.len() { flags[base[s.from[i][0].to_u64()] + s.from[i][1].to_u64() / 3] |= v[i] }
         }
-        for k in 0..3u32 { for side in [false, true] { repair(os, mut flags, base, side, 60000, 100 + k) } }
+        for pose in 1..5u64 {
+            // what the moving parts uncover on themselves and on their stage
+            let s = Stage.build(os, true, pose, false)
+            let near: Vec<bool> = [o.at.len() > 0 && (o.at[0].rig == 1 || o.at[0].rig == 2) for o in os]
+            let need: Vec<u8> = [if near[f[0].to_u64()] && !(kind_of(geo.MATS[os[f[0].to_u64()].mesh.v[os[f[0].to_u64()].mesh.i[f[1].to_u64()].to_u64()].m.to_u64()]) == 4) { 1u8 & (3 ^ flags[base[f[0].to_u64()] + f[1].to_u64() / 3]) } else { 0u8 } for f in s.from]
+            let v = seen(mut card, s, need)?
+            let new = 0u64
+            for i in 0..v.len() {
+                if v[i] != 0 { new += 1 }
+                flags[base[s.from[i][0].to_u64()] + s.from[i][1].to_u64() / 3] |= v[i]
+            }
+            say("    position $pose shows $new more sides")
+        }
+        for k in 0..3u32 { for side in [false, true] { repair(mut card, os, mut flags, base, side, EYES, 100 + k)? } }
+        for pose in 1..5u64 { repair(mut card, os, mut flags, base, true, EYES, 200 + pose.to_u32(), pose)? }
         try { std.sys.Fs.write_atomic(path, flags)? } catch { _ => say("could not write $path") }
     }
     let at = 0u64
+    // the closed sheet under the tiles of the flaps stays, though nobody sees it from near: it shows as soon as a coarse level drops the tiles
+    let bed = geo.mat_id("tile_bed")
     for o in mut os {
         let n = o.mesh.tris()
         if !o.plant() {
@@ -192,7 +221,7 @@ pub fn cull(mut os: Vec<Obj>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks
             let both = 0u64
             for t in 0..n {
                 let grate = kind_of(geo.MATS[o.mesh.v[o.mesh.i[t * 3].to_u64()].m.to_u64()]) == 4
-                let c = if o.name == "terrain" { 1u8 } else if grate { if flags[at + t] > 0 { 3 } else { 0 } } else { flags[at + t] & 3 }
+                let c = if o.name == "terrain" { 1u8 } else if grate { if flags[at + t] > 0 { 3 } else { 0 } } else { flags[at + t] & 3 | (if o.mesh.v[o.mesh.i[t * 3].to_u64()].m == bed { 1u8 } else { 0 }) }
                 if c == 3 { both += 1 }
                 if c & 1 != 0 { face(mut o.mesh, t, false, mut turned, mut keep) }
                 if c & 2 != 0 { face(mut o.mesh, t, true, mut turned, mut keep) }
@@ -291,7 +320,9 @@ pub fn calm_gaps(mut m: Mesh) {
         if face[i] == 0xFFFFFFFF || m.v[i].m == tile && !wall[i] { continue }
         let t = old[face[i].to_u64()]
         let n = dir[can[face[i].to_u64()].to_u64()]
-        m.v[i] = Vt { n: if n.len() > 0.0 { n.norm() } else { t.n }, la: t.la, lb: t.lb, m: if wall[i] { edge } else { m.v[i].m }, ..m.v[i] }
+        // the bottom and the walls of a gap see little of the sky, and mirror little of it
+        let k: f32 = if m.v[i].m == felt || wall[i] { 0.4 } else { 1.0 }
+        m.v[i] = Vt { n: if n.len() > 0.0 { n.norm() } else { t.n }, la: [t.la[0] * k, t.la[1] * k, t.la[2] * k, t.la[3] * k], lb: [t.lb[0] * k, t.lb[1] * k, t.lb[2] * k, t.lb[3] * k], m: if wall[i] { edge } else { m.v[i].m }, ..m.v[i] }
     }
 }
 fn Vt.sky(v: Vt) -> f64 { (v.la[3] + v.lb[3] + v.la[1] + v.lb[1]).to_f64() }

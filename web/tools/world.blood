@@ -1,10 +1,11 @@
 namespace tools
 
 /// A group of nodes that moves as one.
-pub struct Part { pub name: str, pub parent: i32, pub m: geo.M4 }
+/// `way`: number of the joint that moves it, -1 for none.
+pub struct Part { pub name: str, pub parent: i32, pub m: geo.M4, pub way: i32 = -1 }
 @derive(Copy)
 pub struct Use { pub geo: u32, pub part: u32, pub m: geo.M4 }
-pub struct World { pub geos: Vec<geo.Geo> = [], pub parts: Vec<Part> = [], pub uses: Vec<Use> = [] }
+pub struct World { pub geos: Vec<geo.Geo> = [], pub parts: Vec<Part> = [], pub uses: Vec<Use> = [], pub ways: Vec<geo.Motion> = [] }
 
 /// Nodes that the viewer moves or hides by themselves.
 priv fn moves(name: str) -> bool {
@@ -40,6 +41,8 @@ pub fn build_world(skin: bool) -> World needs { std.tasks.Tasks } {
     let w = World {}
     for k in 0..ss.len() {
         let base = w.geos.len().to_u32()
+        let first = w.ways.len().to_i32()
+        for m in ss[k].ways { w.ways.push(m) }
         let own: Vec<u32> = Vec.filled(ss[k].nodes.len(), 0u32)
         let at: Vec<geo.M4> = Vec.filled(ss[k].nodes.len(), geo.ID)
         w.parts.push(Part { name: ROOTS[k].clone(), parent: -1, m: geo.ID })
@@ -52,8 +55,9 @@ pub fn build_world(skin: bool) -> World needs { std.tasks.Tasks } {
                 m = at[p.to_u64()].mul(m)
                 o = own[p.to_u64()]
             }
-            if moves(ss[k].nodes[i].name) {
-                w.parts.push(Part { name: ss[k].nodes[i].name.clone(), parent: o.to_i32(), m })
+            let way = ss[k].nodes[i].way
+            if way >= 0 || moves(ss[k].nodes[i].name) {
+                w.parts.push(Part { name: ss[k].nodes[i].name.clone(), parent: o.to_i32(), m, way: if way < 0 { -1 } else { way + first } })
                 o = w.parts.len().to_u32() - 1
                 m = geo.ID
             }

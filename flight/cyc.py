@@ -341,15 +341,7 @@ def flap_skin():
                 CV.set(o, 'color', 3, XM, TM)
             for i, m in enumerate(o.data.materials):
                 if m == src: o.data.materials[i] = m2
-def flap_free(): # the braces between hull and aft flaps are there on the ground only: no view of a flight shows them
-    import bmesh
-    for k, s in (('Ship_AftFlap_A_Fixed', 1), ('Ship_AftFlap_B_Fixed', -1)):
-        o = O.get(k)
-        if not o or o.type != 'MESH': continue
-        own = {i for i, m in enumerate(o.data.materials) if m and any(q in m.name for q in ('eng_dark', 'steel_cast', 'steel_bright', 'black_paint', 'steel_panel'))}
-        b = bmesh.new(); b.from_mesh(o.data); off = lambda v: v.co.y * s - 4.5 < .525 and v.co.x < -.03 and any(abs(v.co.z - z) < .26 for z in (.66, 4.01, 8.13, 11.10))
-        gone = [f for f in b.faces if f.material_index in own and all(off(v) for v in f.verts)]; print('braces', k, len(gone)); bmesh.ops.delete(b, geom=gone, context='FACES'); b.to_mesh(o.data); b.free()
-if vis['ship']: flap_skin(); flap_free()
+if vis['ship']: flap_skin()
 # ---- lights: same units as in the film renderer (irradiance of the sun, candela for the lamps)
 sl = bpy.data.lights.new('Sun', 'SUN'); so = O.new('Sun', sl); S.collection.objects.link(so); sl.angle = .0093; E = [FR[i]['sun']['i'] for i in todo]; sl.energy = E[0]; CV.set(sl, 'energy', 0, XM, E); sc = [FR[i]['sun']['c'] for i in todo]; sl.color = sc[0]
 for j in range(3): CV.set(sl, 'color', j, XM, [v[j] for v in sc])

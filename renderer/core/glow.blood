@@ -87,7 +87,7 @@ pub fn flap_aft(z_: f32) -> f32 {
     if ((z_ < -0.1) || (z_ > 12.6)) { 0.0 } else { (if (z_ < 7.7) { 3.145 } else { ((3.145 * (12.6 - z_)) / 4.9) }) }
 }
 pub fn flap_fore(z_: f32) -> f32 {
-    if ((z_ < 41.87) || (z_ > 48.6)) { 0.0 } else { (if (z_ < 43.97) { (2.69 + (0.31 * (z_ - 41.87))) } else { ((3.34 * (48.6 - z_)) / 4.63) }) }
+    if ((z_ < 41.46) || (z_ > 48.35)) { 0.0 } else { (if (z_ < 43.6) { (2.63 + (0.32 * (z_ - 41.46))) } else { ((3.30 * (48.35 - z_)) / 4.75) }) }
 }
 pub fn edge_at(ay: f32, down: f32) -> f32 {
     // further down the ship the edge has already moved outwards
@@ -111,7 +111,7 @@ pub fn skirt(p: simd<f32, 4>, ay: f32) -> simd<f32, 2> {
         L = 1.7 + (0.7 * u)
     }
     if f > 0.0 {
-        let h = 4.18 - (0.316 * (zs - 43.25))
+        let h = 4.14 - (0.319 * (zs - 43.25))
         R = max(R, h + (f * pa().fa.z))
         M = mix(1.5, pa().fa.w / max(pa().fa.z, 0.3), min(f, 1.0))
         L = 1.7 + (0.6 * f)
@@ -174,7 +174,7 @@ pub fn glow(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32) -> Four {
             eb = min(eb, plank(m, v3(0.27, 5.005, 0.0), four_xy(pa().fa), max(flap_aft(clamp(z(p), 0.0, 12.5)), 0.01), 0.0, 12.6))
         }
         if z(p) > 36.0 {
-            eb = min(eb, plank(m, v3(-0.55, 4.18 - (0.316 * (z(p) - 43.25)), 0.0), four_zw(pa().fa), max(flap_fore(clamp(z(p), 41.9, 48.5)), 0.01), 41.87, 48.6))
+            eb = min(eb, plank(m, v3(-1.80 + (0.076 * (z(p) - 42.07)), 4.14 - (0.319 * (z(p) - 43.25)), 0.0), four_zw(pa().fa), max(flap_fore(clamp(z(p), 41.5, 48.3)), 0.01), 41.46, 48.35))
         }
         if z(p) < 15.0 {
             eb = min(eb, length(max3(v3(abs(x(m) - 0.30) - 0.40, abs(y(m) - 4.8) - 0.36, max(-z(p), z(p) - 13.5)), all3(0.0))))

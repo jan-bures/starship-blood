@@ -1,0 +1,310 @@
+// Averages the light of a surface over the pictures before and after, so that what is left of the noise does not flicker.
+// Every pixel remembers which point of which body it shows. That point is looked up in the other pictures: bodies and camera of each of them are known, so nothing has to be guessed.
+// Reflections wander over a surface. They are kept sharp because pictures count in pairs, one before and one after: what changes evenly cancels out, and a pair that disagrees with the middle by more than its noise does not count.
+namespace sh
+
+/// The point that the middle of a pixel shows, in the space of its body; `body` is its number plus one, 0 for nothing.
+@repr(C) @derive(Copy) pub struct Where { pub x: f32, pub y: f32, pub z: f32, pub body: u32 }
+/// How many pictures count on each side.
+pub const CALM: u32 = 4
+
+//! write pc.F.v[0].spots
+pub fn put_where(i: u32, s: Where) { }
+//! read pc.F.v[0].layers
+fn where_mid(i: u32) -> Where { Where { x: 0.0, y: 0.0, z: 0.0, body: 0 } }
+//! read pc.F.v[0].veils
+fn where_far(i: u32) -> Where { Where { x: 0.0, y: 0.0, z: 0.0, body: 0 } }
+//! read pc.F.v[0].sums
+fn seen_mid(i: u32) -> Half4 { Half4 { a: 0, b: 0 } }
+//! read pc.F.v[0].part
+fn seen_far(i: u32) -> Half4 { Half4 { a: 0, b: 0 } }
+
+/// Light without the colour of the surface and the share of surfaces; colour and how unsure this picture is. `veils`: light of the network, `part`: what it makes of the first half of the ways.
+/// The difference of the two is as large as the noise that is still in the whole.
+pub fn calm_keep(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    let c = clean_veil(at)
+    let h = clean_half(at)
+    let a = paint_of(mark_at(at), shot().count.to_f32())
+    let m = four(min(c.x / x(a), 6e4), min(c.y / y(a), 6e4), min(c.z / z(a), 6e4), c.w)
+    let e = tone(m) - tone(four(h.x / x(a), h.y / y(a), h.z / z(a), h.w))
+    // `v0` ways made the half, more than twice as many can have made the whole
+    let n = if shot().need != 0 { umax(need_at(at), shot().count) } else { shot().count }
+    let k = shot().v0.to_f32() / (n - shot().v0).to_f32()
+    put_half(at * 2, shut4(m))
+    put_half(at * 2 + 1, shut4(four(x(a), y(a), z(a), min(dot(e, e) * k / 3.0, 99.0))))
+}
+/// How many ways a pixel needs until what is left of its noise is no more than `jit`: `count` have been taken, `v0` is the most.
+pub fn calm_need(px: u32, py: u32) {
+    let w = shot().wide
+    let h = shot().high
+    let n: f32 = 0.0
+    let sum: f32 = 0.0
+    for j in 0..5u32 { for i in 0..5u32 {
+        let qx = px + i
+        let qy = py + j
+        if qx < 2 || qy < 2 || qx >= w + 2 || qy >= h + 2 { continue }
+        let q = (qy - 2) * w + qx - 2
+        let c = clean_veil(q)
+        if c.w < 0.003 { continue }
+        let g = (if i == 2 { 2.0 } else { 1.0 }) * (if j == 2 { 2.0 } else { 1.0 })
+        let e = tone(c) - tone(clean_half(q))
+        sum += g * min(dot(e, e) / 3.0, 4.0)
+        n += g
+    } }
+    let k = if n > 0.0 { sum / n / (shot().jit * shot().jit) } else { 0.0 }
+    put_need(py * w + px, (min(k, shot().v0.to_f32() / shot().count.to_f32()) * shot().count.to_f32()).to_u32())
+}
+//! write pc.F.v[0].dst
+fn put_need(i: u32, n: u32) { }
+//! read pc.F.v[0].part
+fn clean_half(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! read pc.F.v[0].veils
+fn clean_veil(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+
+/// Where a camera shows a point: pixels from the left and from the top, and 1 when it lies in front.
+pub fn shown(e: View, p: simd<f32, 4>) -> simd<f32, 4> {
+    let v = p - v3(e.ex, e.ey, e.ez)
+    let f = v3(e.fx, e.fy, e.fz)
+    let r = v3(e.rx, e.ry, e.rz)
+    let u = v3(e.ux, e.uy, e.uz)
+    let deep = dot(v, f) / dot(f, f)
+    if deep <= 1e-4 { return v3(-1e6, -1e6, 0.0) }
+    let a = dot(v, r) / (dot(r, r) * deep)
+    let b = dot(v, u) / (dot(u, u) * deep)
+    if e.fish > 0.0 {
+        // eye_ray turned round: how far out the lens shows what a straight one shows at `far`
+        let q = shot().wide.to_f32() / shot().high.to_f32()
+        let k = sqrt(dot(r, r) + dot(u, u))
+        let far = sqrt((a * a * q * q + b * b) / (q * q + 1.0))
+        let w = atan2(k, 1.0)
+        let lo: f32 = 0.0
+        let hi: f32 = 1.6
+        for i in 0..22u32 {
+            let m = (lo + hi) * 0.5
+            if mix(m, tan(min(m * w, 1.55)) / k, e.fish) < far { lo = m } else { hi = m }
+        }
+        let s = if far > 1e-4 { lo / far } else { w / k * e.fish + (1.0 - e.fish) }
+        a = a * s
+        b = b * s
+    }
+    v3((a + 1.0) * 0.5 * shot().wide.to_f32(), (1.0 - b) * 0.5 * shot().high.to_f32(), 1.0)
+}
+fn gap(a: Where, b: Where) -> f32 { if a.body != b.body { 1e9 } else { length(v3(a.x - b.x, a.y - b.y, a.z - b.z)) } }
+/// Weights of Catmull and Rom for the pixels -1, 0, 1, 2.
+fn rom(t: f32, i: u32) -> f32 {
+    if i == 0 { return t * (-0.5 + t * (1.0 - 0.5 * t)) }
+    if i == 1 { return 1.0 + t * t * (1.5 * t - 2.5) }
+    if i == 2 { return t * (0.5 + t * (2.0 - 1.5 * t)) }
+    t * t * (0.5 * t - 0.5)
+}
+/// The same weights used twice, there and back: for the pixels -3 to 3.
+fn twice(t: f32, i: u32) -> f32 {
+    let s: f32 = 0.0
+    for k in 0..4u32 { if k + 3 >= i && k + 3 < i + 4 { s += rom(t, k) * rom(t, k + 3 - i) } }
+    s
+}
+/// With `v3` the pictures are those of sky and Earth: light and noise in one group for each pixel, noise 0 where they can't be seen; otherwise two groups, see `calm_keep`.
+@inline fn light_mid(q: u32) -> Four { if shot().v3 != 0 { open4(seen_mid(q)) } else { open4(seen_mid(q * 2)) } }
+@inline fn light_far(q: u32) -> Four { if shot().v3 != 0 { open4(seen_far(q)) } else { open4(seen_far(q * 2)) } }
+/// Looks up the points of this picture in another one, whose bodies and camera are the ones of this order: its light there and 1, or 0 when it can't be seen.
+pub fn calm_find(px: u32, py: u32) {
+    let w = shot().wide
+    let h = shot().high
+    let at = py * w + px
+    let part = light_mid(at).w
+    put_half(at, Half4 { a: 0, b: 0 })
+    if part < 0.003 { return }
+    // at the rim of a body the middle of a pixel can miss it: a neighbour tells how it moves
+    let from = at
+    if where_mid(at).body == 0 {
+        for i in 0..9u32 {
+            let qx = px + i % 3
+            let qy = py + i / 3
+            if qx > 0 && qy > 0 && qx <= w && qy <= h { let q = (qy - 1) * w + qx - 1; if where_mid(q).body != 0 { from = q } }
+        }
+        if from == at { return }
+    }
+    let p = where_mid(from)
+    let s = shown(view_at(0), put(body_at(p.body - 1, 0), v3(p.x, p.y, p.z)))
+    if z(s) < 0.5 { return }
+    // how far points of neighbouring pixels lie apart
+    let fx = from % w
+    let fy = from / w
+    let l = min(if fx > 0 { gap(p, where_mid(from - 1)) } else { 1e9 }, if fx + 1 < w { gap(p, where_mid(from + 1)) } else { 1e9 })
+    let t = min(if fy > 0 { gap(p, where_mid(from - w)) } else { 1e9 }, if fy + 1 < h { gap(p, where_mid(from + w)) } else { 1e9 })
+    let wide = if max(l, t) < 1e8 { max(l, t) } else { min(l, t) }
+    if wide > 1e8 { wide = 0.0 }
+    taken(px, py, x(s) - 0.5 + px.to_f32() - (from % w).to_f32(), y(s) - 0.5 + py.to_f32() - (from / w).to_f32(), p, wide, from == at, part)
+}
+/// Light of the other picture at `u`, `v`, for the pixel whose point is `p`.
+fn taken(px: u32, py: u32, u: f32, v: f32, p: Where, wide: f32, own: bool, part: f32) {
+    let w = shot().wide
+    let h = shot().high
+    let at = py * w + px
+    let sky = shot().v3 != 0
+    if !(u > -1.0 && v > -1.0 && u < w.to_f32() - 1.0 && v < h.to_f32() - 1.0) { return }
+    let i0 = floor(u)
+    let j0 = floor(v)
+    let sharp = all3(0.0)
+    let soft = all3(0.0)
+    let lo = all3(1e9)
+    let hi = all3(0.0)
+    let sum: f32 = 0.0
+    let all = true
+    for j in 0..4u32 { for i in 0..4u32 {
+        let qx = i0.to_i32() + i.to_i32() - 1
+        let qy = j0.to_i32() + j.to_i32() - 1
+        let mid = i > 0 && i < 3 && j > 0 && j < 3
+        let good = qx >= 0 && qy >= 0 && qx < w.to_i32() && qy < h.to_i32()
+        if good {
+            let q = qy.to_u32() * w + qx.to_u32()
+            let c = light_far(q)
+            if sky { good = c.w > 0.0 } else {
+                let k = where_far(q)
+                good = c.w > 0.02 && abs(c.w - part) < 0.35
+                if good && k.body != 0 {
+                    good = k.body == p.body
+                    if good && own && wide > 0.0 { good = gap(p, k) < wide * 3.0 }
+                }
+            }
+            if good {
+                let l_ = v3(c.x, c.y, c.z)
+                sharp = sharp + mul(l_, rom(u - i0, i) * rom(v - j0, j))
+                if mid {
+                    let k_ = (if i == 1 { 1.0 - u + i0 } else { u - i0 }) * (if j == 1 { 1.0 - v + j0 } else { v - j0 })
+                    soft = soft + mul(l_, k_)
+                    sum += k_
+                    lo = min3(lo, l_)
+                    hi = max3(hi, l_)
+                }
+            }
+        }
+        if !good { all = false }
+    } }
+    if sum < 0.3 { return }
+    let r = mul(soft, 1.0 / sum)
+    if all {
+        // Looking between pixels takes away some of the finest detail. This picture tells how much: the same done to it, there and back, takes twice as much.
+        let me = light_mid(at)
+        let m = v3(me.x, me.y, me.z)
+        let lost = all3(0.0)
+        if own { for j in 0..7u32 { for i in 0..7u32 {
+            let qx = px + i
+            let qy = py + j
+            if qx < 3 || qy < 3 || qx >= w + 3 || qy >= h + 3 { continue }
+            let q = (qy - 3) * w + qx - 3
+            let c = light_mid(q)
+            if sky { if c.w == 0.0 { continue } } else {
+                if gap(p, where_mid(q)) > wide * 7.0 { continue }
+                if abs(c.w - part) > 0.35 { continue }
+            }
+            lost = lost + mul(m - v3(c.x, c.y, c.z), twice(u - i0, i) * twice(v - j0, j))
+        } } }
+        let room = mul(hi - lo, 0.6)
+        r = max3(clamp3(sharp + mul(lost, 0.5), lo - room, hi + room), all3(0.0))
+    }
+    put_half(at, shut4(four(x(r), y(r), z(r), 1.0)))
+}
+/// Sky and Earth from the sums of the even and the odd rounds: their mean and what is left of their noise.
+pub fn far_keep(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    if layer_far(at, 2) < 0.0 { put_half(at, Half4 { a: 0, b: 0 }); return }
+    let a = clean_at(at * 2)
+    let b = clean_at(at * 2 + 1)
+    let ka = 1.0 / max(a.w, 1.0)
+    let kb = 1.0 / max(b.w, 1.0)
+    let k = 1.0 / max(a.w + b.w, 1.0)
+    let e = tone(four(a.x * ka, a.y * ka, a.z * ka, 1.0)) - tone(four(b.x * kb, b.y * kb, b.z * kb, 1.0))
+    put_half(at, shut4(four(min((a.x + b.x) * k, 6e4), min((a.y + b.y) * k, 6e4), min((a.z + b.z) * k, 6e4), clamp(dot(e, e) / 12.0, 1e-6, 99.0))))
+}
+//! read pc.F.v[0].bodies
+fn view_far(i: u32) -> View { View { tlas: 0, ex: 0.0, ey: 0.0, ez: 0.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 0.0, uz: 1.0, fx: 0.0, fy: 1.0, fz: 0.0, cone: 0.0, fish: 0.0 } }
+//! at pc.F.v[0].veils
+fn air_far() -> Air { air() }
+/// `calm_find` for sky and Earth: the ground turns below, the sky stands still. `views` and `air` belong to this picture, `bodies` and `veils` to the other one.
+pub fn far_find(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    put_half(at, Half4 { a: 0, b: 0 })
+    let part = light_mid(at).w
+    if part == 0.0 { return }
+    let d = eye_ray(view_at(0), px, py, v2(0.5, 0.5))
+    let mu = dot(air().up, d)
+    let t = to_ground(air().height, mu)
+    let v = d
+    if t > 0.0 {
+        let p = normalize(mul(air().up, Re_ + air().height) + mul(d, t))
+        let q = mul(air_far().gx, dot(air().gx, p)) + mul(air_far().gy, dot(air().gy, p)) + mul(air_far().gz, dot(air().gz, p))
+        v = normalize(mul(q - air_far().up, Re_) - mul(air_far().up, air_far().height))
+    }
+    let e = view_far(0)
+    let s = shown(e, v3(e.ex, e.ey, e.ez) + v)
+    if z(s) < 0.5 { return }
+    taken(px, py, x(s) - 0.5, y(s) - 0.5, Where { x: 0.0, y: 0.0, z: 0.0, body: 0 }, 0.0, true, part)
+}
+/// What was found in picture number `k` of the others.
+@inline fn found(k: u32, at: u32) -> Four { open4(one_at(k * shot().v2 + at)) }
+@inline fn tone(c: Four) -> simd<f32, 4> { let e = shot().limit; v3(log(c.x * e + 0.06), log(c.y * e + 0.06), log(c.z * e + 0.06)) }
+/// The mean over all pictures. `v1`: a bit for each of them that is there, first those before, from near to far, then those after. `jit`: how picky, as a multiple of the noise.
+pub fn calm_mix(px: u32, py: u32) {
+    let w = shot().wide
+    let h = shot().high
+    let at = py * w + px
+    let me = light_mid(at)
+    let sky = shot().v3 != 0
+    let paint = if sky { four(1.0, 1.0, 1.0, me.w) } else { open4(seen_mid(at * 2 + 1)) }
+    let least: f32 = if sky { 0.0 } else { 0.003 }
+    let sum = v3(me.x, me.y, me.z)
+    let all: f32 = 1.0
+    if me.w > least {
+        // squares of the differences over a patch, and how large they would be from noise alone
+        let off: [f32; 8] = [0.0; 8]
+        let has: [f32; 8] = [0.0; 8]
+        let two: [f32; 4] = [0.0; 4]
+        let both: [f32; 4] = [0.0; 4]
+        let noise: f32 = 0.0
+        let n: f32 = 0.0
+        for j in 0..7u32 { for i in 0..7u32 {
+            let qx = px + i
+            let qy = py + j
+            if qx < 3 || qy < 3 || qx >= w + 3 || qy >= h + 3 { continue }
+            let q = (qy - 3) * w + qx - 3
+            let c = light_mid(q)
+            if c.w <= least { continue }
+            noise += if sky { c.w } else { open4(seen_mid(q * 2 + 1)).w }
+            n += 1.0
+            if i < 1 || j < 1 || i > 5 || j > 5 { continue }
+            let g = (if i == 3 { 2.0 } else { 1.0 }) * (if j == 3 { 2.0 } else { 1.0 })
+            let m = tone(c)
+            for k in 0..CALM {
+                let a = found(k, q)
+                let b = found(k + CALM, q)
+                let da = tone(a) - m
+                let db = tone(b) - m
+                if a.w > 0.5 { off[k] += g * dot(da, da); has[k] += g }
+                if b.w > 0.5 { off[k + CALM] += g * dot(db, db); has[k + CALM] += g }
+                if a.w > 0.5 && b.w > 0.5 { let d = mul(da + db, 0.5); two[k] += g * dot(d, d); both[k] += g }
+            }
+        } }
+        let e = noise / max(n, 1.0) + 1e-6
+        for k in 0..CALM {
+            let a = found(k, at)
+            let b = found(k + CALM, at)
+            let ka: f32 = 0.0
+            let kb: f32 = 0.0
+            if a.w > 0.5 { ka = agree(off[k] / (3.0 * has[k]), e, 2.0) }
+            if b.w > 0.5 { kb = agree(off[k + CALM] / (3.0 * has[k + CALM]), e, 2.0) }
+            // alone they lean to one side
+            let g = min(ka, kb)
+            if a.w > 0.5 && b.w > 0.5 { g = max(g, agree(two[k] / (3.0 * both[k]), e, 1.5)) }
+            ka = max(ka * 0.5, g)
+            kb = max(kb * 0.5, g)
+            sum = sum + mul(v3(a.x, a.y, a.z), ka) + mul(v3(b.x, b.y, b.z), kb)
+            all += ka + kb
+        }
+    }
+    sum = mul(sum, 1.0 / all)
+    put_four(at, four(x(sum) * paint.x, y(sum) * paint.y, z(sum) * paint.z, me.w))
+}
+/// How much a picture counts whose mean square of differences is `d`: all while noise with the square `e` in each of both explains it (`share` times), then quickly less.
+fn agree(d: f32, e: f32, share: f32) -> f32 { exp(-max(d - share * e, 0.0) / (shot().jit * e + 4e-5)) }

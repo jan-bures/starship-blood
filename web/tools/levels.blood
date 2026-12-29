@@ -10,6 +10,15 @@ fn tone(o: Obj, t: u32, level: u64) -> f64 {
     if m.name == "tile_pin" { return if level < 1 { 0.4 } else { 0.015 } }
     m.c.x * 0.3 * v.c.x + m.c.y * 0.6 * v.c.y + m.c.z * 0.1 * v.c.z
 }
+/// True within a closed body: most of what one sees is a back.
+fn inside(b: Bvh, p: F3) -> bool {
+    let n = 0u64
+    for d in cosdirs(32) { for k in [1.0f64, -1.0] {
+        let h = b.trace(p, d.mul(k.to_f32()), 0.0, 400.0, false)
+        if h.t < 1.0e20 && h.back { n += 1 }
+    } }
+    n > 14
+}
 priv struct Eyes { a: Stage, b: Stage, full: Vec<Obj>, cut: Vec<Obj>, err: Vec<f64>, level: u64 }
 /// First front that a ray meets.
 priv fn front_hit(q: Eyes, o: F3, d: F3) -> Hit {
@@ -27,9 +36,9 @@ priv fn front_hit(q: Eyes, o: F3, d: F3) -> Hit {
             let f = q.b.from[t.tag.to_u64()]
             let c = q.cut[f[0].to_u64()]
             let e = q.err[f[0].to_u64()]
-            let unit = (1.4 * (finest(c.name) + 1.1 * e)).to_f32()
-            let k = at - unit * (c.mesh.v[c.mesh.i[f[1].to_u64()].to_u64()].l.to_f32() - 3.0)
-            if last > 1.0e29 { last = at + unit * 4.0 }
+            let unit = finest(c.name) + 1.1 * e
+            let k = at - (1.4 * drawn_nearer(c.mesh.v[c.mesh.i[f[1].to_u64()].to_u64()].l, unit)).to_f32()
+            if last > 1.0e29 { last = at + (5.6 * unit).to_f32() }
             if k < key {
                 key = k
                 best = Hit { t: at, ..h }
@@ -147,8 +156,7 @@ fn short(p: F3) -> str { "${geo.jround(p.x.to_f64() * 100.0) / 100.0},${geo.jrou
 /// The pieces of `os` with the shape that the packed file gives them at one level.
 pub fn unpacked(os: [Obj], b: [u8], level: u64) -> Vec<Obj> {
     let q = codec.Pos { at: 0 }
-    let n = codec.getvar(b, mut q)
-    q.at += geo.MATS.len() * 16 + 96
+    let n = open_head(b, mut q)
     for _ in 0..n { let _ = codec.getvar(b, mut q) }
     let out: Vec<Obj> = [Obj { name: o.name.clone(), at: o.at.clone(), edge: o.edge } for o in os]
     for _ in 0..n {

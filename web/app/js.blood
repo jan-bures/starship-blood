@@ -65,5 +65,6 @@ extern service Js {
     fn bool(sel: [u8], name: [u8], v: u32) = "js_bool"
     fn aria(sel: [u8], name: [u8], v: u32) = "js_aria"
     fn get(sel: [u8], name: [u8]) -> f64 = "js_get"
+    fn pad(x: f64, y: f64) = "js_pad"
     fn media(q: [u8]) -> u32 = "js_media"
 }

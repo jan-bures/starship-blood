@@ -48,15 +48,62 @@ fn finest(name: str) -> f64 {
 fn level_err(name: str, l: u64) -> f64 {
     let far: [f64; 5] = [1.0, 4.0, 13.0, 36.0, 90.0]
     let most: [f64; 5] = [1.0, 4.0, 16.0, 64.0, 256.0]
-    finest(name) * (if name == "ship" || name == "booster" { far[l] } else { most[l] })
+    finest(name) * (if name == "ship" || name == "booster" || name.starts_with("Ship_") { far[l] } else { most[l] })
 }
-priv fn step_of(name: str) -> f64 { if name.starts_with("Raptor") || name.starts_with("TVC") { 0.0001 } else if name == "booster" || name == "ship" || name == "pad" || name == "tower" || name == "site" { 0.001 } else { 0.0005 } }
+priv fn step_of(name: str) -> f64 { if name.starts_with("Raptor") || name.starts_with("TVC") || name.starts_with("SL") { 0.0001 } else if name == "booster" || name == "ship" || name.starts_with("Ship_") || name == "pad" || name == "tower" || name == "site" { 0.001 } else { 0.0005 } }
 
 @derive(Copy)
 priv struct Box3 { lo: geo.V3, hi: geo.V3, n: u32, id: u32 }
 @derive(Copy)
 priv struct Key { k: u64, t: u32 }
 
+/// For every vertex the level from which on it is left out. Single tiles get lost at the coarse levels, one here and one there, and then the felt shows, which has the light of the dark place under them. Where a closed sheet lies right below, the felt goes first and the tiles all at once after it, and the sheet is what one sees.
+priv fn bedded(m: Mesh) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(m.v.len(), 99u8)
+    let sheet = geo.mat_id("tile_bed")
+    let felt = geo.mat_id("tile_felt")
+    let tr: Vec<Tr> = []
+    for t in 0..m.tris() { if m.v[m.i[t * 3].to_u64()].m == sheet {
+        let a = vf(m.v[m.i[t * 3].to_u64()].p)
+        tr.push(Tr { a, e1: vf(m.v[m.i[t * 3 + 1].to_u64()].p).sub(a), e2: vf(m.v[m.i[t * 3 + 2].to_u64()].p).sub(a), tag: t.to_u32() })
+    } }
+    if tr.len() == 0 { return out }
+    let bvh = Bvh.build(tr)
+    let can = canon(m.v, 20000.0)
+    let up: Vec<u32> = [i.to_u32() for i in 0..m.v.len()]
+    for t in 0..m.tris() {
+        let a = root(mut up, can[m.i[t * 3].to_u64()])
+        for q in 1..3u64 {
+            let b = root(mut up, can[m.i[t * 3 + q].to_u64()])
+            if a != b { up[b.to_u64()] = a }
+        }
+    }
+    // for each connected piece its area and how much of it has the sheet below, felt and tiles by themselves
+    let sum: Vec<[f64; 4]> = Vec.filled(m.v.len(), [0.0; 4])
+    for t in 0..m.tris() {
+        let v = m.v[m.i[t * 3].to_u64()]
+        if v.m == sheet || !geo.MATS[v.m.to_u64()].name.starts_with("tile_") && geo.MATS[v.m.to_u64()].name != "tile" { continue }
+        let a = vf(v.p)
+        let e1 = vf(m.v[m.i[t * 3 + 1].to_u64()].p).sub(a)
+        let e2 = vf(m.v[m.i[t * 3 + 2].to_u64()].p).sub(a)
+        let n = e1.cross(e2)
+        let l = n.dot(n).sqrt()
+        if l < 1.0e-10 { continue }
+        let r = root(mut up, can[m.i[t * 3].to_u64()]).to_u64()
+        let k = if v.m == felt { 0u64 } else { 2 }
+        let h = bvh.trace(a.mad(e1, 0.33).mad(e2, 0.33), n.mul(-1.0 / l), 0.0, 0.055, false)
+        sum[r][k] += l.to_f64()
+        if h.t < 0.055 && !h.back { sum[r][k + 1] += l.to_f64() }
+    }
+    for i in 0..m.v.len() {
+        let v = m.v[i]
+        if v.m == sheet || !geo.MATS[v.m.to_u64()].name.starts_with("tile_") && geo.MATS[v.m.to_u64()].name != "tile" { continue }
+        let s = sum[root(mut up, can[i]).to_u64()]
+        let k = if v.m == felt { 0u64 } else { 2 }
+        if s[k] > 0.0 && s[k + 1] > s[k] * 0.4 { out[i] = if k == 0 { 2u8 } else { 3 } }
+    }
+    out
+}
 /// Splits a piece into lumps, simplifies it and puts it into the order of the packed file.
 pub fn arrange(o: Obj, uvr: [Range]) -> codec.Part {
     let tols: Vec<Tol> = []
@@ -68,6 +115,7 @@ pub fn arrange(o: Obj, uvr: [Range]) -> codec.Part {
     }
     let lv = simplify(o.mesh, tols)
     let tri = lv.i[0].view_of()
+    let bed = bedded(o.mesh)
     let nv = o.mesh.v.len()
     // connected pieces
     let can = canon(o.mesh.v, 20000.0)
@@ -161,7 +209,7 @@ pub fn arrange(o: Obj, uvr: [Range]) -> codec.Part {
         let m: Vec<u32> = Vec.with_capacity(old.len())
         for g in old {
             let x = lv.to[l][g.to_u64()]
-            m.push(if x == codec.NONE { x } else { num[x.to_u64()] })
+            m.push(if x == codec.NONE || l >= bed[g.to_u64()].to_u64() { codec.NONE } else { num[x.to_u64()] })
         }
         p.map.push(m)
     }
@@ -188,7 +236,7 @@ pub fn arrange(o: Obj, uvr: [Range]) -> codec.Part {
         p.la.push(glow(v.la))
         p.lb.push(glow(v.lb))
     }
-    for pl in o.at { p.at.push(codec.Spot { m: flat(pl.m), fa: pl.fa.to_f32(), fb: pl.fb.to_f32(), on: (if pl.in_a { 1u32 } else { 0u32 }) | (if pl.in_b { 2u32 } else { 0u32 }) | pl.rig << 4 | pl.layer << 8 }) }
+    for pl in o.at { p.at.push(codec.Spot { m: flat(pl.m), fa: pl.fa.to_f32(), fb: pl.fb.to_f32(), on: (if pl.in_a { 1u32 } else { 0u32 }) | (if pl.in_b { 2u32 } else { 0u32 }) | pl.rig << 4 | pl.layer << 8 | (pl.way + 1).to_u32() << 16 }) }
     p
 }
 priv fn flat(m: geo.M4) -> [f32; 12] { [m.x.x.to_f32(), m.x.y.to_f32(), m.x.z.to_f32(), m.y.x.to_f32(), m.y.y.to_f32(), m.y.z.to_f32(), m.z.x.to_f32(), m.z.y.to_f32(), m.z.z.to_f32(), m.o.x.to_f32(), m.o.y.to_f32(), m.o.z.to_f32()] }

@@ -295,6 +295,8 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
         }
     }
     if pl().ig.x > 0.001 {
+        // `ic` below zero: no cloud, only a ball of fire
+        let ball = pl().ic < 0.0
         let c = v3(x2(pl().io), y2(pl().io), pl().ig.y)
         let h = mul(v3(pl().ig.z, pl().ig.z, pl().ig.w), 1.6)
         let b = crate(ro, rd, c - h, c + h)
@@ -307,6 +309,7 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
                 let p = ro + mul(rd, t)
                 t += dt
                 let e = (p - c) / v3(pl().ig.z, pl().ig.z, pl().ig.w)
+                if ball { e = e + mul(four_yzx(vol(0, mul(p, 0.045) - v3(0.0, 0.0, pl().tt * -0.8))) - all3(0.5), 0.9) }
                 let t1 = mul2(xy(e), 1.0 / (1.0 - (0.42 * smoothstep(-0.1, -1.1, z(e)))))
                 e = v3(x2(t1), y2(t1), z(e))
                 let sh = 1.0 - length(e)
@@ -314,6 +317,7 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
                     continue
                 }
                 let u = v3(x2(xy(p)), y2(xy(p)), z(p) - (pl().tt * 40.0))
+                if ball { u = mul(v3(x(p), y(p), z(p) + pl().tt * 9.0), 2.6) }
                 let q0 = mul(u, 0.034) + mul(four_yzx(vol(0, mul(u, 0.021))) - all3(0.5), 0.22)
                 let n = ((vol(0, q0).x * 0.46) + (vol(0, mul(q0, 2.7) + all3(0.3)).y * 0.30)) + (vol(0, mul(q0, 7.1) + all3(0.6)).w * 0.24)
                 // torn into rags: long gaps between the puffs, thin at the rim
@@ -327,6 +331,14 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
                 let up = smoothstep(-0.1, 0.75, z(e))
                 let rz = length2(xy(p) - pl().io)
                 let fire = (exp(((-rz) * rz) / 6.0) * smoothstep(2.5, -4.0, z(p))) * hot
+                if ball {
+                    // propellant that burns in the open next to a nozzle: opaque, yellow inside, orange where it is thin
+                    let heat = smoothstep(-0.05, 0.75, sh + (n - 0.55) * 1.6) * -pl().ic
+                    let k = exp(-r * pl().ig.x * dt)
+                    L = L + mul(mix3(mix3(v3(0.75, 0.16, 0.025), v3(1.5, 0.60, 0.13), smoothstep(0.0, 0.45, heat)), v3(3.4, 2.15, 0.85), smoothstep(0.35, 0.95, heat)), Tr * (1.0 - k))
+                    Tr = Tr * k
+                    continue
+                }
                 let C = mix3(mul(mul(mul(sun_at(air().height, dot(air().up, air().sun)), air().power), 0.045) * v3(0.70, 0.84, 1.12), 0.55 + (0.8 * n)) + mul(sky_on(dot(air().up, air().sun)), 0.26), mul(mul(mul(v3(1.0, 0.74, 0.42), 2.1), 0.45 + (1.1 * n)), pl().ic), fire)
                 let k = exp((((-r) * pl().ig.x) * mix(0.085, 0.30, fire)) * dt)
                 L = L + mul(mul(mul(C, Tr), pl().gain), 1.0 - k)
@@ -335,8 +347,10 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
         }
     }
     if pl().af.x > 0.001 {
-        // gas that burns off after an engine has stopped, as flight/sim/smoke.c worked it out (body 33: thickness, heat, soot). `af.y`: how much larger than there
+        // gas that burns off after an engine has stopped, as flight/sim/smoke.c worked it out (body 33: thickness, heat, soot). `af.y`: how much larger than there, `af.w`: turned around the axis, so that its first engine is the one that has stopped
         let k = pl().af.y
+        let tc = cos(pl().af.w)
+        let ts = sin(pl().af.w)
         let lo = mul(v3(-6.72, -6.72, -13.0), k)
         let hi = mul(v3(6.72, 6.72, 4.92), k)
         let b = crate(ro, rd, lo, hi)
@@ -354,7 +368,8 @@ pub fn exhaust(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) ->
                 let a = vol(0, u * v3(0.16, 0.16, 0.10) - v3(0.0, 0.0, pl().tt * 0.55))
                 let c = vol(0, u * v3(0.47, 0.47, 0.30) - v3(0.0, 0.0, pl().tt * 1.3) + mul(v3(a.x, a.y, a.z), 0.25))
                 let bend = (v3(a.y, a.z, a.w) - all3(0.5)) * v3(1.6, 1.6, 2.4) + (v3(c.y, c.z, c.w) - all3(0.5)) * v3(0.7, 0.7, 1.1)
-                let v = vol(33, (p + mul(bend, k) - lo) / (hi - lo))
+                let m = p + mul(bend, k)
+                let v = vol(33, (v3(x(m) * tc + y(m) * ts, y(m) * tc - x(m) * ts, z(m)) - lo) / (hi - lo))
                 let h = v.y * v.y
                 let d = v.x * v.x
                 if h + d < 0.004 { continue }
@@ -978,6 +993,90 @@ pub fn fld1(p: simd<f32, 4>, A: Four, B: Four, C: Four, mut s: f32) -> Four {
     }
     mix4(a, b, w)
 }
+/// Engines that burn one by one or swivel, each for itself: the whole exhaust of an engine, stream, diamonds and tongues of flame, hangs on its nozzle and turns with it. All streams come from the computed one of a single engine, turned around its axis so that they differ. Next to each other they mix with less air and reach further.
+/// `wind`: air that hits the exhaust from the side while the ship falls flat and swings up, its direction times (speed / 95 m/s)^2. Far from the nozzle, where the jet has lost its push, it bends the streams back and drives them apart: the engines on the windward side take the blow, the one behind them is sheltered, and the ends lash about.
+pub fn own_jets(ro: simd<f32, 4>, rd: simd<f32, 4>, D: f32, j0: f32) -> simd<f32, 4> {
+    let A = fl().a[0]
+    let B = fl().b[0]
+    let C = fl().c[0]
+    let De = C.z * 2.0
+    let de = fl().de
+    let jr = dith(j0, 0.0)
+    let L = all3(0.0)
+    let ne = umin(fl().ne.to_u32(), 33)
+    let sum: f32 = 0.0
+    for i in 0..ne { sum += fl().en[i.to_u64()].w }
+    let gust = length2(four_xy(fl().wind))
+    let to = if gust > 0.001 { mul2(four_xy(fl().wind), 1.0 / gust) } else { v2(1.0, 0.0) }
+    let q1 = min(gust, 1.0)
+    let far = (1.0 + 0.16 * clamp(sum - 1.0, 0.0, 2.0)) / (1.0 + 0.30 * q1)
+    for i in 0..ne {
+        let e = fl().en[i.to_u64()]
+        let g = fl().ed[i.to_u64()]
+        if e.w <= 0.002 { continue }
+        // the frame of the engine: the exit is 0, the exhaust runs along -z
+        let cz = normalize(v3(-g.x, -g.y, 1.0))
+        let cy = normalize(cross(cz, v3(cos(2.0944 * g.w), sin(2.0944 * g.w), 0.0)))
+        let cx = cross(cy, cz)
+        let o1 = ro - four_xyz(e)
+        let o = v3(dot(o1, cx), dot(o1, cy), dot(o1, cz))
+        let d = v3(dot(rd, cx), dot(rd, cy), dot(rd, cz))
+        // how far the wind moves this stream: downwind, and sideways away from the others
+        let hit = 0.00056 * gust * (1.0 - 0.60 * smoothstep(-0.5, 1.0, dot2(four_xy(e), to)) * clamp(sum - e.w, 0.0, 1.0))
+        let aside = 0.0135 * gust * (e.y * x2(to) - e.x * y2(to))
+        let q = funnel_down(o, d, de * 0.80, 0.135 + 0.40 * q1 + 0.03, 0.0, C.w * far)
+        q = v2(max(x2(q), 0.0), min(y2(q), D))
+        if y2(q) <= x2(q) { continue }
+        let N: u32 = (120.0 + 90.0 * q1).to_u32()
+        let dt = (y2(q) - x2(q)) / N.to_f32()
+        let t = x2(q) + dt * jr
+        let E = all3(0.0)
+        let o3 = 0.37 * g.w
+        for k in 0..N {
+            let p = o + mul(d, t)
+            t += dt
+            let s0 = -z(p)
+            if s0 < 0.0 { continue }
+            let h = hit * s0 * s0 * s0
+            let a = h / (1.0 + h / (0.7 * s0 + 0.1))
+            let b = aside * s0 * s0 / (1.0 + 0.04 * s0)
+            let la = mul2(four_zw(vol(0, v3(0.17 + 0.31 * g.w, 0.37, fl().tt * 0.35 - s0 * 0.0045))) - v2(0.5, 0.42), (1.2 + 9.0 * q1) * s0 * s0 / 625.0)
+            let dx = x2(to) * a - y2(to) * b + x2(la)
+            let dy = y2(to) * a + x2(to) * b + y2(la)
+            let wide = 1.0 / (1.0 + 0.85 * q1 * smoothstep(2.0, 24.0, s0))
+            p = v3((x(p) - dx * x(cx) - dy * y(cx)) * wide, (y(p) - dx * x(cy) - dy * y(cy)) * wide, z(p))
+            let p0 = p
+            let tb = smoothstep(0.8 * De, 4.0 * De, s0) * (1.0 + 2.4 * q1)
+            if tb > 0.0 {
+                let u = mul(v3(x(p), y(p), z(p) * 0.45 + fl().tt * 60.0), 1.0 / De) + all3(o3)
+                let t2 = xy(p) + mul2(four_zw(vol(0, mul(u, 0.95))) - v2(0.5, 0.42), De * 0.050 * tb)
+                p = v3(x2(t2), y2(t2), z(p) + (vol(0, mul(u, 0.95) + all3(0.37)).z - 0.5) * De * 0.10 * tb)
+            }
+            p = v3(x(p), y(p), z(p) + (fract(jr + k.to_f32() * 0.618034) - 0.5) * fl().bl * smoothstep(1.5 * De, 6.0 * De, s0))
+            let s: f32 = 0.0
+            let l = -z(p)
+            let v = fld0(v3(x(p) + B.x, y(p) + B.y, C.x - (if l > 4.0 { 4.0 + (l - 4.0) / far } else { l })), A, four(0.0, 0.0, 0.0, 0.0), C, mut s)
+            // one of them burns with more fuel at its rim
+            if g.w > 0.5 && g.w < 1.5 { v = four(v.x, v.y, v.z, min(1.0, v.w * (1.0 + 1.1 * exp(-dot2(xy(p0), xy(p0)) / (de * de * 0.45))))) }
+            if v.z < 0.004 { continue }
+            let fq = mul(v3(x(p), y(p), z(p) * 0.30 + fl().tt * 90.0), 2.6 / De) + all3(o3)
+            let n1 = vol(0, fq).w * 0.55 + vol(0, mul(fq, 2.3) + all3(0.31)).w * 0.45
+            let sq = v3(x(p) * 3.1 / De + o3, y(p) * 3.1 / De + o3, z(p) * 0.022 + fl().tt * 9.0)
+            let sn = smoothstep(0.32, 0.70, vol(0, sq).z * 0.55 + vol(0, sq * v3(2.1, 2.1, 1.7) + all3(0.43)).z * 0.45) * 1.25
+            let c = fire_of(v, C.y, s, De, smoothstep(0.30, 0.72, n1) * 1.25, sn, 0.0, length2(xy(p)) / C.z, de)
+            if fl().co > 0.0 && s0 < 11.5 * de {
+                let wq = mul(v3(x(p0) * 0.55 + o3, y(p0) * 0.55 + o3, z(p0) * 0.16 + fl().tt * 22.0), 1.0 / de)
+                let wb = mul2(four_zw(vol(0, mul(wq, 0.5))) - v2(0.5, 0.42), 1.1)
+                c = c + mul(shock_cones(p0, v3(0.0, 0.0, -1.0), de, n1, wb), fl().co * 8.0)
+            }
+            // torn up by the wind the flame burns with more air: salmon instead of violet
+            c = c * mix3(v3(1.25, 1.55, 1.25), v3(2.35, 1.75, 1.05), q1 * smoothstep(1.0, 12.0, s0))
+            E = E + mul(c, smoothstep(C.w, C.w * 0.30, s) * smoothstep(fl().cut + 6.0, fl().cut - 2.0, s0) * dt)
+        }
+        L = L + mul(E, e.w * mix(4.9 / De + 0.5, 1.6, 0.6))
+    }
+    L
+}
 pub fn jet(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Four {
     let ro = v3(dot(four_xyz(fl().mx), cam) + fl().mx.w, dot(four_xyz(fl().my), cam) + fl().my.w, dot(four_xyz(fl().mz), cam) + fl().mz.w)
     let rd = v3(dot(four_xyz(fl().mx), rl), dot(four_xyz(fl().my), rl), dot(four_xyz(fl().mz), rl))
@@ -990,7 +1089,9 @@ pub fn jet(cam: simd<f32, 4>, rl: simd<f32, 4>, D: f32, j0: f32, fr: f32) -> Fou
         }
     }
     let cn = (wS > 0.02) && (fl().co > 0.0)
+    if fl().own > 0.5 && fl().a[0].w > 0.002 { L = own_jets(ro, rd, D, j0) }
     for k in 0..2u32 {
+        if fl().own > 0.5 { break }
         let A = fl().a[k.to_u64()]
         let B = fl().b[k.to_u64()]
         let C = fl().c[k.to_u64()]

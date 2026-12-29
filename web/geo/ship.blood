@@ -12,12 +12,104 @@ pub fn build_ship(mut s: Scene, skin: bool = true) -> i32 {
     ship_aft(mut s, root)
     for m in [1.0f64, -1.0] {
         for g in [forward_flap(m, skin), aft_flap(m, skin)] {
-            // the film swings the flaps: what stays on the hull is a part of its own there
-            if skin { s.one(root, g.clone()) } else {
-                s.one(root, g.part(0, g.fixed, g.name))
-                s.one(root, g.part(g.fixed, g.fs.len(), "${g.name}_Fixed"))
+            for p in g.pieces() {
+                if skin {
+                    let n = s.one(root, p.g.clone())
+                    if p.way >= 0 { s.hang(n, g.ways[p.way.to_u64()]) }
+                    continue
+                }
+                // The film moves the pieces by name: the flap, what stays on the hull, and the links, each in its own frame, so that a telescope only stretches along its axis.
+                let q = p.g.clone()
+                if p.way < 0 {
+                    q.name = "${g.name}_Fixed"
+                    s.one(root, move q)
+                    continue
+                }
+                let w = g.ways[p.way.to_u64()]
+                if w.kind == J_LINK {
+                    q = q.moved(w.out())
+                    q.name = "${g.name}_L${p.way}"
+                    let n = s.one(root, move q, w.frame([0.0; 5]))
+                    s.hang(n, w)
+                } else {
+                    q.name = "${g.name}"
+                    let n = s.one(root, move q)
+                    s.hang(n, w)
+                }
             }
         }
     }
     root
 }
+
+/// The four flaps with everything on them, folded by the part `k` of the way.
+pub fn flaps_folded(k: f64, skin: bool) -> Vec<Geo> {
+    let out: Vec<Geo> = []
+    for g in flap_all(skin) { for q in g.pieces() { out.push(if q.way < 0 { q.g.clone() } else { q.g.moved(g.ways[q.way.to_u64()].pose(flap_at(k))) }) } }
+    out
+}
+priv fn flap_all(skin: bool = true) -> Vec<Geo> { [forward_flap(1.0, skin), forward_flap(-1.0, skin), aft_flap(1.0, skin), aft_flap(-1.0, skin)] }
+/// Angles of the joints with the flaps folded by the part `k` of the way.
+pub fn flap_at(k: f64) -> [f64; 5] { [74.0 * k, 60.0 * k, 0.0, 0.0, 0.0] }
+test "the pieces of a flap add up to the whole flap" {
+    for g in flap_all() {
+        let n = 0u64
+        let a = 0.0
+        let b = 0.0
+        for v in g.fv { a += g.p[v.to_u64()].x + 2.0 * g.p[v.to_u64()].y + 3.0 * g.p[v.to_u64()].z }
+        for q in g.pieces() {
+            n += q.g.fs.len()
+            for v in q.g.fv { b += q.g.p[v.to_u64()].x + 2.0 * q.g.p[v.to_u64()].y + 3.0 * q.g.p[v.to_u64()].z }
+        }
+        assert n == g.fs.len() && (a - b).abs() < 0.001
+    }
+}
+test "every link hangs on its points and reaches the next one" {
+    for g in flap_all() {
+        for w in g.ways {
+            for i in 0..=20u64 {
+                let v = flap_at(i.to_f64() / 20.0)
+                let q = w.points(v)
+                let m = w.pose(v)
+                if w.kind != J_LINK { continue }
+                let a = m.pt(w.pt[w.from.to_u64()])
+                assert a.dist(q[w.from.to_u64()]) < 0.0001 || w.long
+                let d = q[w.to.to_u64()].sub(q[w.from.to_u64()]).norm()
+                let e = m.dir(w.pt[w.to.to_u64()].sub(w.pt[w.from.to_u64()])).norm()
+                assert d.dist(e) < 0.0001
+                // a bar reaches exactly from fitting to fitting
+                if w.long {
+                    let u = w.pt[w.to.to_u64()].sub(w.pt[w.from.to_u64()]).norm()
+                    assert m.pt(w.pt[w.from.to_u64()].mad(u, w.e.x)).dist(q[w.from.to_u64()].mad(d, w.e.x)) < 0.0001
+                    assert m.pt(w.pt[w.to.to_u64()].mad(u, -w.e.y)).dist(q[w.to.to_u64()].mad(d, -w.e.y)) < 0.0001
+                }
+            }
+        }
+    }
+}
+/// Pieces that reach deeper into the hull than at rest, and how far.
+pub fn flap_dives() -> Vec<str> {
+    let out: Vec<str> = []
+    for g in flap_all() {
+        for q in g.pieces() {
+            if q.way < 0 { continue }
+            let w = g.ways[q.way.to_u64()]
+            for i in 1..=8u64 {
+                let m = w.pose(flap_at(i.to_f64() / 8.0))
+                let low = -0.025
+                let at = v3(0.0, 0.0, 0.0)
+                for p in q.g.p {
+                    let r = m.pt(p)
+                    let d = hyp(r.x, r.y) - ship_r(r.z) - (hyp(p.x, p.y) - ship_r(p.z)).min(0.0)
+                    if d < low {
+                        low = d
+                        at = r
+                    }
+                }
+                if at.z != 0.0 { out.push("${q.g.name} by ${w.by} kind ${w.kind} from ${w.from} to ${w.to} step $i: ${(low * 1000.0).round()} mm at ${at.x} ${at.y} ${at.z}") }
+            }
+        }
+    }
+    out
+}
+test "no moving piece goes through the hull" { assert flap_dives().len() == 0 }

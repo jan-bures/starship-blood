@@ -199,8 +199,17 @@ pub fn bake(px: u32, py: u32) {
 }
 
 /// All samples of one pixel.
-pub fn render(px: u32, py: u32) {
-    let at = py * shot().wide + px
+@inline fn times(l: Layer, k: f32) -> Layer { Layer { r: l.r * k, g: l.g * k, b: l.b * k, d: l.d * k, n: l.n * k } }
+pub fn render(ix: u32, iy: u32) {
+    let at = iy * shot().wide + ix
+    let more = shot().need != 0
+    if more {
+        let i = iy * ROW + ix
+        if i >= shot().v0 { return }
+        at = need_at(i)
+    }
+    let px = at % shot().wide
+    let py = at / shot().wide
     let seed = hash2(at, shot().seed)
     let light = v3(0.0, 0.0, 0.0)
     let square: f32 = 0.0
@@ -281,6 +290,11 @@ pub fn render(px: u32, py: u32) {
     let la = Layer { r: 0.0, g: 0.0, b: 0.0, d: 0.0, n: 0.0 }
     let lb = la
     if shot().first > 0 { la = layer_at(at * 2); lb = layer_at(at * 2 + 1) }
+    // the sums of a pixel that takes more ways than the others stay as large as theirs
+    let now_many = (shot().first + shot().count).to_f32()
+    let as_was = if more { shot().first.to_f32() / shot().whole.to_f32() } else { 1.0 }
+    let as_all = if more { shot().whole.to_f32() / now_many } else { 1.0 }
+    if more { la = times(la, as_was); lb = times(lb, as_was) }
     let slot: u32 = 2
     loop {
         let again = false
@@ -415,7 +429,8 @@ pub fn render(px: u32, py: u32) {
         if fresh {
             // a number that got out of hand must not swallow all other samples of the pixel
             let most = top(own)
-            if !(most < 3000.0) { own = if most < 1e30 { mul(own, 3000.0 / most) } else { v3(0.0, 0.0, 0.0) } }
+            // (and one sample alone that meets the sun in a tiny mirror must not light up its pixel: such points would blink from frame to frame; a mirror that many samples meet stays white)
+            if !(most < 100.0) { own = if most < 1e30 { mul(own, 100.0 / most) } else { v3(0.0, 0.0, 0.0) } }
             light = light + own
             if slot == 0 { la.r += x(own); la.g += y(own); la.b += z(own) }
             if slot == 1 { lb.r += x(own); lb.g += y(own); lb.b += z(own) }
@@ -428,8 +443,32 @@ pub fn render(px: u32, py: u32) {
     let old = Sum { r: 0.0, g: 0.0, b: 0.0, q: 0.0 }
     let mark = Mark { r: 0.0, g: 0.0, b: 0.0, nx: 0.0, ny: 0.0, nz: 0.0, z: 0.0, part: 0.0, rough: 0.0, metal: 0.0 }
     if shot().first > 0 { old = sum_at(at); mark = mark_at(at) }
-    put_sum(at, Sum { r: old.r + x(light), g: old.g + y(light), b: old.b + z(light), q: old.q + square })
-    put_layer(at * 2, la)
-    put_layer(at * 2 + 1, lb)
-    put_mark(at, Mark { r: mark.r + x(m_base), g: mark.g + y(m_base), b: mark.b + z(m_base), nx: mark.nx + x(m_n), ny: mark.ny + y(m_n), nz: mark.nz + z(m_n), z: mark.z + m_z, part: mark.part + m_in, rough: mark.rough + x2(m_kind), metal: mark.metal + y2(m_kind) })
+    if more {
+        // the square tells how sure the mean is: it is kept as if `whole` ways had been as sure
+        let b0 = luma(v3(old.r, old.g, old.b)) / shot().whole.to_f32()
+        square += shot().first.to_f32() * (max(old.q / shot().whole.to_f32() - b0 * b0, 0.0) * as_was + b0 * b0)
+        old = Sum { r: old.r * as_was, g: old.g * as_was, b: old.b * as_was, q: 0.0 }
+        let b1 = luma(v3(old.r, old.g, old.b) + light) / now_many
+        square = now_many * (max(square / now_many - b1 * b1, 0.0) * as_all + b1 * b1)
+        mark = Mark { r: mark.r * as_was, g: mark.g * as_was, b: mark.b * as_was, nx: mark.nx * as_was, ny: mark.ny * as_was, nz: mark.nz * as_was, z: mark.z * as_was, part: mark.part * as_was, rough: mark.rough * as_was, metal: mark.metal * as_was }
+    }
+    put_sum(at, Sum { r: (old.r + x(light)) * as_all, g: (old.g + y(light)) * as_all, b: (old.b + z(light)) * as_all, q: (old.q + square) * as_all })
+    put_layer(at * 2, times(la, as_all))
+    put_layer(at * 2 + 1, times(lb, as_all))
+    if shot().first == 0 && shot().spots != 0 {
+        let t = shot().nviews / 2
+        let e = view_at(t)
+        let h = cast(v3(e.ex, e.ey, e.ez), eye_ray(e, px, py, v2(0.5, 0.5)), 1e9, t, hash2(seed, 5))
+        let r = Where { x: 0.0, y: 0.0, z: 0.0, body: 0 }
+        if h.t >= 0.0 {
+            let f = tri(body_at(h.body, t).first + h.prim)
+            let a = vert(f.a)
+            let b = vert(f.b)
+            let c = vert(f.c)
+            let k = 1.0 - h.u - h.v
+            r = Where { x: a.px * k + b.px * h.u + c.px * h.v, y: a.py * k + b.py * h.u + c.py * h.v, z: a.pz * k + b.pz * h.u + c.pz * h.v, body: h.body + 1 }
+        }
+        put_where(at, r)
+    }
+    put_mark(at, Mark { r: (mark.r + x(m_base)) * as_all, g: (mark.g + y(m_base)) * as_all, b: (mark.b + z(m_base)) * as_all, nx: (mark.nx + x(m_n)) * as_all, ny: (mark.ny + y(m_n)) * as_all, nz: (mark.nz + z(m_n)) * as_all, z: (mark.z + m_z) * as_all, part: (mark.part + m_in) * as_all, rough: (mark.rough + x2(m_kind)) * as_all, metal: (mark.metal + y2(m_kind)) * as_all })
 }

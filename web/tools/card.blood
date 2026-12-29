@@ -1,0 +1,204 @@
+// The graphics card answers all questions that need rays: which sides can be seen, how much light arrives. The programs are in renderer/core/rays.blood; ref/rays.sh makes them.
+namespace tools
+
+extern service Lay {
+    fn shots(to: u64, @ptr xs: [sh.Shot], n: u64) -> u64 = "memcpy";
+    fn points(to: u64, @ptr xs: [F3], n: u64) -> u64 = "memcpy";
+    fn numbers(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
+}
+/// One answer with four numbers.
+@derive(Copy)
+struct Four { a: f32, b: f32, c: f32, d: f32 }
+const PROGS: [str; 6] = ["rays_gather", "rays_sun", "rays_look", "rays_eyes", "rays_leaks", "rays_holes"]
+/// Bytes of answers that come back at once.
+const BACK: u64 = 67108864
+pub struct Card { d: vk.Dev, p: Vec<vk.Prog>, shot: vk.Buf, back: vk.Buf, lamps: vk.Buf, sky: vk.Buf, pub rays: u64 = 0 }
+/// One arrangement on the card.
+pub struct Lit { n: u64, corners: vk.Buf, tree: vk.Tree, top: vk.Tree, gives: vk.Buf, flags: vk.Buf }
+
+pub fn Card.open(e: Env) -> Card needs { std.Unsafe, std.sys.Fs, vk.Sys, vk.Call, Lay } fails { vk.Error, std.sys.IoError } {
+    let d = vk.Dev.open(false)?
+    let p: Vec<vk.Prog> = []
+    for n in PROGS { p.push(d.compute(std.sys.Fs.read("build/rays/$n.spv")?, [])?) }
+    let (shot, back, lamps, sky) = (d.buf(std.mem.size_of<sh.Shot>(), .Send)?, d.buf(BACK, .Fetch)?, d.buf(LAMPS.len() * 16, .Send)?, d.buf(e.t.len() * 12, .Card)?)
+    let c = Card { d, p, shot, back, lamps, sky }
+    let m = vk.Mem.on(c.lamps.map, c.lamps.size)
+    for l in LAMPS { for x in l { m.f(x) } }
+    c.fill_points(c.sky, e.t)?
+    c
+}
+/// Sends points to a buffer that stays on the card.
+fn Card.fill_points(mut c: Card, to: vk.Buf, x: [F3]) needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let s = c.d.buf(x.len() * 12, .Send)?
+    let _ = Lay.points(s.map, x, x.len() * 12)
+    c.d.begin()?
+    c.d.send(s, 0, to, 0, x.len() * 12)
+    c.d.finish()?
+    c.d.drop(s)
+}
+fn Card.fill_numbers(mut c: Card, to: vk.Buf, x: [u32]) needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {
+    let s = c.d.buf(x.len() * 4, .Send)?
+    let _ = vk.Sys.put32(s.map, x, x.len() * 4)
+    c.d.begin()?
+    c.d.send(s, 0, to, 0, x.len() * 4)
+    c.d.finish()?
+    c.d.drop(s)
+}
+/// Points for the programs to read, in the memory of the computer.
+fn Card.points(mut c: Card, x: [F3]) -> vk.Buf needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let s = c.d.buf(x.len() * 12, .Send)?
+    let _ = Lay.points(s.map, x, x.len() * 12)
+    s
+}
+pub fn Card.load(mut c: Card, s: Stage) -> Lit needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let n = s.bvh.tri.len()
+    let x: Vec<F3> = Vec.with_capacity(n * 3)
+    for t in s.bvh.tri { x.push(t.a); x.push(t.a.add(t.e1)); x.push(t.a.add(t.e2)) }
+    let corners = c.d.buf(n * 36, .Card)?
+    c.fill_points(corners, x)?
+    let ids: Vec<u32> = [i.to_u32() for i in 0..n * 3]
+    let triples = c.d.buf(n * 12, .Card)?
+    c.fill_numbers(triples, ids)?
+    let tree = c.d.tree(vk.Shape { corners: corners.at, step: 12, count: (n * 3).to_u32(), triples: triples.at, tris: n.to_u32() })?
+    c.d.drop(triples)
+    let place = c.d.buf(64, .Send)?
+    let m = vk.Mem.on(place.map, 64)
+    for k in 0..12u64 { m.f(if k % 5 == 0 { 1.0 } else { 0.0 }) }
+    m.u(0xff000000)
+    m.u(0x01000000)
+    m.q(tree.at)
+    let (top, work) = c.d.top(place.at, 1)?
+    c.d.begin()?
+    c.d.order_top(top, work, place.at, 1)
+    c.d.finish()?
+    c.d.drop(work)
+    c.d.drop(place)
+    let l = Lit { n, corners, tree, top, gives: c.d.buf(n * 12, .Card)?, flags: c.d.buf(n * 4, .Card)? }
+    c.fill_points(l.gives, s.rad)?
+    l
+}
+pub fn Card.unload(mut c: Card, l: Lit) needs { std.Unsafe, vk.Call } {
+    c.d.drop_tree(l.top)
+    c.d.drop_tree(l.tree)
+    c.d.drop(l.corners)
+    c.d.drop(l.gives)
+    c.d.drop(l.flags)
+}
+fn Card.about(c: Card, l: Lit) -> sh.Shot {
+    let s = SUN
+    sh.Shot { views: l.top.at, verts: l.corners.at, sums: l.gives.at, owns: l.flags.at, marks: c.sky.at, lamps: c.lamps.at, nlamps: LAMPS.len().to_u32(), sx: s.x, sy: s.y, sz: s.z, dst: c.back.at, ..sh.shot() }
+}
+fn Card.order(mut c: Card, p: u64, q: sh.Shot) needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let _ = Lay.shots(c.shot.map, [q], std.mem.size_of<sh.Shot>())
+    c.d.begin()?
+    c.d.run(c.p[p], [(c.shot.at & 0xffffffff).to_u32(), (c.shot.at >> 32).to_u32()], q.wide, q.high)
+    c.d.finish()?
+}
+/// Four numbers for each of `n` items that cost `each` rays.
+fn Card.fours(mut c: Card, p: u64, q: sh.Shot, n: u64, each: u64) -> Vec<Four> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let o: Vec<Four> = Vec.with_capacity(n)
+    // no order may take long, or the system takes the card away
+    let step = std.num.min(std.num.max(ONCE / each, 1024), BACK / 16) / 1024 * 1024
+    let raw: Vec<f32> = Vec.filled(step * 4, 0.0f32)
+    let at = 0u64
+    while at < n {
+        let m = std.num.min(step, n - at)
+        c.order(p, sh.Shot { first: at.to_u32(), count: n.to_u32(), wide: 1024, high: ((m + 1023) / 1024).to_u32(), ..q })?
+        let _ = vk.Sys.get_f32(mut raw, c.back.map, m * 16)
+        for i in 0..m { o.push(Four { a: raw[i * 4], b: raw[i * 4 + 1], c: raw[i * 4 + 2], d: raw[i * 4 + 3] }) }
+        at += m
+        c.rays += m * each
+    }
+    o
+}
+const ONCE: u64 = 40000000
+/// One number for each of `n` items.
+fn Card.ones(mut c: Card, p: u64, q: sh.Shot, n: u64, each: u64) -> Vec<u32> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let step = std.num.min(std.num.max(ONCE / each, 1024), BACK / 4) / 1024 * 1024
+    let o: Vec<u32> = Vec.with_capacity(n)
+    let raw: Vec<u32> = Vec.filled(step, 0u32)
+    let at = 0u64
+    while at < n {
+        let m = std.num.min(step, n - at)
+        c.order(p, sh.Shot { first: at.to_u32(), count: n.to_u32(), wide: 1024, high: ((m + 1023) / 1024).to_u32(), ..q })?
+        let _ = Lay.numbers(mut raw, c.back.map, m * 4)
+        for i in 0..m { o.push(raw[i]) }
+        at += m
+        c.rays += m * each
+    }
+    o
+}
+/// What `wide` rays from each of `n` eyes find: number of the eye, of the ray and what it was, without those that found nothing.
+fn Card.finds(mut c: Card, p: u64, q: sh.Shot, n: u64, wide: u64) -> Vec<[u32; 3]> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let step = std.num.min(ONCE / 8 / wide, BACK / 4 / wide)
+    let o: Vec<[u32; 3]> = []
+    let raw: Vec<u32> = Vec.filled(step * wide, 0u32)
+    let at = 0u64
+    while at < n {
+        let m = std.num.min(step, n - at)
+        c.order(p, sh.Shot { first: at.to_u32(), count: n.to_u32(), wide: wide.to_u32(), high: m.to_u32(), ..q })?
+        let _ = Lay.numbers(mut raw, c.back.map, m * wide * 4)
+        for i in 0..m * wide { if raw[i] != 0xFFFFFFFF { o.push([(at + i / wide).to_u32(), (i % wide).to_u32(), raw[i]]) } }
+        at += m
+        c.rays += m * wide
+    }
+    o
+}
+/// Light at vertices. `items`: for each its places and then the direction it looks to; `dirs`: the directions of the first place, then those of the next.
+pub fn Card.light(mut c: Card, l: Lit, side: bool, items: [F3], places: u64, dirs: [F3]) -> Vec<Amb> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    if items.len() == 0 { return [] }
+    let a = c.points(items)?
+    let b = c.points(dirs)?
+    let q = sh.Shot { part: a.at, layers: b.at, v0: places.to_u32(), v1: (dirs.len() / places).to_u32(), v2: if side { 1 } else { 0 }, ..c.about(l) }
+    let r = c.fours(0, q, items.len() / (places + 1), dirs.len())?
+    c.d.drop(a)
+    c.d.drop(b)
+    [Amb { c: f3(x.a, x.b, x.c), w: x.d } for x in r]
+}
+/// Sunlight and light of the lamps on every triangle.
+pub fn Card.sun(mut c: Card, l: Lit, side: bool) -> Vec<Four> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let q = sh.Shot { v2: if side { 1 } else { 0 }, ..c.about(l) }
+    c.fours(1, q, l.n, 8)?
+}
+/// Which sides of the triangles see something open, see `rays_look`.
+pub fn Card.look(mut c: Card, l: Lit, dirs: [F3], round: u64, known: [u32]) -> Vec<u32> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    c.fill_numbers(l.flags, known)?
+    let b = c.points(dirs)?
+    let r = c.ones(2, sh.Shot { layers: b.at, v1: dirs.len().to_u32(), round: round.to_u32(), ..c.about(l) }, l.n, 300)?
+    c.d.drop(b)
+    r
+}
+/// The eyes that stand free: `place` holds for each a point and the way from there. Those within a solid or behind something are left out.
+pub fn Card.free_eyes(mut c: Card, l: Lit, place: [F3]) -> Vec<F3> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    if place.len() == 0 { return [] }
+    let a = c.points(place)?
+    let b = c.points(cosdirs(32))?
+    let r = c.fours(3, sh.Shot { part: a.at, layers: b.at, v0: 0, ..c.about(l) }, place.len() / 2, 65)?
+    c.d.drop(a)
+    c.d.drop(b)
+    let o: Vec<F3> = []
+    for i in 0..r.len() {
+        let w = place[i * 2 + 1]
+        if w.dot(w).sqrt() < r[i].a * 0.9 && r[i].b < 14.5 { o.push(place[i * 2]); o.push(w) }
+    }
+    o
+}
+/// What the eyes meet that is not drawn (`now`: bits of the sides that are), see `rays_leaks`.
+pub fn Card.leaks(mut c: Card, l: Lit, eyes: [F3], dirs: [F3], now: [u32]) -> Vec<[u32; 3]> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    c.fill_numbers(l.flags, now)?
+    let a = c.points(eyes)?
+    let b = c.points(dirs)?
+    let r = c.finds(4, sh.Shot { part: a.at, layers: b.at, ..c.about(l) }, eyes.len() / 2, dirs.len())?
+    c.d.drop(a)
+    c.d.drop(b)
+    r
+}
+/// What stops the eyes in the first model and not in the second, see `rays_holes`.
+pub fn Card.passes(mut c: Card, full: Lit, cut: Lit, eyes: [F3], dirs: [F3]) -> Vec<[u32; 3]> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let a = c.points(eyes)?
+    let b = c.points(dirs)?
+    let r = c.finds(5, sh.Shot { part: a.at, layers: b.at, tris: cut.top.at, mats: cut.corners.at, ..c.about(full) }, eyes.len() / 2, dirs.len())?
+    c.d.drop(a)
+    c.d.drop(b)
+    r
+}

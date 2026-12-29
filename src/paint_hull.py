@@ -62,10 +62,10 @@ def dashrow(zc, l=.085, gap=.205, h=.013, a0=0, a1=360, p=.9):  # horizontal das
     for i in range(n):
         if rng.random() > p: continue
         i0, i1, idx, X, Z, m = box(az(a0) + (i + .5) * gap, zc, l, h); add(brown, i0, i1, idx, .8 * m); add(hgt, i0, i1, idx, .15 * m)
-def ringdash(ac, zc, R, n, l=.07, h=.016):
+def ringdash(ac, zc, R, n, l=.07, h=.016, k=1.):
     for i in range(n):
         t = 2 * np.pi * i / n; i0, i1, idx, X, Z, _ = box(az(ac), zc, 2 * R + .2, 2 * R + .2); break
-    xx = X[None, :] - (az(ac) if az(ac) >= X[0] - 1 else az(ac) + CIRC); zz = Z[:, None] - zc; rr = np.hypot(xx, zz); th = np.arctan2(zz, xx); q = (th / (2 * np.pi) * n) % 1 - .5; m = soft(rr - R, h, px * 1.5) * soft(q, l * n / (4 * np.pi * R), .05); add(brown, i0, i1, idx, .85 * m); add(hgt, i0, i1, idx, .3 * m)
+    xx = X[None, :] - (az(ac) if az(ac) >= X[0] - 1 else az(ac) + CIRC); zz = Z[:, None] - zc; rr = np.hypot(xx, zz); th = np.arctan2(zz, xx); q = (th / (2 * np.pi) * n) % 1 - .5; m = soft(rr - R, h, px * 1.5) * soft(q, l * n / (4 * np.pi * R), .05); add(brown, i0, i1, idx, .85 * k * m); add(hgt, i0, i1, idx, .3 * k * m)
 def patch(poly, val, arr, e=.03, noise=0., seed=0):  # polygon in (azimuth degrees, z) painted into arr
     from PIL import ImageDraw
     a = [(p[0] / 360 * W, (cfg['z1'] - p[1]) * ppm) for p in poly]; xs = [p[0] for p in a]; ys = [p[1] for p in a]; x0, x1, y0, y1 = int(min(xs)) - 30, int(max(xs)) + 30, max(0, int(min(ys)) - 30), min(H, int(max(ys)) + 30)
@@ -82,7 +82,8 @@ if which == 'booster':
                 for j in range(9):
                     i0, i1, idx, X, Z, m = box(az(a) + s * (1.0 + k * .16), 65.35 + (j - 4) * .2, .016, .1); add(brown, i0, i1, idx, .8 * m)
         patch([(a - 9, 64.6), (a + 9, 64.6), (a + 8, 62.9), (a - 8, 62.9)], 0.45, dark, .15, .15, a)
-    for a, zc in ((187, 66.05), (270, 53.6), (90, 53.6), (236, 45.6)): ringdash(a, zc, .36, 14, .1); ringdash(a, zc, .47, 14, .09)
+    for a, zc in ((187, 66.05), (270, 53.6), (90, 53.6)): ringdash(a, zc, .36, 14, .1); ringdash(a, zc, .47, 14, .09)
+    for a in (221.5, 239.5, 258.5, 278.7): ringdash(a, 45.95, .40, 26, .045, .008, .5); ringdash(a, 45.95, .49, 30, .045, .008, .4)
     for a, zc, R in ((0, 50.07, .52), (0, 50.07, .64), (323.6, 8.0, .80), (323.6, 8.0, .92), (128, 8.0, .80), (128, 8.0, .92)): ringdash(a, zc, R, int(R * 44))
     for a, zc in ((0, 67.8), (90, 67.8), (270, 67.8), (171, 67.8), (208, 67.0)):
         for sx in (-1, 1):

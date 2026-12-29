@@ -12,8 +12,8 @@ if [ $W = linux ]; then
 fi
 rm -f gen/*.rgen gen/*.comp gen/*.list gen/call/*
 blood build shade.main -o gen/shade > gen/shade.log 2>&1 || { cat gen/shade.log; exit 1; }
-C="core/gl.blood core/rnd.blood core/bsdf.blood core/scene.blood core/pattern.blood core/media.blood core/air.blood core/fire.blood core/steam.blood core/glow.blood core/film.blood core/draw.blood core/drops.blood core/net.blood core/path.blood"
-FX="draw_air draw_steam draw_exhaust draw_jet draw_puffs draw_glow draw_all fill_way fill_many fill_sky fill_noise fill_cells fill_crowd fill_lit draw_less draw_more draw_film spray_cells spray_body spray_none spray_paint spray_lay net_meter net_see net_fold net_pool net_grow net_mean net_last net_done"
+C="core/gl.blood core/rnd.blood core/bsdf.blood core/scene.blood core/pattern.blood core/media.blood core/air.blood core/fire.blood core/steam.blood core/glow.blood core/film.blood core/draw.blood core/drops.blood core/net.blood core/calm.blood core/path.blood"
+FX="draw_air draw_steam draw_exhaust draw_jet draw_puffs draw_glow draw_all fill_way fill_many fill_sky fill_noise fill_cells fill_crowd fill_lit draw_less draw_more draw_film spray_cells spray_body spray_none spray_paint spray_lay net_meter net_see net_fold net_pool net_grow net_mean net_last net_done calm_keep calm_need calm_find calm_mix draw_far far_keep far_find"
 CREW="net_layer net_tell"
 if [ $W != program ]; then
     gen/shade rgen gen/plain.rgen render $C core/plain.blood && gen/shade rgen gen/plain_bake.rgen bake $C core/plain.blood && : > gen/plain.list || exit 1
@@ -27,6 +27,6 @@ fi
 [ $W = local ] && exit 0
 [ -n "$H" ] || { echo 'no machine to build on: H=NAME ./build.sh ... or host.sh'; exit 1; }
 ssh $H "if not exist $R mkdir $R" 2>/dev/null
-tar cf - --exclude=gen/shade --exclude='*.log' core vk film gen win tools | ssh $H "(if exist $R\\core rmdir /s /q $R\\core $R\\film $R\\vk) & tar xf - -C $R" || exit 1
+tar cf - --exclude=gen/shade --exclude='*.log' --exclude=gen/mat shade core vk film gen win tools | ssh $H "(if exist $R\\core rmdir /s /q $R\\core $R\\film $R\\vk $R\\shade) & tar xf - -C $R" || exit 1
 [ $W = local ] && exit 0
 ssh $H "powershell -NoProfile -ExecutionPolicy Bypass -File $R\\win\\build.ps1 $W $R" 2>&1 | tr -d '\r'

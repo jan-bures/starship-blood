@@ -1,0 +1,259 @@
+// Rays for the bake of the viewer (web/tools): the same questions as light.blood and holes.blood there ask on the processor, thousands of times faster on the card.
+// `Shot` carries what they need: `views` and `verts` tree and corners of the first model, `tris` and `mats` those of a second one, `sums` what every triangle gives off, `marks` the picture of the sky, `lamps`, `owns` a number for every triangle,
+// `part` the places asked for, `layers` directions about z, `dst` the answers; item `first + y * wide + x` of `count` is worked on.
+namespace sh
+
+@repr(C) @derive(Copy) pub struct P3 { pub x: f32, pub y: f32, pub z: f32 }
+/// What a ray meets: `t` is negative for nothing; `back` for the back of a triangle.
+struct Met { t: f32, at: u32, back: bool }
+//! read pc.F.v[0].verts
+fn corner_a(i: u32) -> P3 { P3 { x: 0.0, y: 0.0, z: 0.0 } }
+//! read pc.F.v[0].mats
+fn corner_b(i: u32) -> P3 { P3 { x: 0.0, y: 0.0, z: 0.0 } }
+//! read pc.F.v[0].sums
+fn gives(i: u32) -> P3 { P3 { x: 0.0, y: 0.0, z: 0.0 } }
+//! read pc.F.v[0].marks
+fn heaven_at(i: u32) -> P3 { P3 { x: 0.0, y: 0.0, z: 0.0 } }
+//! read pc.F.v[0].part
+fn asked_at(i: u32) -> P3 { P3 { x: 0.0, y: 0.0, z: 0.0 } }
+//! read pc.F.v[0].layers
+fn way_at(i: u32) -> P3 { P3 { x: 0.0, y: 0.0, z: 0.0 } }
+//! read pc.F.v[0].owns
+fn flag_at(i: u32) -> u32 { 0 }
+//! read pc.F.v[0].lamps
+fn work_lamp(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+//! write pc.F.v[0].dst
+fn reply(i: u32, n: u32) { }
+@inline fn vec(p: P3) -> simd<f32, 4> { v3(p.x, p.y, p.z) }
+/// Corner `k` of triangle `i` of the first model, or of the second.
+@inline fn corner_of(two: bool, i: u32, k: u32) -> simd<f32, 4> { if two { vec(corner_b(i * 3 + k)) } else { vec(corner_a(i * 3 + k)) } }
+/// Not yet as long as one: it points to the side from which the corners run against the clock.
+@inline fn across(two: bool, i: u32) -> simd<f32, 4> { let a = corner_of(two, i, 0); cross(corner_of(two, i, 1) - a, corner_of(two, i, 2) - a) }
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(two ? pc.F.v[0].tris : pc.F.v[0].views), gl_RayFlagsOpaqueEXT, 0xffu, o, near_, d, far_);
+//! raw   while (rayQueryProceedEXT(q)) {}
+//! raw   if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec2(-1., 0.);
+//! raw   return vec2(rayQueryGetIntersectionTEXT(q, true), uintBitsToFloat(uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true))));
+fn nearest(two: bool, o: simd<f32, 4>, d: simd<f32, 4>, near_: f32, far_: f32) -> simd<f32, 2> { v2(-1.0, 0.0) }
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(two ? pc.F.v[0].tris : pc.F.v[0].views), gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xffu, o, 0., d, far_);
+//! raw   while (rayQueryProceedEXT(q)) {}
+//! raw   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+fn open_way(two: bool, o: simd<f32, 4>, d: simd<f32, 4>, far_: f32) -> bool { true }
+/// The nearest front between two distances, as number of the triangle plus one; 0 for none.
+//! uses across
+//! raw   rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(two ? pc.F.v[0].tris : pc.F.v[0].views), gl_RayFlagsNoOpaqueEXT, 0xffu, o, near_, d, far_);
+//! raw   while (rayQueryProceedEXT(q)) if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && dot(across(two, uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false))), d) < 0.) rayQueryConfirmIntersectionEXT(q);
+//! raw   return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 0u : uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)) + 1u;
+fn front_near(two: bool, o: simd<f32, 4>, d: simd<f32, 4>, near_: f32, far_: f32) -> u32 { 0 }
+//! as floatBitsToUint(#0)
+fn as_number(a: f32) -> u32 { 0 }
+/// Two sides of one sheet are closer together than this; where a sheet is there twice, once for each side, the front counts.
+const SHEET: f32 = 0.0003
+fn meet(two: bool, o: simd<f32, 4>, d: simd<f32, 4>, near_: f32, far_: f32) -> Met {
+    let h = nearest(two, o, d, near_, far_)
+    if x2(h) < 0.0 { return Met { t: -1.0, at: 0, back: false } }
+    let at = as_number(y2(h))
+    if dot(across(two, at), d) <= 0.0 { return Met { t: x2(h), at, back: false } }
+    let f = front_near(two, o, d, max(x2(h) - SHEET, near_), min(x2(h) + SHEET, far_))
+    if f > 0 { return Met { t: x2(h), at: f - 1, back: false } }
+    Met { t: x2(h), at, back: true }
+}
+/// Direction `d`, given about z, turned to stand about `n`.
+fn about(n: simd<f32, 4>, d: simd<f32, 4>) -> simd<f32, 4> {
+    let s: f32 = if z(n) >= 0.0 { 1.0 } else { -1.0 }
+    let a = -1.0 / (s + z(n))
+    let b = x(n) * y(n) * a
+    mul(v3(1.0 + s * x(n) * x(n) * a, s * b, -s * x(n)), x(d)) + mul(v3(b, s + y(n) * y(n) * a, -y(n)), y(d)) + mul(n, z(d))
+}
+/// Light of the work lamps at a point.
+fn by_lamps(p: simd<f32, 4>, n: simd<f32, 4>) -> f32 {
+    let e: f32 = 0.0
+    let side = shot().v2 != 0
+    if !side && (z(p) >= 24.0 || x(p) * x(p) + y(p) * y(p) >= 900.0) { return 0.0 }
+    for i in 0..shot().nlamps {
+        let l = work_lamp(i)
+        if side != (i > 3) { continue }
+        let d = v3(l.x, l.y, l.z) - p
+        let q = dot(d, d)
+        if q > 676.0 { continue }
+        let r = sqrt(q)
+        let u = mul(d, 1.0 / r)
+        let c = dot(n, u)
+        if c <= 0.0 { continue }
+        if !open_way(false, p, u, r) { continue }
+        let w = 1.0 - (q / 676.0) * (q / 676.0)
+        e += l.w * 0.31830987 * c * w * w / max(q, 0.6)
+    }
+    e
+}
+/// Light at a vertex: `v0` places followed by the direction it looks to, `v1` rays from each of them. Its fourth number is the open sky, or -1 inside a solid.
+pub fn rays_gather(px: u32, py: u32) {
+    let i = shot().first + py * shot().wide + px
+    if i >= shot().count { return }
+    let many = shot().v0
+    let each = shot().v1
+    let n = vec(asked_at(i * (many + 1) + many))
+    let sum = v3(0.0, 0.0, 0.0)
+    let w: f32 = 0.0
+    let good: f32 = 0.0
+    for k in 0..many {
+        let o = vec(asked_at(i * (many + 1) + k)) + mul(n, 0.012)
+        let c = v3(0.0, 0.0, 0.0)
+        let open: u32 = 0
+        let back: u32 = 0
+        for r in 0..each {
+            let d = about(n, vec(way_at(k * each + r)))
+            let h = meet(false, o, d, 0.0, 400.0)
+            if h.t < 0.0 {
+                let u = 0.5 - atan2(y(d), x(d)) / 6.2831855
+                let v = 0.5 - asin(clamp(z(d), -1.0, 1.0)) / 3.1415927
+                c = c + vec(heaven_at(umin(max(v * 128.0, 0.0).to_u32(), 127) * 256 + umin(max(u * 256.0, 0.0).to_u32(), 255)))
+                open += 1
+            } else { if h.back { back += 1 } else { c = c + vec(gives(h.at)) } }
+        }
+        if back.to_f32() > 0.35 * each.to_f32() { continue }
+        let l = by_lamps(o, n)
+        sum = sum + mul(c, 1.0 / max((each - back).to_f32(), 1.0)) + v3(l, l * 0.896, l * 0.76)
+        w += open.to_f32() / each.to_f32()
+        good += 1.0
+    }
+    put_four(i - shot().first, if good > 0.0 { four(x(sum) / good, y(sum) / good, z(sum) / good, w / good) } else { four(0.0, 0.0, 0.0, -1.0) })
+}
+fn in_sun(p: simd<f32, 4>, n: simd<f32, 4>) -> f32 {
+    let s = v3(shot().sx, shot().sy, shot().sz)
+    let c = dot(n, s)
+    if c <= 0.0 { return 0.0 }
+    if open_way(false, p + mul(n, 0.012), s, 600.0) { c } else { 0.0 }
+}
+/// Sunlight on every triangle, the mean of three points, and the light of the lamps on its middle.
+pub fn rays_sun(px: u32, py: u32) {
+    let i = shot().first + py * shot().wide + px
+    if i >= shot().count { return }
+    let a = corner_of(false, i, 0)
+    let e1 = corner_of(false, i, 1) - a
+    let e2 = corner_of(false, i, 2) - a
+    let q = cross(e1, e2)
+    let l = length(q)
+    let n = if l > 0.0 { mul(q, 1.0 / l) } else { q }
+    let s = in_sun(a + mul(e1, 0.1) + mul(e2, 0.1), n) + in_sun(a + mul(e1, 0.8) + mul(e2, 0.1), n) + in_sun(a + mul(e1, 0.1) + mul(e2, 0.8), n)
+    put_four(i - shot().first, four(s * 0.33333, if shot().v2 != 0 { by_lamps(a + mul(e1, 0.333) + mul(e2, 0.333) + mul(n, 0.012), n) } else { 0.0 }, 0.0, 0.0))
+}
+/// Places on a triangle from which it looks out: its middle, the middles of its sides and its corners.
+fn spot_on(i: u32) -> simd<f32, 2> {
+    if i == 0 { return v2(0.333, 0.333) }
+    if i == 1 { return v2(0.48, 0.04) }
+    if i == 2 { return v2(0.04, 0.48) }
+    if i == 3 { return v2(0.48, 0.48) }
+    if i == 4 { return v2(0.05, 0.05) }
+    if i == 5 { return v2(0.9, 0.05) }
+    if i == 6 { return v2(0.05, 0.9) }
+    if i == 7 { return v2(0.2, 0.2) }
+    v2(0.6, 0.2)
+}
+/// Which sides of a triangle see something open in round `round`. Its number holds in bits 0 and 1 the sides known to be seen, in bits 2 and 3 those asked for; `v1` directions.
+pub fn rays_look(px: u32, py: u32) {
+    let i = shot().first + py * shot().wide + px
+    if i >= shot().count { return }
+    let ask = flag_at(i) >> 2
+    let r: u32 = 0
+    if ask != 0 {
+        let a = corner_of(false, i, 0)
+        let e1 = corner_of(false, i, 1) - a
+        let e2 = corner_of(false, i, 2) - a
+        let q = cross(e1, e2)
+        let l = length(q)
+        let up = if l > 0.0 { mul(q, 1.0 / l) } else { q }
+        for side in 0..2u32 {
+            let bit: u32 = 1 << side
+            if (ask & bit) == 0 { continue }
+            let n = mul(up, if side == 0 { 1.0 } else { -1.0 })
+            for s in 0..9u32 {
+                let at = spot_on(s)
+                let p = a + mul(e1, x2(at)) + mul(e2, y2(at)) + mul(n, 0.0015)
+                for k in 0..shot().v1 {
+                    let d = about(n, vec(way_at(k)))
+                    if shot().round == 0 { if open_way(false, p, d, 300.0) { r |= bit } } else { if sees_open(p, d) { r |= bit } }
+                    if (r & bit) != 0 { break }
+                }
+                if (r & bit) != 0 { break }
+            }
+        }
+    }
+    reply(i - shot().first, r)
+}
+/// A place that sees the sky, or in the second round a small face that can be seen.
+fn sees_open(p: simd<f32, 4>, d: simd<f32, 4>) -> bool {
+    let h = meet(false, p, d, 0.0, 300.0)
+    if h.t <= 0.12 { return false }
+    if (flag_at(h.at) & (if h.back { 2 } else { 1 })) == 0 { return false }
+    let a = corner_of(false, h.at, 0)
+    let e1 = corner_of(false, h.at, 1) - a
+    let e2 = corner_of(false, h.at, 2) - a
+    if dot(e1, e1) + dot(e2, e2) < 4.0 { return true }
+    if shot().round != 1 { return false }
+    // a large face may be open somewhere else: look from the very place that was hit
+    let m = mul(normalize(cross(e1, e2)), if h.back { -1.0 } else { 1.0 })
+    let x_ = p + mul(d, h.t) + mul(m, 0.004)
+    for j in 0..6u32 { if open_way(false, x_, about(m, vec(way_at(j * 3 + 1))), 300.0) { return true } }
+    false
+}
+/// Free places: item `i` is a point and the way from there to the eye. Answers with how far the way is free (up to 40) and how many of 64 looks end on a back; directions for them start at `v0`.
+pub fn rays_eyes(px: u32, py: u32) {
+    let i = shot().first + py * shot().wide + px
+    if i >= shot().count { return }
+    let p = vec(asked_at(i * 2))
+    let w = vec(asked_at(i * 2 + 1))
+    let go = length(w)
+    let f = nearest(false, p, mul(w, 1.0 / go), 0.0, 40.0)
+    let eye = p + w
+    let n: f32 = 0.0
+    for k in 0..32u32 { for s in 0..2u32 {
+        let h = meet(false, eye, mul(vec(way_at(shot().v0 + k)), if s == 0 { 1.0 } else { -1.0 }), 0.0, 400.0)
+        if h.t >= 0.0 && h.back { n += 1.0 }
+    } }
+    put_four(i - shot().first, four(if x2(f) < 0.0 { 1e30 } else { x2(f) }, n, 0.0, 0.0))
+}
+/// Ray `x` of eye `first + y`: the side it meets that is not drawn, as twice the number of the triangle, plus one for a back; all bits when there is none or something drawn follows close behind. Bits 0 and 1 of the number of a triangle: what is drawn.
+pub fn rays_leaks(px: u32, py: u32) {
+    let i = shot().first + py
+    let to = py * shot().wide + px
+    if i >= shot().count { return }
+    let p = vec(asked_at(i * 2))
+    let w = vec(asked_at(i * 2 + 1))
+    let eye = p + w
+    let d = about(mul(normalize(w), -1.0), vec(way_at(px)))
+    let h = meet(false, eye, d, 0.0, 400.0)
+    let none: u32 = 0xffffffff
+    if h.t < 0.05 { reply(to, none); return }
+    if (flag_at(h.at) & (if h.back { 2 } else { 1 })) != 0 { reply(to, none); return }
+    let at = h.t + 0.0002
+    for _ in 0..12u32 {
+        if at > h.t + 0.03 { break }
+        let g = meet(false, eye + mul(d, at), d, 0.0, 0.031)
+        if g.t < 0.0 { break }
+        at += g.t + 0.0002
+        if (flag_at(g.at) & (if g.back { 2 } else { 1 })) != 0 { reply(to, none); return }
+    }
+    reply(to, h.at * 2 + (if h.back { 1 } else { 0 }))
+}
+/// Ray `x` of eye `first + y`: the same when the first model stops it and the second, of which only fronts are drawn, lets it pass by more than half a metre.
+pub fn rays_holes(px: u32, py: u32) {
+    let i = shot().first + py
+    let to = py * shot().wide + px
+    if i >= shot().count { return }
+    let p = vec(asked_at(i * 2))
+    let w = vec(asked_at(i * 2 + 1))
+    let eye = p + w
+    let d = about(mul(normalize(w), -1.0), vec(way_at(px)))
+    let h = meet(false, eye, d, 0.0, 400.0)
+    let none: u32 = 0xffffffff
+    if h.t < 0.05 { reply(to, none); return }
+    let at: f32 = 0.0
+    for _ in 0..40u32 {
+        let g = meet(true, eye + mul(d, at), d, 0.0, 400.0)
+        if g.t < 0.0 { at = 1e30; break }
+        at += g.t
+        if !g.back { break }
+        at += 0.0002
+    }
+    reply(to, if at > h.t + 0.5 { h.at * 2 + (if h.back { 1 } else { 0 }) } else { none })
+}

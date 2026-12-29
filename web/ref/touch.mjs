@@ -1,5 +1,5 @@
 // Fingers on a phone: one turns, two pinch, two push, a tap opens the list and chooses a part. node ref/touch.mjs outdir
-import { spawn } from 'node:child_process'; import { mkdtempSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process'; import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os';
 const out = process.argv[2], dir = mkdtempSync(tmpdir() + '/blood-'), port = 9300 + Math.floor(Math.random() * 500), sleep = k => new Promise(r => setTimeout(r, k));
 const c = spawn('google-chrome', ['--headless=new', '--no-first-run', '--no-sandbox', `--user-data-dir=${dir}`, `--remote-debugging-port=${port}`, '--ignore-gpu-blocklist', '--enable-gpu', '--use-gl=angle', '--use-angle=gl-egl', '--allow-file-access-from-files', 'about:blank'], { stdio: 'ignore' });
 let list; for (let i = 0; i < 60; i++) { try { list = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (list.length) break; } catch { } await sleep(200); }
@@ -11,4 +11,4 @@ const shot = async n => { for (let i = 0; i < 80; i++) { await sleep(150); if (a
 const touch = async (type, ...p) => send('Input.dispatchTouchEvent', { type, touchPoints: p.map(([x, y], id) => ({ x, y, id })) }), move = async (from, to, n = 14) => { await touch('touchStart', ...from); for (let i = 1; i <= n; i++) { await touch('touchMove', ...from.map((f, k) => [f[0] + (to[k][0] - f[0]) * i / n, f[1] + (to[k][1] - f[1]) * i / n])); await sleep(16); } await touch('touchEnd'); };
 await sleep(1500); await shot('t0'); await move([[300, 350]], [[140, 330]]); await shot('t1'); await move([[180, 300], [230, 380]], [[90, 160], [330, 540]]); await shot('t2'); await move([[150, 300], [250, 300]], [[150, 420], [250, 420]]); await shot('t3');
 const tap = async q => { const r = await ev(`(() => { const r = document.querySelector('${q}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await touch('touchStart', r); await sleep(50); await touch('touchEnd'); };
-await tap('#parts'); await sleep(500); await shot('t4'); await tap('#st-5'); await sleep(3000); await shot('t5'); c.kill(); process.exit(0);
+await tap('#parts'); await sleep(500); await shot('t4'); await tap('#st-5'); await sleep(3000); await shot('t5'); c.kill(); await new Promise(r => setTimeout(r, 500)); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); process.exit(0);

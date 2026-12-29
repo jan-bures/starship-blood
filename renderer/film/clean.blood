@@ -21,6 +21,8 @@ pub struct Cleaner {
     told: vk.Buf
     mean: (vk.Buf, vk.Buf)
     pub light: vk.Buf
+    /// What the light was multiplied by for the network.
+    pub bright: f32 = 1.0
     wide: u32
     high: u32
     /// Milliseconds on the card for network and averages.
@@ -127,6 +129,7 @@ pub fn Cleaner.run(mut c: Cleaner, mut s: Stage, count: u32) needs { std.Unsafe,
     let e = if n > 0.0 { (0.3 / std.f64.exp(sum / n)).to_f32() } else { 1.0f32 }
     // for the network `limit` is its brightness
     q.limit = e
+    c.bright = e
     s.d.begin()?
     let a = s.d.mark()
     c.order(mut s, mut i, 1, sh.Shot { high: c.high, dst: c.see.at, veils: c.mean.0.at, ..q })

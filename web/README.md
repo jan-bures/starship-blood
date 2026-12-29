@@ -17,6 +17,7 @@ Unofficial model built from public photographs. Some hidden parts are estimated.
 | `shaders/` | The programs for the graphics card, also in Blood: `look/` holds the functions, `shade/` translates them into the language of WebGL. Part of `look/` is shared with the path tracer that renders the flight film. |
 | `page/` | HTML, style, the link preview card and `glue.js`, the only JavaScript apart from one line in the head. It hands WebGL 2, the pictures and the browser's events to the program. |
 | `assets/` | Pictures, typeface, the start pictures shown while the model loads and the link preview |
+| `lib/` | Copies of two packages of the renderer, made by `ref/rays.sh` |
 | `prebuilt/` | The finished scene, so that the page can be built without the long light bake |
 | `ref/` | Scripts for building and testing |
 
@@ -35,20 +36,24 @@ Open `index.html` in a browser, or put it on any web server.
 After changes in `geo/`, `codec/` or `tools/`:
 
 ```
-blood build tools.main -o build/tools
-./build/tools 256     # writes build/scene.bin; the number is rays per point. 20 to 30 minutes on 20 threads
+./ref/bake.sh         # writes build/scene.bin; a minute and a half on an RTX 4070 Ti
 ./ref/build.sh
 ```
 
-`./build/tools pack` repeats only the last step (layers, detail levels, packing) with the light of the last bake. Changes in `app/`, `page/` or in the colours of `geo/mats.blood` only need `ref/build.sh`. `./ref/poster.sh` takes new start pictures. `./ref/card.sh` makes `assets/preview.jpg`, the picture that Discord and others show for a link; it goes next to the page on the web.
+The bake asks the graphics card for all its rays, with the Vulkan layer and the shader language of [`renderer/`](../renderer/README.md) (`core/rays.blood` there, `tools/card.blood` here). On the processor alone it took 32 minutes. `ref/bake.sh` sends the sources to the Windows machine named in `HOST_CARD`, builds and runs them there and brings the scene back. With a card that traces rays in the same machine, `./ref/rays.sh && blood build tools.main -o build/tools && ./build/tools 256` does it, with 256 rays per point in the last round.
+
+`./ref/bake.sh pack` repeats only the last step (layers, detail levels, packing) with the light of the last bake. Changes in `app/`, `page/` or in the colours of `geo/mats.blood` only need `ref/build.sh`. `./ref/poster.sh` takes new start pictures. `./ref/card.sh` makes `assets/preview.jpg`, the picture that Discord and others show for a link; it goes next to the page on the web.
 
 ## How it works
 
-- **Hidden surfaces** are removed before the light is computed. A second pass looks from up to 360,000 free places in all directions and puts back every side that can be seen.
+- **Hidden surfaces** are removed before the light is computed. A second pass looks from up to 400,000 free places at a time in all directions and puts back every side that can be seen.
 - **Light** from the sky and between surfaces is computed per corner of the mesh, once for the stack with a lifted ship and once for the stages side by side. The sun and its shadows are computed live.
 - **Detail**: every piece exists in five versions. The program picks the coarsest one whose error stays below the size of a pixel.
-- **Layers**: the coarser versions are less true than a hinge plate is thick, so a plate could sink into the tiles under it. `tools/layers.blood` finds out what lies on what, gives every surface a layer, and the vertex shader draws higher layers a little nearer.
+- **Layers**: the coarser versions are less true than a hinge plate is thick, so a plate could sink into the tiles under it. `tools/layers.blood` finds out what lies on what, gives every surface a layer, and the vertex shader draws higher layers a little nearer. What lies right under the tiles always gets the lowest one.
+- **Limits of the layers**: from far away one layer is worth decimetres, and then an engine or the dark inside of a flap would come through the skin in front of it. `tools/veil.blood` looks from every surface for what stands closely in front of it, in rest and with turned flaps, and gives it a largest shift. The packed file carries the limit with the layer.
+- **Closed sheets** (`tile_bed`) lie under the real tiles of the flaps, their covers and seals. The coarse versions drop the single tiles and the felt between them, and show that sheet in the colour and light of the tiles.
 - **Heat shield**: the tiles on the hull and on the flat faces of the flaps are drawn by the shader on a smooth skin, from a table of the real tile rows. Rounded edges and hinges have real tiles.
+- **Moving parts**: flaps, grid fins and the steering engines can be turned. Every loose piece has a joint (`geo/motion.blood`): it is fixed to the moving part, or it is a link that hangs on one point and points at another. The page works out where the pieces are for every picture. Hidden surfaces are looked for at rest and in four turned positions. Sun and shadows follow the parts, the light from the sky and from other surfaces stays that of the resting position.
 - **Gratings** are smooth faces. The shader computes the exact share of every pixel that the bars cover and blends it, so they stay calm at every distance.
 - **While the picture moves**, it is drawn directly with 4x antialiasing. If the device can't keep up, the resolution drops for as long as the picture moves. **At rest**, 48 frames (36 on phones) with small offsets are averaged. This gives smooth edges and soft sun shadows.
 - **Engine bays** get their own reflections and a longer exposure when you look up into them.
@@ -62,15 +67,19 @@ The picture tests need Node 22, Chrome and `ffmpeg`.
 | Command | Purpose |
 | --- | --- |
 | `blood test geo`, `blood test tools`, `blood test codec` | Unit tests |
-| `./build/tools holes` | Looks for gaps in the surfaces |
+| `./ref/bake.sh holes` | Looks for gaps in the surfaces |
+| `./build/tools dives` | Links of the flaps that would go through the hull while they move; no output is good |
+| `./build/tools hits aft 13 11.99` | Turns a flap (`aft` or `fwd`) in steps and lists where its edges go through fixed parts, here above the height where its cover begins; no output is good |
+| `./ref/bake.sh pack limits` | Packs, and lists the surfaces with a limited layer |
 | `./build/tools levels ship 2` | Shoots rays at every version of a piece and lists what is open or covered by the wrong surface |
 | `./build/tools probe ex ey ez tx ty tz 3` | Everything that a ray meets, with layers |
 | `node ref/same.mjs 100 7` | Draws 100 random views as a phone and with full detail, and lists where they differ; add `pad`, `low`, `far`, `dome` or `hopper` for other places |
 | `node ref/shot.mjs 1600x900 build/shots ui:38 name` | Pictures of a station or a free view |
 | `node ref/speed.mjs 412x915@2.6m` | Frame times at phone size |
+| `node ref/flash.mjs build/index.html 43` | Tilts the engines in small steps and counts patches that light up in a single frame |
 | `node ref/pop.mjs 960x540 x 0 0 0` | Visible jumps between levels of detail while zooming |
 | `node ref/touch.mjs build/shots` | Touch gestures |
-| `BUILD=1 ./ref/view.sh hopper out.png 1100 1200 -60 0 2.2 0 0 9.4 0.19 0.9` | Traced picture of one part (`hopper`, `dome`), before the light is baked |
+| `BUILD=1 ./ref/view.sh hopper out.png 1100 1200 -60 0 2.2 0 0 9.4 0.19 0.9` | Traced picture of one part (`hopper`, `dome`, or `fold50` for the ship with its flaps folded halfway), before the light is baked |
 | `swift ref/webkit.swift build/index.html out.png 412 915` | The same page in the engine of Safari (on a Mac) |
 
 ## Credits

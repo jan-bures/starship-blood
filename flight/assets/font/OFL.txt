@@ -1,6 +1,6 @@
-Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612)
+Copyright (c) 2017, Datto Inc. (fonts@datto.com), with Reserved Font Name D-DIN.
+din-400.woff2 is D-DIN PRO Regular, din-700.woff2 is D-DIN PRO SemiBold.
 
-The files in this folder are subsets of B612 Regular and Bold. The letter s with caron was added to the Regular one.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

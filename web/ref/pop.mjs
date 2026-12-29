@@ -1,6 +1,6 @@
 // Jumps while zooming: the same place drawn as if coming from nearer and from further, node ref/pop.mjs 960x540 x 0 0 0
 // A move as a strip of pictures with controlled time: node ref/strip.mjs 960x540 build/shots/strip 12 250 "VIEW.X.app_ui(VIEW.st,1,3,1)" [setup]; pictures every 250 ms, frames every 1/60 s
-import { spawn } from 'node:child_process'; import { mkdtempSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process'; import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os';
 const [size, out, count, every, act, setup] = process.argv.slice(2), m = size.match(/(\d+)x(\d+)(?:@([\d.]+))?(m)?/), dir = mkdtempSync(tmpdir() + '/blood-'), port = 9300 + Math.floor(Math.random() * 500), sleep = k => new Promise(r => setTimeout(r, k));
 const c = spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-first-run', '--no-sandbox', `--user-data-dir=${dir}`, `--remote-debugging-port=${port}`, '--ignore-gpu-blocklist', '--enable-gpu', '--use-gl=angle', '--use-angle=gl-egl', '--allow-file-access-from-files', 'about:blank'], { stdio: 'ignore' });
 let list; for (let i = 0; i < 60; i++) { try { list = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (list.length) break; } catch { } await sleep(200); }
@@ -15,4 +15,4 @@ console.log(await ev(`(() => { const g = VIEW.gl, W = g.drawingBufferWidth, H = 
     for (let i = 0; i <= 160; i++) { const d = 160 * Math.pow(.98, i) + (n === 'pad' ? 14 : 8); const look = k => { VIEW.X.app_look(VIEW.st, 1, x + a / l * k, y + b / l * k, z + e / l * k, x, y, z); VIEW.frame(T += 16.7); return read(); };
       const p = look(d), t = VIEW.stat()[0]; if (last) { let s = 0, big = 0; for (let j = 0; j < p.length; j += 4) { const q = Math.abs(p[j + 1] - last[j + 1]); s += q; if (q > 40) big++; } w.push([s / (W * H), big / (W * H) * 100, d, t]); } last = p; }
     const base = w.map((v, i) => { const u = w.slice(Math.max(0, i - 6), i + 7).map(q => q[0]).sort((p, q) => p - q); return v[0] / u[u.length >> 1]; }), k = base.indexOf(Math.max(...base)); out.push(n.padEnd(8) + ' mean change per step ' + (w.reduce((s, v) => s + v[0], 0) / w.length).toFixed(2) + ', largest against its neighbours x' + base[k].toFixed(2) + ' at ' + w[k][2].toFixed(0) + ' m (change ' + w[k][0].toFixed(2) + ', strong pixels ' + w[k][1].toFixed(2) + ' %)'); }
-  return out.join('\\n'); })()`)); c.kill(); process.exit(0);
+  return out.join('\\n'); })()`)); c.kill(); await new Promise(r => setTimeout(r, 500)); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); process.exit(0);

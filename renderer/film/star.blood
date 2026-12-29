@@ -27,6 +27,23 @@ pub fn Star.u(s: Star, i: u64) -> u32 { std.bytes.load_u32_le(s.b, i) }
 pub fn Star.f(s: Star, i: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(s.b, i)) }
 pub fn Star.part(s: Star, name: str) -> [u8] { let (a, n) = s.at.get(name) ?? (0, 0); s.b[a..a + n] }
 
+/// The scene counts its materials as in `own`; from now on as in `all`.
+pub fn Star.rename(mut s: Star, own: [str], all: [str]) fails { BadFile } {
+    let to: Vec<u32> = [0]
+    for n in own {
+        if n.len() == 0 { continue }
+        let k: u64 = 0
+        while k < all.len() && all[k] != n { k += 1 }
+        if k == all.len() { fail BadFile { why: "$n is missing" } }
+        to.push(k.to_u32() + 1)
+    }
+    let (a, n) = s.at.get("MATS") ?? (0, 0)
+    for i in 0..n / 48 {
+        let f = s.u(a + i * 48 + 40).to_u64()
+        if f >= to.len() { fail BadFile { why: "material $i has no name" } }
+        for k in 0..4u64 { s.b[a + i * 48 + 40 + k] = (to[f] >> (k * 8).to_u32() & 255).to_u8() }
+    }
+}
 pub fn read_star(move b: Vec<u8>) -> Star fails { BadFile } {
     let s = Star { b }
     let i: u64 = 0

@@ -249,6 +249,7 @@ pub fn starhopper(mut g: Geo) {
 /// Single parts for a quick picture (tools view).
 pub fn sample(name: str) -> Vec<Geo> {
     if name == "dome" { return [booster_hull(), booster_truss()] }
+    if name == "booster" { return [booster_hull(), booster_details(), booster_chines(), booster_truss()] }
     if name == "site" { return [site_structures()] }
     if name == "arm" { return [chopstick(1.0), landing_beam(1.0)] }
     if name == "arm_up" {
@@ -257,10 +258,26 @@ pub fn sample(name: str) -> Vec<Geo> {
         return [chopstick(1.0), g]
     }
     if name == "satellite" { return [satellite()] }
+    if name == "stand" {
+        let s = Scene {}
+        let _ = build_ship_stand(mut s)
+        let o = sample("ship")
+        for g in s.geos { o.push(g.clone()) }
+        return o
+    }
     if name == "bay" { return [bay_liner()] }
-    if name == "ship" {
+    if name.starts_with("fold") {
+        // fold30: the ship with its flaps 30 % of the way
         let n = 0u64
-        return [ship_hull(), ship_tiles(mut n), ship_black(), ship_details(), catch_pins(), forward_flap(1.0, false), forward_flap(-1.0, false), aft_flap(1.0, false), aft_flap(-1.0, false)]
+        let o: Vec<Geo> = [ship_hull(), ship_tiles(mut n), ship_black(), ship_details()]
+        let k = std.num.parse_f64(name.replace("fold", "")) ?? 0.0
+        for g in flaps_folded(k / 100.0, false) { o.push(g.clone()) }
+        return o
+    }
+    if name == "ship" || name == "ship_folded" {
+        let n = 0u64
+        let q = if name == "ship" { 0.0 } else { 71.5 }
+        return [ship_hull(), ship_tiles(mut n), ship_black(), ship_details(), catch_pins(), forward_flap(1.0, false, q), forward_flap(-1.0, false, q), aft_flap(1.0, false), aft_flap(-1.0, false)]
     }
     let g = Geo.new("Starhopper")
     starhopper(mut g)

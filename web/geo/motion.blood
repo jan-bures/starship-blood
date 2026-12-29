@@ -1,0 +1,180 @@
+namespace geo
+
+// Joints of the parts that move in the viewer. A joint and the positions of the controls give the transform of a piece in the frame of its stage; at rest it changes nothing.
+
+/// Turns about a line: flaps, grid fins and what is fixed to them.
+pub const J_TURN: u32 = 1
+/// Tilts about a point in two directions: engines that steer.
+pub const J_SWING: u32 = 2
+/// A piece between two points of a linkage.
+pub const J_LINK: u32 = 3
+pub const J_FWD: u32 = 0
+pub const J_AFT: u32 = 1
+pub const J_FIN: u32 = 2
+pub const J_ENG: u32 = 3
+/// How the point Q of a linkage is found: it is not used, the elbow of two bars, or a collar on the rod from P to A.
+pub const S_NONE: u32 = 0
+pub const S_BEND: u32 = 1
+pub const S_RIDE: u32 = 2
+/// Points of a linkage: P the pin on the moving part, Q where the bars meet, B the foot of the second bar, A the foot of the main one.
+pub const AT_P: u32 = 0
+pub const AT_Q: u32 = 1
+pub const AT_B: u32 = 2
+pub const AT_A: u32 = 3
+
+/// `by` is the control that moves it, `c` the pivot, `axis` the direction of the hinge, `side` keeps a link from rolling. The piece hangs on the point `from` and points at `to`; with `long` it is a plain bar that always reaches from one to the other, as a telescope does, less the lengths `e` of the fittings at its two ends. All of it at rest, in the frame of the stage.
+@repr(C) @derive(Copy)
+pub struct Motion { pub kind: u32, pub by: u32, pub solve: u32 = 0, pub from: u32 = 0, pub to: u32 = 0, pub long: bool = false, pub e: V2 = V2 { x: 0.0, y: 0.0 }, pub c: V3, pub axis: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }, pub side: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }, pub pt: [V3; 4] = [V3 { x: 0.0, y: 0.0, z: 0.0 }; 4] }
+
+priv fn spun(e: V3, k: V3, s: f64, q: f64) -> V3 { e.add(k.cross(e).mul(s)).add(k.cross(k.cross(e)).mul(q)) }
+/// Turn by `d` degrees about the line through `c` along the unit vector `k`.
+pub fn turn_about(c: V3, k: V3, d: f64) -> M4 {
+    let s = (d * D2R).sin()
+    let q = 1.0 - (d * D2R).cos()
+    let m = M4 { x: spun(v3(1.0, 0.0, 0.0), k, s, q), y: spun(v3(0.0, 1.0, 0.0), k, s, q), z: spun(v3(0.0, 0.0, 1.0), k, s, q), o: v3(0.0, 0.0, 0.0) }
+    M4 { o: c.sub(m.dir(c)), ..m }
+}
+/// What the control does to everything that is fixed to the moving part. `v`: angle of the forward flaps, the aft flaps, the grid fins, then the tilt of the engines along x and y, in degrees.
+pub fn Motion.carry(j: Motion, v: [f64; 5]) -> M4 {
+    if j.by == J_ENG {
+        // pushing towards x swings the nozzle, which hangs below the pivot, towards x
+        let t = hyp(v[3], v[4])
+        if t == 0.0 { return ID }
+        return turn_about(j.c, v3(v[4] / t, -v[3] / t, 0.0), t)
+    }
+    let d = v[j.by.to_u64()]
+    if d == 0.0 { ID } else { turn_about(j.c, j.axis, d) }
+}
+/// Cosine of the angle at the foot of the second bar for two bars of the lengths l1 and l2 whose ends are d apart.
+priv fn reach(d: f64, l1: f64, l2: f64) -> f64 { ((l2 * l2 - l1 * l1 + d * d) / (2.0 * d * l2)).max(-1.0) }
+/// The four points of a linkage for these positions of the controls.
+pub fn Motion.points(j: Motion, v: [f64; 5]) -> [V3; 4] {
+    let o = j.pt
+    o[0] = j.carry(v).pt(j.pt[0])
+    if j.solve == S_BEND {
+        let b = j.pt[2]
+        let l1 = j.pt[0].dist(j.pt[1])
+        let l2 = j.pt[1].dist(b)
+        // the elbow keeps its direction about the line between the two ends
+        let u0 = b.sub(j.pt[0]).norm()
+        let m0 = j.side.cross(u0).norm()
+        let r = j.pt[1].sub(j.pt[0])
+        let a = r.dot(m0)
+        let c = r.dot(u0.cross(m0))
+        let h0 = hyp(a, c).max(1.0e-9)
+        let u = b.sub(o[0]).norm()
+        let m = j.side.cross(u).norm()
+        let n = m.mul(a / h0).add(u.cross(m).mul(c / h0))
+        let d = o[0].dist(b)
+        // Measured from the foot, so that the second bar keeps its length. Close to the point where the bars lie in one line the elbow would snap over; there the pin slides a little in the fork instead.
+        let t = reach(d, l1, l2)
+        let soft = reach(j.pt[0].dist(b), l1, l2).max(0.90)
+        if t > soft { t = soft + (1.0 - soft) * ((t - soft) / (1.0 - soft)).tanh() }
+        o[1] = b.mad(u, -l2 * t).mad(n, l2 * (1.0 - t * t).max(0.0).sqrt())
+    } else if j.solve == S_RIDE {
+        o[1] = o[0].mad(o[3].sub(o[0]).norm(), j.pt[0].dist(j.pt[1]))
+    }
+    o
+}
+/// Where a piece stands now, seen from where it stood at rest.
+pub fn Motion.pose(j: Motion, v: [f64; 5]) -> M4 {
+    if v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0 && v[3] == 0.0 && v[4] == 0.0 { return ID }
+    if j.kind != J_LINK { return j.carry(v) }
+    j.frame(v).mul(j.out())
+}
+/// The frame of a link: on the point it hangs on, z towards the other one, stretched along it if it is a telescope.
+pub fn Motion.frame(j: Motion, v: [f64; 5]) -> M4 {
+    let q = j.points(v)
+    let b = along(q[j.from.to_u64()], q[j.to.to_u64()], j.side)
+    if !j.long { return b }
+    let k = (q[j.from.to_u64()].dist(q[j.to.to_u64()]) - j.e.x - j.e.y) / (j.pt[j.from.to_u64()].dist(j.pt[j.to.to_u64()]) - j.e.x - j.e.y)
+    b.mul(mt(0.0, 0.0, j.e.x * (1.0 - k))).mul(ms(1.0, 1.0, k))
+}
+/// The way out of the frame of a link at rest, whose axes are square to each other.
+pub fn Motion.out(j: Motion) -> M4 {
+    let a = along(j.pt[j.from.to_u64()], j.pt[j.to.to_u64()], j.side)
+    let r = M4 { x: v3(a.x.x, a.y.x, a.z.x), y: v3(a.x.y, a.y.y, a.z.y), z: v3(a.x.z, a.y.z, a.z.z), o: v3(0.0, 0.0, 0.0) }
+    M4 { o: r.dir(a.o).mul(-1.0), ..r }
+}
+/// The joint in the frame outside of `m`.
+pub fn Motion.placed(j: Motion, m: M4) -> Motion {
+    let o = j
+    o.c = m.pt(j.c)
+    // a mirrored turn goes the other way about the mirrored line
+    o.axis = m.dir(j.axis).norm().mul(if m.det() < 0.0 { -1.0 } else { 1.0 })
+    o.side = m.dir(j.side).norm()
+    let k = m.dir(j.side).len() / j.side.len()
+    o.e = v2(j.e.x * k, j.e.y * k)
+    for i in 0..4u64 { o.pt[i] = m.pt(j.pt[i]) }
+    o
+}
+
+/// Middle actuator of the aft flap in a frame with the hinge along y, as in flaps.blood: x outwards, z towards the heat shield.
+priv fn joint_elbow() -> Motion {
+    Motion { kind: J_LINK, by: J_AFT, solve: S_BEND, from: AT_P, to: AT_Q, c: v3(0.755, 0.0, 0.0), axis: v3(0.0, 1.0, 0.0), side: v3(0.0, 1.0, 0.0), pt: [v3(0.805, 0.0, -0.415), v3(0.690, 0.0, -0.735), v3(0.345, 0.0, -0.590), v3(0.0, 0.0, 0.0)] }
+}
+/// Second strut of an aft link, which holds its main rod at a fifth of its length.
+priv fn joint_collar() -> Motion {
+    let p = v3(0.80, 0.0, -0.335)
+    let a = v3(0.36, 0.0, -1.0)
+    Motion { solve: S_RIDE, from: AT_B, pt: [p, p.lerp(a, 0.19), v3(0.29, 0.0, -0.16), a], ..joint_elbow() }
+}
+priv fn joint_near(a: V3, b: V3, e: f64) -> bool { a.dist(b) < e }
+test "a joint at rest changes nothing" {
+    let p = v3(1.0, 2.0, 3.0)
+    let e = joint_elbow()
+    let z: [f64; 5] = [0.0; 5]
+    // a hair away from rest the long way round is taken, and it has to agree
+    let s: [f64; 5] = [1.0e-9, 1.0e-9, 1.0e-9, 1.0e-9, 1.0e-9]
+    for j in [e, Motion { from: AT_B, ..e }, joint_collar(), Motion { kind: J_TURN, ..e }, Motion { kind: J_SWING, by: J_ENG, ..e }] {
+        assert joint_near(j.pose(z).pt(p), p, 1.0e-12)
+        assert joint_near(j.pose(s).pt(p), p, 1.0e-6)
+    }
+}
+test "a flap folds towards the steel side" {
+    let j = Motion { kind: J_TURN, by: J_AFT, c: v3(0.27, 5.005, 0.0), axis: v3(0.0, 0.0, 1.0) }
+    let v: [f64; 5] = [0.0, 90.0, 0.0, 0.0, 0.0]
+    assert joint_near(j.pose(v).pt(v3(0.27, 6.005, 3.0)), v3(-0.73, 5.005, 3.0), 1.0e-9)
+    assert joint_near(j.placed(ms(1.0, -1.0, 1.0)).pose(v).pt(v3(0.27, -6.005, 3.0)), v3(-0.73, -5.005, 3.0), 1.0e-9)
+}
+test "both bars of an elbow keep their length and nothing jumps" {
+    let j = joint_elbow()
+    let last = j.pt[1]
+    for i in 0..=60u64 {
+        let q = j.points([0.0, i.to_f64(), 0.0, 0.0, 0.0])
+        assert (q[0].dist(q[1]) - j.pt[0].dist(j.pt[1])).abs() < 1.0e-6
+        assert (q[1].dist(q[2]) - j.pt[1].dist(j.pt[2])).abs() < 1.0e-6
+        assert joint_near(q[1], last, 0.012)
+        last = q[1]
+    }
+}
+test "out of reach the bar keeps its length" {
+    // upper actuator of the forward flap
+    let j = Motion { kind: J_LINK, by: J_FWD, solve: S_BEND, c: v3(0.0, 0.0, 0.0), axis: v3(0.0, 1.0, 0.0), side: v3(0.0, 1.0, 0.0), pt: [v3(0.115, 0.0, -0.160), v3(0.030, 0.0, -0.262), v3(-0.262, 0.05, -0.140), v3(0.0, 0.0, 0.0)] }
+    let last = j.pt[1]
+    let l = j.pt[1].dist(j.pt[2])
+    for i in 0..=74u64 {
+        let q = j.points([i.to_f64(), 0.0, 0.0, 0.0, 0.0])
+        assert (q[1].dist(q[2]) - l).abs() < 1.0e-6
+        assert joint_near(q[1], last, 0.012)
+        assert q[0].dist(q[1]) < 0.25
+        last = q[1]
+    }
+}
+test "a bar reaches from collar to foot" {
+    let j = Motion { long: true, from: AT_B, to: AT_Q, ..joint_collar() }
+    for i in 0..=60u64 {
+        let v: [f64; 5] = [0.0, i.to_f64(), 0.0, 0.0, 0.0]
+        let q = j.points(v)
+        assert joint_near(j.pose(v).pt(j.pt[2]), j.pt[2], 1.0e-9)
+        assert joint_near(j.pose(v).pt(j.pt[1]), q[1], 1.0e-9)
+        assert q[1].sub(q[0]).cross(q[3].sub(q[0])).len() < 1.0e-9
+    }
+}
+test "the engine pad tilts the way it is pushed" {
+    let j = Motion { kind: J_SWING, by: J_ENG, c: v3(1.0, 0.0, 2.8) }
+    let p = j.pose([0.0, 0.0, 0.0, 7.5, 0.0]).pt(v3(1.0, 0.0, 0.8))
+    assert (p.x - 1.0 - 2.0 * (7.5 * D2R).sin()).abs() < 1.0e-9 && p.y.abs() < 1.0e-9
+    let q = j.pose([0.0, 0.0, 0.0, 0.0, 7.5]).pt(v3(1.0, 0.0, 0.8))
+    assert (q.y - 2.0 * (7.5 * D2R).sin()).abs() < 1.0e-9
+}

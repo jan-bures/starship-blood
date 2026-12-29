@@ -150,7 +150,7 @@ pub fn a_row1() -> Four { four(0.0, 0.0, 0.0, 0.0) }
 //! has layout(location=7) in vec4 aI2
 //! as aI2
 pub fn a_row2() -> Four { four(0.0, 0.0, 0.0, 0.0) }
-//! has layout(std140) uniform Mats { vec4 uMat[955]; }
+//! has layout(std140) uniform Mats { vec4 uMat[985]; }
 //! as uMat[#0]
 pub fn record(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
 //! as gl_VertexID

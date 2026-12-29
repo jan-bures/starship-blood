@@ -185,7 +185,7 @@ def compile_all(mats):
         for m, _ in ms: at[m.name] = (f, len(nums)); nums += [m.nums[i] for i in own]
         fill = lambda t: re.sub(r'\{\{(\d+)\}\}', lambda q: lit(ms[0][0].nums[int(q[1])]) if same[int(q[1])] else f'num(at + {pos[int(q[1])]})', t)
         look, hole, fns = ms[0][1]; body = '\n'.join([fill(x) for x in fns] + [f'fn FAM_look(c: Ctx, at: u32) -> Look {{\n{fill(look)}\n    o\n}}', 'pub fn FAM(a: Ask) -> Ask { answer(a, FAM_look(ask_ctx(a), a.at)) }'])
-        name = 'm' + hashlib.md5(body.encode()).hexdigest()[:10]; names.append(name); src.append(f'// {", ".join(m.name[3:] for m, _ in ms)}\n' + body.replace('FAM', name)); holes[f] = hole is not None
+        name = 'm' + hashlib.md5((body + (fill(hole) if hole is not None else '')).encode()).hexdigest()[:10]; names.append(name); src.append(f'// {", ".join(m.name[3:] for m, _ in ms)}\n' + body.replace('FAM', name)); holes[f] = hole is not None
         if hole is not None: masks.setdefault(fill(hole), []).append(f) # programs with the same holes share one function
     calls = ''
     for k, (h, fs) in enumerate(masks.items()): src.append(f'fn holes{k}(c: Ctx, at: u32) -> f32 {{\n{h}\n}}'); calls += f"    if {' || '.join(f'fam == {f}' for f in fs)} {{ return holes{k}(c, at) }}\n"

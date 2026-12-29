@@ -48,6 +48,8 @@ pub struct Stage {
     pub seed: u32 = 1
     /// Light by distance, and what effects.blood adds: numbers of the air and the cloud that shades from the sun.
     pub layers: vk.Buf
+    /// Where the places of the surfaces go for calm.blood, or 0.
+    pub spots: u64 = 0
     pub air: u64 = 0
     pub shade: u32 = 0
 }
@@ -218,7 +220,7 @@ pub fn Stage.shot_of(s: Stage, first: u32, count: u32) -> sh.Shot {
         views: s.views.at, verts: s.verts.at, tris: s.tris.at, mats: s.mats.at, bodies: s.bodies.1.at, lamps: s.lamps.at, owns: s.owns.at, nums: s.nums.at, skins: s.skins.at, whose: s.whose.at, sums: s.sums.at, marks: s.marks.at
         sx: s.f.sun[0], sy: s.f.sun[1], sz: s.f.sun[2], sh: 2.0 * q * q, sr: s.f.light[0], sg: s.f.light[1], sb: s.f.light[2], sky: 1.0
         wide: s.wide, high: s.high, first, count, depth: s.depth, nlamps: s.f.nlamps, nviews: s.nviews, nbodies: s.star.bodies.to_u32(), limit: s.limit, blur: s.blur, hold: s.hold, split: s.split, seed: s.seed, ntris: s.ntris
-        layers: s.layers.at, air: s.air, shade: s.shade, deep: count
+        layers: s.layers.at, air: s.air, shade: s.shade, deep: count, spots: s.spots
         ..sh.shot()
     }
 }
@@ -240,9 +242,9 @@ pub fn Stage.bake(mut s: Stage, p: vk.Prog) -> f64 needs { std.Unsafe, vk.Sys, v
     s.d.finish()?
     s.d.between(a, b)
 }
-/// Traces `count` samples per pixel, at most `step` in one go so that the system stays usable; returns milliseconds on the card.
-pub fn Stage.trace(mut s: Stage, p: vk.Prog, count: u32, step: u32) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
-    let done: u32 = 0
+/// Traces samples `from` to `count` of every pixel, at most `step` in one go so that the system stays usable; returns milliseconds on the card.
+pub fn Stage.trace(mut s: Stage, p: vk.Prog, from: u32, count: u32, step: u32) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let done = from
     let ms: f64 = 0.0
     while done < count {
         let n = std.num.min(step, count - done)
@@ -257,6 +259,17 @@ pub fn Stage.trace(mut s: Stage, p: vk.Prog, count: u32, step: u32) -> f64 needs
         done += n
     }
     ms
+}
+/// `count` more ways for the first `many` pixels of the list at `list`, which have had `from`; their sums stay as large as after `whole`.
+pub fn Stage.trace_some(mut s: Stage, p: vk.Prog, list: u64, many: u32, from: u32, count: u32, whole: u32) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let _ = Lay.shots(s.shot.map, [sh.Shot { need: list, v0: many, whole, ..s.shot_of(from, count) }], std.mem.size_of<sh.Shot>())
+    s.d.begin()?
+    let a = s.d.mark()
+    s.d.run(p, [(s.shot.at & 0xffffffff).to_u32(), (s.shot.at >> 32).to_u32()], std.num.min(many, sh.ROW), (many + sh.ROW - 1) / sh.ROW)
+    s.d.barrier()
+    let b = s.d.mark()
+    s.d.finish()?
+    s.d.between(a, b)
 }
 /// A buffer of the card as it is, `each` bytes per pixel.
 pub fn Stage.raw(mut s: Stage, b: vk.Buf, each: u64) -> Vec<u8> needs { std.Unsafe, vk.Sys, vk.Call } fails { vk.Error } {

@@ -2,35 +2,14 @@ namespace tools
 
 /// One group of rays that pass where the uncut model stops them.
 struct Leak { what: str, n: u64 = 0, eye: F3, at: F3 }
-/// A ray that meets only fronts, as the renderer draws them.
-fn front(b: Bvh, o: F3, d: F3) -> f32 {
-    let at: f32 = 0.0
-    for _ in 0..40 {
-        let h = b.trace(o.mad(d, at), d, 0.0, 400.0, false)
-        if h.t > 1.0e20 { return h.t }
-        at += h.t
-        if !h.back { return at }
-        at += 0.0002
-    }
-    1.0e30
-}
-/// True within a closed body: most of what one sees is a back.
-fn inside(b: Bvh, p: F3) -> bool {
-    let n = 0u64
-    for d in cosdirs(32) { for k in [1.0f64, -1.0] {
-        let h = b.trace(p, d.mul(k.to_f32()), 0.0, 400.0, false)
-        if h.t < 1.0e20 && h.back { n += 1 }
-    } }
-    n > 14
-}
-priv fn tag_name(os: [Obj], s: Stage, h: Hit) -> str {
-    let f = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
+priv fn tag_name(os: [Obj], s: Stage, hit: u32) -> str {
+    let f = s.from[(hit / 2).to_u64()]
     let o = os[f[0].to_u64()]
-    "${o.name} ${geo.MATS[o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()].m.to_u64()].name}${if h.back { " (seen from behind)" } else { "" }}"
+    "${o.name} ${geo.MATS[o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()].m.to_u64()].name}${if hit % 2 == 1 { " (seen from behind)" } else { "" }}"
 }
 /// Looks from free places into all directions and marks every side that the eye meets there and that was taken for hidden, together with its neighbours in the same surface.
-pub fn repair(os: [Obj], mut flags: Vec<u8>, base: [u64], side: bool, eyes: u64, seed: u32) needs { std.sys.Stdio, std.tasks.Tasks } {
-    let s = Stage.build(os, side)
+pub fn repair(mut c: Card, os: [Obj], mut flags: Vec<u8>, base: [u64], side: bool, eyes: u64, seed: u32, pose: u64 = 0) needs { std.sys.Stdio, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let s = Stage.build(os, side, pose, false)
     let grate: Vec<bool> = [kind_of(m) == 4 for m in geo.MATS]
     let ids: Vec<u32> = [(base[f[0].to_u64()] + f[1].to_u64() / 3).to_u32() for f in s.from]
     // what is drawn now, per triangle of the tracer
@@ -41,10 +20,10 @@ pub fn repair(os: [Obj], mut flags: Vec<u8>, base: [u64], side: bool, eyes: u64,
         now.push(if o.name == "terrain" { 3u8 } else if grate[o.mesh.v[o.mesh.i[s.from[i][1].to_u64()].to_u64()].m.to_u64()] { if f > 0 { 3 } else { 0 } } else { f })
     }
     let r = geo.Rng.new(seed)
-    let place: Vec<[F3; 2]> = []
+    let place: Vec<F3> = []
     let guard = 0u64
     let n = s.bvh.tri.len()
-    while place.len() < eyes && guard < eyes * 60 {
+    while place.len() < eyes * 2 && guard < eyes * 60 {
         guard += 1
         let t = s.bvh.tri[(r.next() * n.to_f64()).to_u64() % n]
         let f = now[t.tag.to_u64()]
@@ -53,52 +32,23 @@ pub fn repair(os: [Obj], mut flags: Vec<u8>, base: [u64], side: bool, eyes: u64,
         let q = u.dot(u).sqrt()
         if q < 1.0e-9 { continue }
         u = u.mul(if f == 2 { -1.0 / q } else { 1.0 / q })
-        place.push([t.a.mad(t.e1, 0.33).mad(t.e2, 0.33).mad(u, 0.01), u.mul((0.3 + 14.0 * r.next() * r.next()).to_f32())])
+        place.push(t.a.mad(t.e1, 0.33).mad(t.e2, 0.33).mad(u, 0.01))
+        place.push(u.mul((0.3 + 14.0 * r.next() * r.next()).to_f32()))
     }
-    let dirs = cosdirs(700)
-    let found: Vec<Vec<u32>> = std.tasks.par_map_dynamic(place, 32) { q =>
-        let l: Vec<u32> = []
-        let go = q[1].dot(q[1]).sqrt()
-        let u = q[1].mul(1.0 / go)
-        if go < s.bvh.trace(q[0], u, 0.0, 40.0, false).t * 0.9 {
-            let eye = q[0].add(q[1])
-            if !inside(s.bvh, eye) {
-                for c in dirs {
-                    let d = turned_to(u.mul(-1.0), c)
-                    let h = s.bvh.trace(eye, d, 0.0, 400.0, false)
-                    if h.t > 1.0e20 || h.t < 0.05 { continue }
-                    let first = s.bvh.tri[h.tri.to_u64()].tag
-                    let b1 = if h.back { 1u32 } else { 0 }
-                    if now[first.to_u64()] & (if h.back { 2u8 } else { 1 }) != 0 { continue }
-                    // does something that is drawn follow close behind?
-                    let at = h.t + 0.0002
-                    let near = false
-                    for _ in 0..12 {
-                        if at > h.t + 0.03 || near { break }
-                        let g = s.bvh.trace(eye.mad(d, at), d, 0.0, 0.031, false)
-                        if g.t > 1.0e20 { break }
-                        at += g.t + 0.0002
-                        near = now[s.bvh.tri[g.tri.to_u64()].tag.to_u64()] & (if g.back { 2u8 } else { 1 }) != 0
-                    }
-                    if !near { l.push(first * 2 + b1) }
-                }
-            }
-        }
-        l
-    }
-    let rays = 0u64
+    let l = c.load(s)?
+    let free = c.free_eyes(l, place)?
+    let drawn: Vec<u32> = [x.to_u32() for x in now]
+    let found = c.leaks(l, free, cosdirs(700), drawn)?
+    c.unload(l)
     let new = 0u64
     let mark: Map<u64, bool> = Map.new()
-    for l in found {
-        for k in l {
-            rays += 1
-            let id = ids[(k / 2).to_u64()].to_u64()
-            let bit = if k & 1 == 1 { 2u8 } else { 1 }
-            if flags[id] & bit == 0 {
-                flags[id] |= bit
-                new += 1
-                mark.insert(id * 2 + (k & 1).to_u64(), true)
-            }
+    for q in found {
+        let key = ids[(q[2] / 2).to_u64()].to_u64() * 2 + (q[2] & 1).to_u64()
+        let bit = if key & 1 == 1 { 2u8 } else { 1 }
+        if flags[key / 2] & bit == 0 {
+            flags[key / 2] |= bit
+            new += 1
+            mark.insert(key, true)
         }
     }
     // neighbours that share a corner and look the same way
@@ -126,7 +76,7 @@ pub fn repair(os: [Obj], mut flags: Vec<u8>, base: [u64], side: bool, eyes: u64,
             } }
         }
     }
-    say("    repair ${if side { "side by side" } else { "stacked" }}: $rays rays passed, $new sides added and $grown next to them")
+    say("    repair ${if side { "side by side" } else { "stacked" }}: ${found.len()} rays passed, $new sides added and $grown next to them")
 }
 priv fn normal_of(m: Mesh, t: u64) -> geo.V3 {
     let a = m.v[m.i[t * 3].to_u64()].p
@@ -135,61 +85,62 @@ priv fn normal_of(m: Mesh, t: u64) -> geo.V3 {
 /// A place to the millimetre as one number.
 priv fn corner(p: geo.V3) -> u64 { ((p.x * 1000.0 + 1048576.5).floor().to_u64() & 0x1FFFFF) << 42 | ((p.y * 1000.0 + 1048576.5).floor().to_u64() & 0x1FFFFF) << 21 | ((p.z * 1000.0 + 1048576.5).floor().to_u64() & 0x1FFFFF) }
 /// Compares the uncut model with the triangles that are drawn: looks from thousands of free places into all directions and lists where the drawn one lets the eye through.
-pub fn holes(full: [Obj], cut: [Obj], side: bool, eyes: u64, bay: str) needs { std.sys.Stdio, std.tasks.Tasks } {
-    let a = Stage.build(full, side)
-    let b = Stage.build(cut, side)
+pub fn holes(mut c: Card, full: [Obj], cut: [Obj], side: bool, eyes: u64, bay: str, pose: u64 = 0) needs { std.sys.Stdio, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let a = Stage.build(full, side, pose, false)
+    let b = Stage.build(cut, side, pose, false)
+    let la = c.load(a)?
+    let lb = c.load(b)?
     let r = geo.Rng.new(7)
-    let place: Vec<[F3; 2]> = []
     let n = b.from.len()
-    while bay.len() > 0 && place.len() < eyes {
-        // the eye stands in the engine bay of this stage and looks up
-        let q = geo.v3(3.6 * (2.0 * r.next() - 1.0), 3.6 * (2.0 * r.next() - 1.0), -2.2 + 4.6 * r.next())
-        if q.x * q.x + q.y * q.y > 14.0 { continue }
-        let m = full[find(full, bay)].at[0].m(side)
-        let p = vf(m.pt(q))
-        if !inside(a.bvh, p) { place.push([p, vf(m.pt(q.add(geo.v3(0.0, 0.0, -1.0))).sub(m.pt(q)))]) }
-    }
-    while place.len() < eyes {
-        let t = b.bvh.tri[(r.next() * n.to_f64()).to_u64() % n]
-        let nn = t.e1.cross(t.e2)
-        let q = nn.dot(nn).sqrt()
-        if q < 1.0e-9 { continue }
-        let u = nn.mul(1.0 / q)
-        let p = t.a.mad(t.e1, 0.33).mad(t.e2, 0.33).mad(u, 0.01)
-        let far = a.bvh.trace(p, u, 0.0, 40.0, false).t
-        let go = (0.3 + 14.0 * r.next() * r.next()).to_f32()
-        if go > far * 0.9 || p.z + u.z * go < 0.4 { continue }
-        if !inside(a.bvh, p.mad(u, go)) { place.push([p.mad(u, go), u]) }
+    let free: Vec<F3> = []
+    while free.len() < eyes * 2 {
+        // points and the ways from there to the eyes
+        let place: Vec<F3> = []
+        while bay.len() > 0 && place.len() < eyes * 4 {
+            // the eye stands in the engine bay of this stage and looks up
+            let q = geo.v3(3.6 * (2.0 * r.next() - 1.0), 3.6 * (2.0 * r.next() - 1.0), -2.2 + 4.6 * r.next())
+            if q.x * q.x + q.y * q.y > 14.0 { continue }
+            let m = full[find(full, bay)].at[0].m(side)
+            let down = vf(m.pt(q.add(geo.v3(0.0, 0.0, -1.0))).sub(m.pt(q))).mul(0.001)
+            place.push(vf(m.pt(q)).sub(down))
+            place.push(down)
+        }
+        while bay.len() == 0 && place.len() < eyes * 4 {
+            let t = b.bvh.tri[(r.next() * n.to_f64()).to_u64() % n]
+            let nn = t.e1.cross(t.e2)
+            let q = nn.dot(nn).sqrt()
+            if q < 1.0e-9 { continue }
+            let u = nn.mul(1.0 / q)
+            let p = t.a.mad(t.e1, 0.33).mad(t.e2, 0.33).mad(u, 0.01)
+            let go = (0.3 + 14.0 * r.next() * r.next()).to_f32()
+            if p.z + u.z * go < 0.4 { continue }
+            place.push(p)
+            place.push(u.mul(go))
+        }
+        for x in c.free_eyes(la, place)? { if free.len() < eyes * 2 { free.push(x) } }
     }
     let dirs = cosdirs(700)
-    let found: Vec<Vec<Leak>> = std.tasks.par_map_dynamic(place, 16) { q =>
-        let l: Vec<Leak> = []
-        for c in dirs {
-            // half of the rays look back at the surface, half go everywhere
-            let d = turned_to(q[1].mul(-1.0), c)
-            let h = a.bvh.trace(q[0], d, 0.0, 400.0, false)
-            if h.t > 1.0e20 || h.t < 0.05 { continue }
-            if front(b.bvh, q[0], d) > h.t + 0.5 { l.push(Leak { what: tag_name(full, a, h), n: 1, eye: q[0], at: q[0].mad(d, h.t) }) }
-        }
-        l
-    }
+    // half of the rays look back at the surface, half go everywhere
+    let found = c.passes(la, lb, free, dirs)?
+    c.unload(la)
+    c.unload(lb)
     let sum: Vec<Leak> = []
-    let all = 0u64
-    for l in found {
-        for k in l {
-            all += 1
-            let i = 0u64
-            while i < sum.len() && sum[i].what != k.what { i += 1 }
-            if i == sum.len() { sum.push(Leak { what: k.what.clone(), n: 0, eye: k.eye, at: k.at }) }
-            sum[i].n += 1
-            // a changing example is more useful than always the first
-            if sum[i].n % 7 == 3 {
-                sum[i].eye = k.eye
-                sum[i].at = k.at
-            }
+    for k in found {
+        let what = tag_name(full, a, k[2])
+        let i = 0u64
+        while i < sum.len() && sum[i].what != what { i += 1 }
+        let e = k[0].to_u64() * 2
+        let eye = free[e].add(free[e + 1])
+        if i == sum.len() { sum.push(Leak { what, n: 0, eye, at: eye }) }
+        sum[i].n += 1
+        // a changing example is more useful than always the first
+        if sum[i].n == 1 || sum[i].n % 7 == 3 {
+            sum[i].eye = eye
+            let t = a.bvh.tri[(k[2] / 2).to_u64()]
+            sum[i].at = t.a.mad(t.e1, 0.33).mad(t.e2, 0.33)
         }
     }
-    say("${if side { "side by side" } else { "stacked" }} $bay: $all of ${eyes * 700} rays pass")
+    say("${if side { "side by side" } else { "stacked" }} $bay${if pose > 0 { " in position $pose" } else { "" }}: ${found.len()} of ${eyes * 700} rays pass")
     for _ in 0..(if bay.len() > 0 { 14u64 } else { 34 }) {
         let best = 0u64
         for i in 0..sum.len() { if sum[i].n > sum[best].n { best = i } }

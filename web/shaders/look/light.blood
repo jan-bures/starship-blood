@@ -118,15 +118,24 @@ pub fn lit(g: At, base: simd<f32, 4>, rough: f32, metal: f32, sp: f32, n: simd<f
     let ref = 0.5 + 0.5 * z(n)
     let op = sat(am.w / max(ref, 0.16))
     let so = sat(pow(nv + op, exp2(-16.0 * a - 1.0)) - 1.0 + op) * smoothstep(-0.02, 0.10, dot(to, normalize(facing())))
-    let l = mix3(xyz(am), sky_around(to, r * 6.0), so)
+    let far = sky_around(to, r * 6.0)
+    let l = mix3(xyz(am), far, so)
+    // what faces the ground hardly sees the sky, so its share says nothing there: the picture counts as much as the ground below lights the place
+    let down = 1.0 - smoothstep(-0.85, -0.45, z(n))
+    if down > 0.0 { l = mix3(l, mul(far, clamp(luma(xyz(am)) / max(luma(sky_around(n, 6.0)), 0.002), 0.0, 1.0)), down) }
     // inside an engine bay the mirror shows the bay: a small picture of the surroundings taken there
     if bay().w > 0.0 {
         let d = g.w - xyz(bay())
         let k = length(d) / bay().w
-        if k < 1.0 {
+        // The projection sphere extends past the 4.5 m hull. Keep the sky
+        // on the outer skin and flaps, and fade out before the 36 m cutoff.
+        let radius = length2(xy(d))
+        if k < 1.0 && radius < 4.45 {
+            let interior = 1.0 - smoothstep(4.0, 4.45, radius)
+            let close = 1.0 - smoothstep(12.0, 32.0, length(xyz(eye()) - xyz(bay())))
             let b = dot(d, to)
             let h = d + mul(to, sqrt(max(b * b - dot(d, d) + bay().w * bay().w, 0.0)) - b)
-            l = mix3(l, mul(bay_around(h, r * 6.0), clamp(luma(xyz(am)) / max(luma(bay_around(n, 6.0)), 0.002), 0.0, 1.4)), 1.0 - smoothstep(0.7, 1.0, k))
+            l = mix3(l, mul(bay_around(h, r * 6.0), clamp(luma(xyz(am)) / max(luma(bay_around(n, 6.0)), 0.002), 0.0, 1.4)), interior * close * (1.0 - smoothstep(0.7, 1.0, k)))
         }
     }
     o + l * (mul(f0, one) + all3(f90 * two)) * (all3(1.0) + mul(f0, 1.0 / (one + two) - 1.0))

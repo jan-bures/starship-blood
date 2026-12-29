@@ -4,7 +4,7 @@ namespace app
 const GL_CORNERS: str = r#"
 precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D; precision highp samplerCube; precision highp sampler2DShadow;
 layout(location=2) in uvec4 aT;
-layout(std140) uniform Mats { vec4 uMat[955]; };
+layout(std140) uniform Mats { vec4 uMat[985]; };
 uniform vec4 uOrg;
 layout(location=0) in uvec4 aP;
 uniform vec4 uStep;
@@ -50,11 +50,17 @@ vec3 w = vec3(dot((uM[0u]), q), dot((uM[1u]), q), dot((uM[2u]), q));
 (vW = w);
 (vN = normalize(turned(n)));
 vec4 o = (uVP * vec4(w, 1.));
-float b = ((float(aP.w)) - 3.0);
-if ((b != 0.0)) {
+float code = (float(aP.w));
+float hull_1 = step(127.5, code);
+float limit = floor((mod(code, 128.0) / 16.0));
+float k_2 = (mod(code, 16.0) - 3.0);
 vec3 v = (((uEye).xyz) - w);
 float d = length(v);
-vec4 near = (uVP * vec4((w + (v * (((b * ((uStep).w + ((1.2 * (uEye).w) * d))) * 1.4) / d))), 1.));
+float unit_3 = ((uStep).w + ((1.2 * (uEye).w) * d));
+float own_5 = ((limit > 0.5) ? min(unit_3, (0.4 * exp2((-limit)))) : unit_3);
+float b = ((hull_1 > 0.5) ? (((k_2 + 1.0) * own_5) - unit_3) : (k_2 * own_5));
+if ((b != 0.0)) {
+vec4 near = (uVP * vec4((w + (v * ((b * 1.4) / d))), 1.));
 if ((near.w > 0.1)) {
 o = vec4(o.x, o.y, ((near.z / near.w) * o.w), o.w);
 }
@@ -86,7 +92,7 @@ return vec3(((1.0 - abs((a.y))) * ((((a.x)) < 0. ? -1. : 1.))), ((1.0 - abs((a.x
 return vec3((a.x), (a.y), z_1);
 }
 layout(location=2) in uvec4 aT;
-layout(std140) uniform Mats { vec4 uMat[955]; };
+layout(std140) uniform Mats { vec4 uMat[985]; };
 out vec4 m0;
 out vec4 m1;
 out vec4 m2;
@@ -273,11 +279,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -318,14 +324,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));
@@ -607,11 +621,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -652,14 +666,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));
@@ -850,11 +872,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -895,14 +917,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));
@@ -1160,11 +1190,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -1205,14 +1235,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));
@@ -1400,11 +1438,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -1445,14 +1483,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));
@@ -1668,11 +1714,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -1713,14 +1759,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));
@@ -1948,11 +2002,11 @@ float smith(float nl, float nv, float a2) {
 return (0.5 / max(((nl * sqrt((((nv * nv) * (1.0 - a2)) + a2))) + (nv * sqrt((((nl * nl) * (1.0 - a2)) + a2)))), 1e-9));
 }
 uniform samplerCube tEnv;
-uniform vec4 uPr;
-uniform samplerCube tPr;
 float luma(vec3 a) {
 return dot(a, vec3(0.2126, 0.7152, 0.0722));
 }
+uniform vec4 uPr;
+uniform samplerCube tPr;
 vec3 lit(At g, vec3 base, float rough, float metal, float sp, vec3 n, vec4 am, float wrap) {
 vec3 v = ((((uEye).xyz) - g.w) * (1.0 / g.d));
 vec3 dx = dFdx(n);
@@ -1993,14 +2047,22 @@ vec3 to = reflect((v * (-1.0)), n);
 float ref = (0.5 + (0.5 * (n.z)));
 float op = (clamp((am.w / max(ref, 0.16)), 0., 1.));
 float so = ((clamp(((pow((nv + op), exp2((((-16.0) * a) - 1.0))) - 1.0) + op), 0., 1.)) * smoothstep((-0.02), 0.10, dot(to, normalize((vN)))));
-vec3 l = mix((am.xyz), (textureLod(tEnv, to, (r * 6.0)).rgb), so);
+vec3 far_ = (textureLod(tEnv, to, (r * 6.0)).rgb);
+vec3 l = mix((am.xyz), far_, so);
+float down = (1.0 - smoothstep((-0.85), (-0.45), (n.z)));
+if ((down > 0.0)) {
+l = mix(l, (far_ * clamp((luma((am.xyz)) / max(luma((textureLod(tEnv, n, 6.0).rgb)), 0.002)), 0.0, 1.0)), down);
+}
 if (((uPr).w > 0.0)) {
 vec3 d = (g.w - ((uPr).xyz));
 float k = (length(d) / (uPr).w);
-if ((k < 1.0)) {
+float radius = length((d.xy));
+if (((k < 1.0) && (radius < 4.45))) {
+float interior = (1.0 - smoothstep(4.0, 4.45, radius));
+float close = (1.0 - smoothstep(12.0, 32.0, length((((uEye).xyz) - ((uPr).xyz)))));
 float b = dot(d, to);
 vec3 h = (d + (to * (sqrt(max((((b * b) - dot(d, d)) + ((uPr).w * (uPr).w)), 0.0)) - b)));
-l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), (1.0 - smoothstep(0.7, 1.0, k)));
+l = mix(l, ((textureLod(tPr, h, (r * 6.0)).rgb) * clamp((luma((am.xyz)) / max(luma((textureLod(tPr, n, 6.0).rgb)), 0.002)), 0.0, 1.4)), ((interior * close) * (1.0 - smoothstep(0.7, 1.0, k))));
 }
 }
 return (o + ((l * ((f0 * one) + vec3((f90 * two)))) * (vec3(1.0) + (f0 * ((1.0 / (one + two)) - 1.0)))));

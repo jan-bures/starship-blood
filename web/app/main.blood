@@ -13,6 +13,7 @@ pub fn app_start(mut s: [App], w: f64, h: f64) needs { Js } {
     s[0].cam = View { t: [-9.0, 0.0, 70.0], az: -0.9, el: -0.17, d: 270.0 }
     boot(mut s[0])
     Js.text("#status", "Starting the renderer")
+    if Js.media("(min-width: 761px) and (min-height: 860px)") == 1 { open_moves(mut s[0], true) }
     // the first view does not fly in
     control(mut s[0], 1, 1.0)
     s[0].flen_ms = 1.0
@@ -77,7 +78,10 @@ pub fn app_frame(mut s: [App], t: f64, w: f64, h: f64, dpr: f64, scene: [u8]) ->
     if s[0].shown == 0 {
         if !linked(mut s[0]) { return true }
         if scene.len() == 0 { return true }
-        if s[0].at == 0 { open_scene(mut s[0], scene) }
+        if s[0].at == 0 && !open_scene(mut s[0], scene) {
+            Js.text("#status", "This page and its model do not belong together. Please load the page again.")
+            return false
+        }
         let t0 = Js.now()
         while s[0].left > 0 && Js.now() - t0 < 14.0 { next_mesh(mut s[0], scene) }
         if s[0].left > 0 {

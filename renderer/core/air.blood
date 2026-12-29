@@ -400,8 +400,8 @@ pub fn cloudShade(q: simd<f32, 2>, ms: f32) -> f32 {
     let od = vol(shot().shade, clamp3(e + mul(d, t0), all3(0.004), all3(0.996)) * air().sm_k).x
     max(exp(-od), 0.16 / (1.0 + 0.1 * od))
 }
-/// True when the lens is high above the clouds and a picture tells where they are.
-@inline pub fn deep_clouds() -> bool { (air().gk.y > 0.0) && (air().height > 8.0) }
+/// True when the lens is above the clouds (they end at `CU_HI`) and a picture tells where they are. Any higher and they would all vanish at once from a shot that sinks through that height.
+@inline pub fn deep_clouds() -> bool { (air().gk.y > 0.0) && (air().height > 4.0) }
 const CU_LO: f32 = 0.6
 const CU_HI: f32 = 3.8
 /// What holds for all points on one line of sight through the clouds: the place in the picture (`r` on the ground, `rv` and `rs` its change with one kilometre along the sight and to the sun), how cloudy the wider place is and how fine the shapes are drawn.

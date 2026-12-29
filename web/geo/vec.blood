@@ -4,10 +4,10 @@ pub const TAU: f64 = 6.283185307179586
 pub const PI: f64 = 3.141592653589793
 pub const D2R: f64 = 0.017453292519943295
 
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct V3 { pub x: f64, pub y: f64, pub z: f64 }
 
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct V2 { pub x: f64, pub y: f64 }
 
 pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
@@ -34,7 +34,7 @@ pub fn V2.dist(a: V2, b: V2) -> f64 { hyp(a.x - b.x, a.y - b.y) }
 pub fn V2.lerp(a: V2, b: V2, t: f64) -> V2 { v2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
 
 /// Affine transform: three axes and an origin, applied to column vectors.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct M4 { pub x: V3, pub y: V3, pub z: V3, pub o: V3 }
 
 pub const ID: M4 = M4 { x: V3 { x: 1.0, y: 0.0, z: 0.0 }, y: V3 { x: 0.0, y: 1.0, z: 0.0 }, z: V3 { x: 0.0, y: 0.0, z: 1.0 }, o: V3 { x: 0.0, y: 0.0, z: 0.0 } }

@@ -57,10 +57,11 @@ The exhaust is shaped by the simulated flow and coloured to match footage of V3 
 - **33 engines, low altitude:** the jets merge below the engines into one clear flame with a large Mach diamond, salmon in the middle and violet at the rim.
 - **13 engines (booster landing burn):** one transparent flame with a pink middle, a peach core and a lavender rim, orange threads between the nozzles and a cloud on one side that thins out within seconds. It follows the Flight 16 broadcast; the yellow flash seen there came from a failing engine and is left out.
 - **5, 3, 2 and 1 engines:** separate thin jets, each with its row of small diamonds. They are transparent, blue-violet, softened along the flow by the exposure time, and end in pink-orange tongues.
-- **After a cut-off:** methane left in the engines burns below them in an orange flame, for about two seconds on the booster and one and a half on the ship.
+- **Ship, flip and catch:** every engine carries its own whole exhaust, which turns with the nozzle. While the ship falls flat and swings up, the wind from the side bends the streams back, drives them apart far from the nozzles and tears their ends; there the flame is salmon. Upright, the streams stand side by side and are pale lavender. This follows two videos of a flip and catch.
+- **After a cut-off:** methane left in the engines burns below them in an orange flame, for about two seconds on the booster and one and a half on the ship. On the ship a ball of fire falls away from the engine that stops, and a small one flares up beside each engine that starts.
 - **Near space:** the gas spreads so far that the exhaust is almost invisible.
 
-Every engine also shows cold white gas: for about half a second before it lights, when propellant already runs through the pumps, and for up to two seconds after it stops. This follows a filmed Raptor 3 test and hot staging footage of Flight 16.
+Every engine also shows cold white gas (the ship on its landing only a trace after the cut-off, as in the two videos): for about half a second before it lights, when propellant already runs through the pumps, and for up to two seconds after it stops. This follows a filmed Raptor 3 test and hot staging footage of Flight 16.
 
 - **Near the ground:** a narrow straight jet and a small cloud that the wind takes away.
 - **In space:** the gas opens into a wide soft fan.
@@ -147,10 +148,10 @@ A renderer written in Blood for this film ([`renderer/`](../renderer/README.md))
 
 Rebuilding (each step can be repeated and skips what exists):
 
-1. `./bl_film.sh` (after `web/build/tools model build/model.smdl`) writes the scene of the film to `build/film.blend`.
+1. `./bl_film.sh` writes the model and the joints of the flaps with `web/build/tools`, and from them the scene of the film (`build/film.blend`).
 2. `cd flight/sim && gcc -O3 -march=native -ffast-math -fopenmp smoke.c -lm -o smoke && ./smoke launch launch`, and the same for `wide`, `vent` and `catch`.
    In `flight/`: `node cfd.mjs b33,b33h,b13,b5,b3,s3,s2,s1 --count 40` computes the exhaust (WebGPU, about 13 minutes per set on an RTX 4070 Ti).
-3. In `flight/`: `node render.mjs SHOT --describe` writes the description of a shot. `renderer/tools/shot.ps1 SHOT -video`, on the machine with the graphics card, exports it, renders it and makes a video (see [renderer/README.md](../renderer/README.md)). Copy the video to `flight/out/film/SHOT_0001.mp4`.
+3. In `flight/`: `node tools/film.mjs a1,a2,... --scene FOLDER`, on the machine with the graphics card, describes the shots (`node render.mjs SHOT --describe`), exports them, renders them and makes a video of each (see [renderer/README.md](../renderer/README.md)). Copy the videos to `flight/out/film/SHOT.mp4`. The cut `i1` consists of two shots, `i0` and the end of `i1`; `assemble.mjs` puts them together. The orbital shots `f1` to `h1` then go through `python calm.py SHOT.mp4 OUT.mp4 grain=0 crf=12`, which averages each picture with two neighbours on each side; without it thin bright lines, such as the grid of the solar panels, still glitter a little.
 4. `./hud_all.sh` renders the overlay.
 5. `python audio.py out/mix.wav out/cuts.json` makes the sound (about a minute; needs numpy and scipy)
 6. `node assemble.mjs hud` and `node assemble.mjs clean`
@@ -164,4 +165,4 @@ Rebuilding (each step can be repeated and skips what exists):
 - Ground around the pad: USGS National Agriculture Imagery Program through The National Map (public domain).
 - Earth: NASA GIBS (HLS, VIIRS, Black Marble, Blue Marble). We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).
 - Broadcast footage was used for measuring and comparison only. None of it is in the film.
-- Overlay typeface: B612, SIL Open Font License. Some of the preparation uses three.js, MIT License.
+- Overlay typeface: D-DIN PRO by Datto, SIL Open Font License (`flight/assets/font/OFL.txt`). Some of the preparation uses three.js, MIT License.

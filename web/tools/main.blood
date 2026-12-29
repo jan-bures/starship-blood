@@ -2,9 +2,25 @@ namespace tools
 fn say(s: str) needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out("$s\n")? } catch { _ => return }
 }
+/// Skips the head of a scene file as far as the sizes of its meshes; gives back their number.
+fn open_head(b: [u8], mut q: codec.Pos) -> u32 {
+    if codec.get32(b, mut q) != codec.mark() { return 0 }
+    let n = codec.getvar(b, mut q)
+    q.at += geo.MATS.len() * 16 + 96
+    for _ in 0..codec.getvar(b, mut q) { let _ = codec.get_way(b, mut q) }
+    n
+}
 fn ms_since(t: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t) / 1000000 }
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
+    provide { std.Unsafe } { provide { std.tasks.PoolTasks } { provide { vk.Sys, vk.Call, Lay } {
+        try { work(args)? } catch {
+            vk.Error { what, code } => { say("the card: $what ($code)"); 1 }
+            _ => { say("a file can't be read or written"); 1 }
+        }
+    } } }
+}
+fn work(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error, std.sys.IoError } {
     if args.len() > 0 && args[0] == "page" {
         let n = try { build_page("build/index.html")? } catch { _ => return 1 }
         say("build/index.html: ${n / 1000} kB")
@@ -13,8 +29,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     if args.len() > 0 && args[0] == "scene" {
         let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
         let q = codec.Pos { at: 0 }
-        let n = codec.getvar(b, mut q)
-        q.at += geo.MATS.len() * 16 + 96
+        let n = open_head(b, mut q)
         for i in 0..n { let _ = codec.getvar(b, mut q) }
         let sum: [u64; 5] = [0; 5]
         for i in 0..n {
@@ -31,9 +46,27 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // model FILE: the full model for the film
         let t1 = std.sys.Clock.now()
         let b: Vec<u8> = []
-        provide { std.tasks.PoolTasks } { b = model_file() }
+        b = model_file()
         try { std.sys.Fs.write_atomic(args[1], b)? } catch { _ => return 1 }
         say("${args[1]}: ${b.len() / 1000000} MB, ${ms_since(t1)} ms")
+        return 0
+    }
+    if args.len() > 0 && args[0] == "joints" {
+        // joints: how the moving pieces of the ship follow the flaps, for the film; joints check: their poses at a few angles
+        let l = if args.len() > 1 { model_poses() } else { model_joints() }
+        say(if args.len() > 1 { "[" } else { "{" })
+        for i in 0..l.len() { say("${l[i]}${if i + 1 < l.len() { "," } else { "" }}") }
+        say(if args.len() > 1 { "]" } else { "}" })
+        return 0
+    }
+    if args.len() > 0 && args[0] == "dives" {
+        // moving pieces of the flaps that reach into the hull
+        for l in geo.flap_dives() { say(l) }
+        return 0
+    }
+    if args.len() > 1 && args[0] == "hits" {
+        // hits fwd|aft [steps] [lowest height]: where a flap goes through what stays on the hull
+        for l in hits(args[1] == "fwd", if args.len() > 2 { std.num.parse_u64(args[2]) ?? 5 } else { 5 }, if args.len() > 3 { std.num.parse_f64(args[3]) ?? 0.0 } else { 0.0 }) { say(l) }
         return 0
     }
     let env = try { Env.load(std.sys.Fs.read("assets/env.f32")?) } catch { _ => return 1 }
@@ -43,129 +76,134 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let q: [f64; 10] = [0.0; 10]
         for i in 0..10u64 { q[i] = std.num.parse_f64(if i + 2 < args.len() { args[i + 2] } else { "1" }) ?? 1.0 }
         let gs = geo.sample(args[1])
-        provide { std.tasks.PoolTasks } {
-            let b = view(gs, env, q[0].to_u64(), q[1].to_u64(), geo.v3(q[2], q[3], q[4]), geo.v3(q[5], q[6], q[7]), q[8], q[9])
-            try { std.sys.Fs.write_atomic("build/view.rgb", b)? } catch { _ => return 1 }
-        }
+        let b = view(gs, env, q[0].to_u64(), q[1].to_u64(), geo.v3(q[2], q[3], q[4]), geo.v3(q[5], q[6], q[7]), q[8], q[9])
+        try { std.sys.Fs.write_atomic("build/view.rgb", b)? } catch { _ => return 1 }
         say("${ms_since(t0)} ms")
         return 0
     }
     // rays per vertex in the last round: more give smoother light
     let rays = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 96 } else { 96 }
     let w = World {}
-    provide { std.tasks.PoolTasks } { w = build_world(true) }
+    w = build_world(true)
     say("geos ${w.geos.len()} parts ${w.parts.len()} nodes ${w.uses.len()} built in ${ms_since(t0)} ms")
     let water = geo.mat_id("water")
-    provide { std.tasks.PoolTasks } {
-        let ms: Vec<Mesh> = std.tasks.par_map_dynamic(w.geos, 1) { g => first_pass(prepare(g), water) }
-        say("prepared ${ms_since(t0)} ms")
-        let os = pieces(w, move ms)
-        if args.len() > 0 && (args[0] == "levels" || args[0] == "stages") {
-            // the uncut model in the same pieces
-            // with every tile as a body of its own, not the smooth skin
-            let v = build_world(false)
-            let raw: Vec<Mesh> = std.tasks.par_map_dynamic(v.geos, 1) { g => without(prepare(g), water) }
-            let full = whole(v, raw, os)
-            say("both models ready ${ms_since(t0)} ms")
-            if args[0] == "stages" {
-                compare("first pass", full, os, 0, false, 20000, 14, "ship")
-                cull(mut os)
-                compare("culled", full, os, 0, false, 20000, 14, "ship")
-                for o in mut os { if o.name != "terrain" && !o.plant() { tessellate(mut o.mesh, if o.name == "site" { 9.0 } else { 5.0 }, 0.12, o.name == "site") } }
-                compare("divided", full, os, 0, false, 20000, 14, "ship")
-                return 0
-            }
-            let one = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 0 } else { 0 }
-            if args.len() > 2 && one == 0 {
-                let ready = [Obj { name: o.name.clone(), at: o.at.clone(), edge: o.edge, mesh: Mesh { v: o.mesh.v.clone(), i: o.mesh.i.clone() } } for o in os]
-                if !baked(mut ready) { return 1 }
-                compare("baked", full, ready, 0, false, 20000, 8, args[1])
-                for q in mut ready {
-                    if q.name != args[1] { continue }
-                    q.mesh.i = simplify(q.mesh, [Tol { e: finest(q.name), t: 0.08, drop: 0.0 }]).i[0].clone()
-                }
-                compare("coarser", full, ready, 0, false, 20000, 8, args[1])
-                return 0
-            }
-            let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
-            let only = if args.len() > 1 { args[1] } else { "" }
-            for l in 0..5u64 {
-                if one > 0 && l + 1 != one { continue }
-                let cut = unpacked(os, b, l)
-                for side in [false, true] { compare("level ${l + 1}", full, cut, l, side, 20000, 16, only) }
-            }
+    let ms: Vec<Mesh> = std.tasks.par_map_dynamic(w.geos, 1) { g => first_pass(prepare(g), water) }
+    say("prepared ${ms_since(t0)} ms")
+    let os = pieces(w, move ms)
+    if args.len() > 0 && (args[0] == "levels" || args[0] == "stages") {
+        // the uncut model in the same pieces
+        // with every tile as a body of its own, not the smooth skin
+        let v = build_world(false)
+        let raw: Vec<Mesh> = std.tasks.par_map_dynamic(v.geos, 1) { g => without(prepare(g), water) }
+        let full = whole(v, raw, os)
+        say("both models ready ${ms_since(t0)} ms")
+        if args[0] == "stages" {
+            compare("first pass", full, os, 0, false, 20000, 14, "ship")
+            let card = Card.open(env)?
+            cull(mut card, mut os)?
+            compare("culled", full, os, 0, false, 20000, 14, "ship")
+            for o in mut os { if o.name != "terrain" && !o.plant() { tessellate(mut o.mesh, if o.name == "site" { 9.0 } else { 5.0 }, 0.12, o.name == "site") } }
+            compare("divided", full, os, 0, false, 20000, 14, "ship")
             return 0
         }
-        if args.len() > 0 && args[0] == "pack" {
-            // everything after the light: takes the baked meshes of the last full run
-            if !baked(mut os) {
-                say("no baked meshes for this model")
-                return 1
+        let one = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 0 } else { 0 }
+        if args.len() > 2 && one == 0 {
+            let ready = [Obj { name: o.name.clone(), at: o.at.clone(), edge: o.edge, mesh: Mesh { v: o.mesh.v.clone(), i: o.mesh.i.clone() } } for o in os]
+            if !baked(mut ready) { return 1 }
+            compare("baked", full, ready, 0, false, 20000, 8, args[1])
+            for q in mut ready {
+                if q.name != args[1] { continue }
+                q.mesh.i = simplify(q.mesh, [Tol { e: finest(q.name), t: 0.08, drop: 0.0 }]).i[0].clone()
             }
-            say("read ${ms_since(t0)} ms")
-            if args.len() > 1 {
-                for o in mut os { if o.name == args[1] { let _ = layers(mut o, true) } }
-                return 0
-            }
-            return pack_all(w, mut os, t0)
-        }
-        if args.len() > 6 && args[0] == "probe" {
-            let q: [f64; 6] = [0.0; 6]
-            for i in 0..6u64 { q[i] = std.num.parse_f64(args[i + 1]) ?? 0.0 }
-            let l = if args.len() > 7 { std.num.parse_u64(args[7]) ?? 0 } else { 0 }
-            let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
-            if args.len() > 11 {
-                // eye, two ends of a line, level, number of rays
-                for i in 0..3u64 { q[i] = std.num.parse_f64(args[i + 7]) ?? 0.0 }
-                scan(unpacked(os, b, (std.num.parse_u64(args[10]) ?? 1) - 1), geo.v3(std.num.parse_f64(args[1]) ?? 0.0, std.num.parse_f64(args[2]) ?? 0.0, std.num.parse_f64(args[3]) ?? 0.0), geo.v3(std.num.parse_f64(args[4]) ?? 0.0, std.num.parse_f64(args[5]) ?? 0.0, std.num.parse_f64(args[6]) ?? 0.0), geo.v3(q[0], q[1], q[2]), std.num.parse_u64(args[11]) ?? 10)
-                return 0
-            }
-            probe(if l > 0 { unpacked(os, b, l - 1) } else { os }, geo.v3(q[0], q[1], q[2]), geo.v3(q[3], q[4], q[5]))
+            compare("coarser", full, ready, 0, false, 20000, 8, args[1])
             return 0
         }
-        if args.len() > 0 && args[0] == "holes" {
-            let full: Vec<Obj> = [o.clone() for o in os]
-            cull(mut os)
-            for bay in ["ship", "booster", ""] { for side in [true, false] { holes(full, os, side, if bay.len() > 0 { 1200 } else { 6000 }, bay) } }
+        let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
+        let only = if args.len() > 1 { args[1] } else { "" }
+        for l in 0..5u64 {
+            if one > 0 && l + 1 != one { continue }
+            let cut = unpacked(os, b, l)
+            for side in [false, true] { compare("level ${l + 1}", full, cut, l, side, 20000, 16, only) }
+        }
+        return 0
+    }
+    if args.len() > 0 && args[0] == "pack" {
+        // everything after the light: takes the baked meshes of the last full run
+        if !baked(mut os) {
+            say("no baked meshes for this model")
+            return 1
+        }
+        say("read ${ms_since(t0)} ms")
+        if args.len() > 1 && args[1] == "limits" { return pack_all(w, mut os, t0, true) }
+        if args.len() > 1 {
+            for o in mut os { if o.name == args[1] { let _ = layers(mut o, true) } }
             return 0
         }
-        cull(mut os)
-        say("culled ${ms_since(t0)} ms")
-        for o in mut os { if o.name != "terrain" && !o.plant() { tessellate(mut o.mesh, if o.name == "site" { 9.0 } else { 5.0 }, 0.12, o.name == "site") } }
-        for side in [false, true] {
-            let s = Stage.build(os, side)
-            let dir = sun_up(mut s, os)
-            for o in mut os {
-                let k = 0u64
-                while k < o.at.len() && !o.at[k].on(side) { k += 1 }
-                if k == o.at.len() || o.plant() { continue }
-                refine(mut o.mesh, s, env, o.at[k].m(side), o.edge, 0.12, 0.085, 4, o.name == "site" || o.name == "terrain")
-            }
-        }
-        let nt = 0u64
-        let nv = 0u64
-        for o in os {
-            if o.mesh.tris() > 9000 { say("  ${o.name}: ${o.mesh.tris()} triangles ${o.mesh.v.len()} vertices") }
-            nt += o.mesh.tris()
-            nv += o.mesh.v.len()
-        }
-        say("refined $nt triangles $nv vertices ${ms_since(t0)} ms")
-        bake(mut os, env, false, [48, 48, rays])
-        bake(mut os, env, true, [48, 48, rays])
-        say("baked ${ms_since(t0)} ms")
-        if !keep_baked(os) { say("the light could not be kept") }
         return pack_all(w, mut os, t0)
     }
-    0
+    if args.len() > 6 && args[0] == "probe" {
+        let q: [f64; 6] = [0.0; 6]
+        for i in 0..6u64 { q[i] = std.num.parse_f64(args[i + 1]) ?? 0.0 }
+        let l = if args.len() > 7 { std.num.parse_u64(args[7]) ?? 0 } else { 0 }
+        let b = try { std.sys.Fs.read("build/scene.bin")? } catch { _ => return 1 }
+        if args.len() > 11 {
+            // eye, two ends of a line, level, number of rays
+            for i in 0..3u64 { q[i] = std.num.parse_f64(args[i + 7]) ?? 0.0 }
+            scan(unpacked(os, b, (std.num.parse_u64(args[10]) ?? 1) - 1), geo.v3(std.num.parse_f64(args[1]) ?? 0.0, std.num.parse_f64(args[2]) ?? 0.0, std.num.parse_f64(args[3]) ?? 0.0), geo.v3(std.num.parse_f64(args[4]) ?? 0.0, std.num.parse_f64(args[5]) ?? 0.0, std.num.parse_f64(args[6]) ?? 0.0), geo.v3(q[0], q[1], q[2]), std.num.parse_u64(args[11]) ?? 10)
+            return 0
+        }
+        probe(if l > 0 { unpacked(os, b, l - 1) } else { os }, geo.v3(q[0], q[1], q[2]), geo.v3(q[3], q[4], q[5]))
+        return 0
+    }
+    if args.len() > 0 && args[0] == "holes" {
+        let full: Vec<Obj> = [o.clone() for o in os]
+        let card = Card.open(env)?
+        cull(mut card, mut os)?
+        for bay in ["ship", "booster", ""] { for side in [true, false] { holes(mut card, full, os, side, if bay.len() > 0 { 1200 } else { 6000 }, bay)? } }
+        for pose in 1..5u64 { holes(mut card, full, os, true, 3000, "", pose)? }
+        return 0
+    }
+    let card = Card.open(env)?
+    say("${card.d.name} ready ${ms_since(t0)} ms")
+    cull(mut card, mut os)?
+    say("culled ${ms_since(t0)} ms")
+    for o in mut os { if o.name != "terrain" && !o.plant() { tessellate(mut o.mesh, if o.name == "site" { 9.0 } else { 5.0 }, 0.12, o.name == "site") } }
+    for side in [false, true] {
+        let s = Stage.build(os, side, 0, false)
+        let l = card.load(s)?
+        let _ = sun_up(mut card, l, mut s, os)?
+        let use: Vec<[u64; 2]> = []
+        for i in 0..os.len() {
+            let k = 0u64
+            while k < os[i].at.len() && !os[i].at[k].on(side) { k += 1 }
+            if k < os[i].at.len() && !os[i].plant() { use.push([i, k]) }
+        }
+        refine(mut card, l, side, mut os, use, 0.12, 0.085, 4)?
+        card.unload(l)
+    }
+    let nt = 0u64
+    let nv = 0u64
+    for o in os {
+        if o.mesh.tris() > 9000 { say("  ${o.name}: ${o.mesh.tris()} triangles ${o.mesh.v.len()} vertices") }
+        nt += o.mesh.tris()
+        nv += o.mesh.v.len()
+    }
+    say("refined $nt triangles $nv vertices ${ms_since(t0)} ms")
+    bake(mut card, mut os, false, [48, 48, rays])?
+    bake(mut card, mut os, true, [48, 48, rays])?
+    say("baked ${ms_since(t0)} ms")
+    if !keep_baked(os) { say("the light could not be kept") }
+    pack_all(w, mut os, t0)
 }
 /// Packs the baked pieces into the scene file.
-priv fn pack_all(w: World, mut os: Vec<Obj>, t0: u64) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
-    for o in mut os { if o.name == "ship" { calm_gaps(mut o.mesh) } }
+priv fn pack_all(w: World, mut os: Vec<Obj>, t0: u64, show: bool = false) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    for o in mut os { if o.name == "ship" || o.name.starts_with("Ship_") { calm_gaps(mut o.mesh) } }
     os = std.tasks.par_map_dynamic(os, 1) { o =>
         let q = o.clone()
         q.high = layers(mut q)
         q
     }
+    veil(mut os, show)
     for o in os { if o.mesh.tris() > 9000 { say("  ${o.name}: triangles in the layers ${o.high[0]} ${o.high[1]} ${o.high[2]} ${o.high[3]} ${o.high[4]} ${o.high[5]} ${o.high[6]} ${o.high[7]} ${o.high[8]}, marks ${o.high[9]}") } }
     let uvr = uv_ranges(os)
     let packs: Vec<Pack> = std.tasks.par_map_dynamic(os, 1) { o =>
@@ -178,9 +216,24 @@ priv fn pack_all(w: World, mut os: Vec<Obj>, t0: u64) -> u8 needs { std.sys.Host
         // reading it back has to give the same shape
         let u = codec.unpack(r.b, mut codec.Pos { at: 0 }, 0)
         for c in u.chunk { r.back += c.run[0].n.to_u64() / 3 }
+        r.groups = u.groups.to_u64()
+        r.chunks = u.chunk.len()
+        r.spots = if o.at.len() > 60 { 0 } else { o.at.len() }
         r
     }
+    let sum: [u64; 3] = [0; 3]
+    for p in packs {
+        sum[0] += p.groups
+        sum[1] += p.chunks
+        sum[2] += p.spots
+    }
+    say("${packs.len()} meshes ${sum[0]} groups ${sum[1]} chunks ${sum[2]} places ${w.ways.len()} joints")
+    if packs.len() > codec.MAX_MESH || sum[0] > codec.MAX_GROUP || sum[1] > codec.MAX_CHUNK || sum[2] > codec.MAX_SPOT || w.ways.len() > codec.MAX_WAY {
+        say("more than the viewer has room for, see codec/head.blood and app/state.blood")
+        return 1
+    }
     let head = codec.Out {}
+    head.u32(codec.mark())
     head.var(packs.len().to_u32())
     for r in uvr {
         head.f32(r.lo.x)
@@ -193,6 +246,8 @@ priv fn pack_all(w: World, mut os: Vec<Obj>, t0: u64) -> u8 needs { std.sys.Host
         head.f32(o.y)
         head.f32(o.z)
     }
+    head.var(w.ways.len().to_u32())
+    for m in w.ways { codec.put_way(mut head, m) }
     let st: [u64; 8] = [0; 8]
     for p in packs {
         head.var(p.b.len().to_u32())
@@ -204,7 +259,7 @@ priv fn pack_all(w: World, mut os: Vec<Obj>, t0: u64) -> u8 needs { std.sys.Host
     try { std.sys.Fs.write_atomic("build/scene.bin", head.b)? } catch { _ => return 1 }
     0
 }
-struct Pack { name: str, b: Vec<u8> = [], st: [u64; 8] = [0; 8], tri: u64 = 0, nv: u64 = 0, lumps: u64 = 0, back: u64 = 0 }
+struct Pack { name: str, b: Vec<u8> = [], st: [u64; 8] = [0; 8], tri: u64 = 0, nv: u64 = 0, lumps: u64 = 0, back: u64 = 0, groups: u64 = 0, chunks: u64 = 0, spots: u64 = 0 }
 /// A mesh without the triangles of one material.
 priv fn without(move m: Mesh, mat: u8) -> Mesh {
     let i: Vec<u32> = []

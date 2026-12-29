@@ -44,7 +44,7 @@ pub fn net_see(px: u32, py: u32) {
     let e = shot().limit
     let c = sum_at(at)
     let m = mark_at(at)
-    let s = v3(min(c.r / n * e, 6e4), min(c.g / n * e, 6e4), min(c.b / n * e, 6e4))
+    let s = v3(min(c.r / n * e, 4e3), min(c.g / n * e, 4e3), min(c.b / n * e, 4e3))
     let p = m.part / n
     let k = 1.0 / max(m.part, 1.0)
     let l = (x(s) + y(s) + z(s)) * 0.33333333
@@ -211,5 +211,9 @@ pub fn net_done(px: u32, py: u32) {
     let kp = logit(told(at, 11))
     if !(kp >= 0.0) { kp = 0.0 }
     let e = 1.0 / shot().limit
-    put_four(at, four((c.x * x(a) * g + d.x * (1.0 - k)) * e, (c.y * y(a) * g + d.y * (1.0 - k)) * e, (c.z * z(a) * g + d.z * (1.0 - k)) * e, clamp(c.w * kp + p * (1.0 - kp), 0.0, 1.0)))
+    let r = v3((c.x * x(a) * g + d.x * (1.0 - k)) * e, (c.y * y(a) * g + d.y * (1.0 - k)) * e, (c.z * z(a) * g + d.z * (1.0 - k)) * e)
+    let part = clamp(c.w * kp + p * (1.0 - kp), 0.0, 1.0)
+    // no number at all: the traced light, or the pixel would be black with a white ring
+    if !(x(r) + y(r) + z(r) < 1e9) || !(part <= 1.0) { let o = sum_at(at); r = v3(o.r / n, o.g / n, o.b / n); part = p }
+    put_four(at, four(x(r), y(r), z(r), part))
 }

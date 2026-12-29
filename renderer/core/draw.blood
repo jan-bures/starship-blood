@@ -49,16 +49,38 @@ pub fn draw_air(px: u32, py: u32) {
         if far < 0.0 { continue }
         let t = all3(0.0)
         let l = t
-        if c < 2 { l = haze(d, far, j, mut t) } else {
+        // with `spots` sky and Earth are there already
+        if c == 2 && shot().spots != 0 { t = all3(1.0) } else { if c < 2 { l = haze(d, far, j, mut t) } else {
             let kx = mul(v3(e.rx, e.ry, e.rz), 2.0 / shot().wide.to_f32())
             let ky = mul(v3(e.ux, e.uy, e.uz), -2.0 / shot().high.to_f32())
             // the direction is one long, the vectors of the view belong to a depth of one
             let s = dot(d, v3(e.fx, e.fy, e.fz))
             l = beyond(d, mul(kx, s), mul(ky, s), j)
-        }
+        } }
         put_veil(at * 3 + c, Veil { r: x(l), g: y(l), b: z(l), tr: x(t), tg: y(t), tb: z(t), front: 1.0, pad: 0.0 })
         if air().drift.x > 0.0 { lay(at * 3 + c, veils(v3(e.ex, e.ey, e.ez) + air().o, d, far, j), 1.0) }
     }
+}
+/// Sky and Earth alone, where they can be seen: sums of the even and of the odd rounds.
+pub fn draw_far(px: u32, py: u32) {
+    let at = py * shot().wide + px
+    let i = at * 2 + (shot().round & 1)
+    let old = if shot().round < 2 { four(0.0, 0.0, 0.0, 0.0) } else { four_at(i) }
+    if layer_far(at, 2) < 0.0 { put_four(i, old); return }
+    let e = view_at(0)
+    let d = look_out(px, py, mut e)
+    let s = dot(d, v3(e.fx, e.fy, e.fz))
+    let l = beyond(d, mul(v3(e.rx, e.ry, e.rz), 2.0 * s / shot().wide.to_f32()), mul(v3(e.ux, e.uy, e.uz), -2.0 * s / shot().high.to_f32()), stagger(px, py))
+    put_four(i, four(old.x + x(l), old.y + y(l), old.z + z(l), old.w + 1.0))
+}
+//! read pc.F.v[0].spots
+fn far_at(i: u32) -> Four { four(0.0, 0.0, 0.0, 0.0) }
+/// What is seen where no surface is: sky and Earth behind the veils before them.
+fn open_air(at: u32) -> simd<f32, 4> {
+    let v = veil_at(at * 3 + 2)
+    if shot().spots == 0 { return v3(v.r, v.g, v.b) }
+    let c = far_at(at)
+    v3(v.r + v.tr * c.x, v.g + v.tg * c.y, v.b + v.tb * c.z)
 }
 /// Lays an effect over what was drawn before.
 fn lay(i: u32, l: Four, front: f32) {
@@ -141,8 +163,7 @@ fn behind(at: u32) -> simd<f32, 4> {
     let a = layer_at(at * 2)
     let b = layer_at(at * 2 + 1)
     let n = a.n + b.n
-    let v = veil_at(at * 3 + 2)
-    if n == 0.0 { return v3(v.r, v.g, v.b) }
+    if n == 0.0 { return open_air(at) }
     let va = veil_at(at * 3)
     let vb = veil_at(at * 3 + 1)
     let dim = (c.x + c.y + c.z) * 0.01 + 1e-6
@@ -157,7 +178,7 @@ fn behind(at: u32) -> simd<f32, 4> {
     let t = v3(va.tr, va.tg, va.tb)
     if b.n > 0.0 { t = mul(t, k) + mul(v3(vb.tr, vb.tg, vb.tb), 1.0 - k) }
     let r = v3(c.x, c.y, c.z) * t + mul(l, p)
-    if p < 1.0 { r = r + mul(v3(v.r, v.g, v.b), 1.0 - p) }
+    if p < 1.0 { r = r + mul(open_air(at), 1.0 - p) }
     r
 }
 /// Ends a round: surfaces behind their veils, added to the picture.
@@ -170,7 +191,7 @@ pub fn draw_all(px: u32, py: u32) {
         let l = layer_at(at * 2 + c)
         if l.n > 0.0 { let v = veil_at(at * 3 + c); o = o + v3(l.r * v.tr + l.n * v.r, l.g * v.tg + l.n * v.g, l.b * v.tb + l.n * v.b); rest -= l.n }
     }
-    if shot().spare == 1 { o = mul(behind(at), n) } else { if rest > 0.5 { let v = veil_at(at * 3 + 2); o = o + mul(v3(v.r, v.g, v.b), rest) } }
+    if shot().spare == 1 { o = mul(behind(at), n) } else { if rest > 0.5 { o = o + mul(open_air(at), rest) } }
     o = mul(o, 1.0 / (n * shot().rounds.to_f32()))
     let s = if shot().round == 0 { four(0.0, 0.0, 0.0, 0.0) } else { four_at(at) }
     put_four(at, four(s.x + x(o), s.y + y(o), s.z + z(o), 1.0))

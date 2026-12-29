@@ -16,7 +16,7 @@ pub fn probe(os: [Obj], from: geo.V3, to: geo.V3) needs { std.sys.Stdio } {
             let f = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
             let o = os[f[0].to_u64()]
             let v = o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()]
-            say("$at ${o.name} ${geo.MATS[v.m.to_u64()].name} ${if h.back { "back" } else { "front" }} layer ${v.l.to_i32() - 3} corner ${short(vf(v.p))} light ${geo.jround(o.dim(f[1].to_u64() / 3) * 100.0) / 100.0}")
+            say("$at ${o.name} ${geo.MATS[v.m.to_u64()].name} ${if h.back { "back" } else { "front" }} layer ${(v.l & 15).to_i32() - 3} corner ${short(vf(v.p))} light ${geo.jround(o.dim(f[1].to_u64() / 3) * 100.0) / 100.0}")
         }
     }
 }
@@ -37,7 +37,7 @@ pub fn scan(os: [Obj], from: geo.V3, a: geo.V3, b: geo.V3, n: u64) needs { std.s
             let f = s.from[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]
             let o = os[f[0].to_u64()]
             let v = o.mesh.v[o.mesh.i[f[1].to_u64()].to_u64()]
-            line = "$line ${geo.jround(at.to_f64() * 1000.0)} ${geo.MATS[v.m.to_u64()].name}${if h.back { "'" } else { "" }} ${v.l.to_i32() - 3} |"
+            line = "$line ${geo.jround(at.to_f64() * 1000.0)} ${geo.MATS[v.m.to_u64()].name}${if h.back { "'" } else { "" }} ${(v.l & 15).to_i32() - 3} |"
         }
         say("${short(vf(to))}: $line")
     }

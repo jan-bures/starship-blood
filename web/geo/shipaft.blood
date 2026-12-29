@@ -3,10 +3,10 @@ namespace geo
 // Engine bay of the ship, after footage from inside the bay: sheet-clad dome with its stud rows, thrust plate with the actuator wells, corrugated skirt.
 pub const SHIPAFT_SEA_R: f64 = 1.02
 pub const SHIPAFT_SEA_Z: f64 = 0.32
-pub const SHIPAFT_SEA_A: [f64; 3] = [0.0, 120.0, 240.0]
+pub const SHIPAFT_SEA_A: [f64; 3] = [180.0, 300.0, 60.0]
 pub const SHIPAFT_VAC_R: f64 = 2.98
 pub const SHIPAFT_VAC_Z: f64 = 0.3
-pub const SHIPAFT_VAC_A: [f64; 3] = [60.0, 180.0, 300.0]
+pub const SHIPAFT_VAC_A: [f64; 3] = [240.0, 0.0, 120.0]
 
 const SHIPAFT_RP: f64 = 1.86
 const SHIPAFT_DOME: [V2; 9] = [V2 { x: 1.86, y: 3.535 }, V2 { x: 2.05, y: 3.66 }, V2 { x: 2.3, y: 3.86 }, V2 { x: 2.6, y: 4.13 }, V2 { x: 3.0, y: 4.53 }, V2 { x: 3.4, y: 4.96 }, V2 { x: 3.8, y: 5.42 }, V2 { x: 4.15, y: 5.88 }, V2 { x: 4.46, y: 6.4 }]

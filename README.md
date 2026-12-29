@@ -53,7 +53,8 @@ The film needs large files that are not here. They can be downloaded again or co
 - Smears, dust, scratches and stains: [ambientCG](https://ambientcg.com), CC0
 - Ground around the pad: aerial photographs of the USGS National Agriculture Imagery Program, public domain
 - Earth: we acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)
-- Typeface: [B612](https://github.com/polarsys/b612), SIL Open Font License 1.1 (`web/assets/font/OFL.txt`)
+- Typeface of the page: [B612](https://github.com/polarsys/b612), SIL Open Font License 1.1 (`web/assets/font/OFL.txt`)
+- Typeface of the film overlay: D-DIN PRO by Datto, SIL Open Font License 1.1 (`flight/assets/font/OFL.txt`)
 - Effects of the film: [three.js](https://threejs.org), MIT License
 
 Photographs and recordings of the real vehicles were used for measuring and comparison only and are not included.

@@ -142,7 +142,7 @@ priv fn rows(mut a: App) needs { Js } {
     let t: Vec<f32> = Vec.filled(n * 8, 0.0f32)
     let base: f64 = 0.0
     for zo in geo.shield_zones() {
-        let zc = zo.z0
+        let zc = zo.z0 + zo.at
         let r: f64 = 0.0
         while zc < zo.z1 + 0.3 {
             let ph = zo.pitch(zc)
@@ -201,9 +201,10 @@ priv fn pattern(k: str, emit: bool) -> f32 {
         _ => 0.0
     }
 }
-/// The head of the scene file: number of meshes, ranges of the texture coordinates, origins of the moving parts, sizes.
-pub fn open_scene(mut a: App, b: [u8]) needs { Js } {
+/// The head of the scene file: number of meshes, ranges of the texture coordinates, origins of the moving parts, joints, sizes. False when the file belongs to another page.
+pub fn open_scene(mut a: App, b: [u8]) -> bool needs { Js } {
     let p = codec.Pos { at: 0 }
+    if codec.get32(b, mut p) != codec.mark() { return false }
     a.left = codec.getvar(b, mut p)
     let m: Vec<f32> = Vec.filled(geo.MATS.len() * 20, 0.0f32)
     for i in 0..geo.MATS.len() {
@@ -218,9 +219,15 @@ pub fn open_scene(mut a: App, b: [u8]) needs { Js } {
     a.mats = Js.buff(0x8A11, m)
     Js.ubo(0, a.mats)
     for i in 0..8u64 { for k in 0..3u64 { a.origin[i][k] = codec.getf(b, mut p) } }
+    a.nway = codec.getvar(b, mut p)
+    for i in 0..a.nway.to_u64() {
+        let w = codec.get_way(b, mut p)
+        if i < codec.MAX_WAY { a.way[i] = w }
+    }
     for i in 0..a.left { let _ = codec.getvar(b, mut p) }
     a.at = p.at
     a.total = a.left
+    true
 }
 /// Unpacks the next mesh and hands it to the card.
 pub fn next_mesh(mut a: App, b: [u8]) needs { Js } {
@@ -228,13 +235,13 @@ pub fn next_mesh(mut a: App, b: [u8]) needs { Js } {
     let m = codec.unpack(b, mut p, if a.small == 1 { 1 } else { 0 })
     a.at = p.at
     a.left -= 1
-    if a.nmesh > 63 { return }
+    if a.nmesh.to_u64() >= codec.MAX_MESH { return }
     let q = a.nmesh.to_u64()
     a.nmesh += 1
     let many = m.at.len() > 60
     let r = Mesh { vao: [0; 2], org: m.org, step: m.step, err: m.err, chunk: a.nchunk, nchunk: 0, group: a.ngroup, ngroup: 0, spot: a.nspot, nspot: 0, inst: 0, size: 0.0, tris: 0, casts: if m.name == "terrain" || many { 0 } else { 1 } }
     for i in 0..m.groups {
-        if a.ngroup > 899 { break }
+        if a.ngroup.to_u64() >= codec.MAX_GROUP { break }
         a.group[a.ngroup.to_u64()] = Group { lo: [1.0e9; 3], hi: [-1.0e9; 3] }
         a.ngroup += 1
         r.ngroup += 1
@@ -242,7 +249,7 @@ pub fn next_mesh(mut a: App, b: [u8]) needs { Js } {
     let lo: [f32; 3] = [1.0e9; 3]
     let hi: [f32; 3] = [-1.0e9; 3]
     for c in m.chunk {
-        if a.nchunk > 1999 { break }
+        if a.nchunk.to_u64() >= codec.MAX_CHUNK { break }
         a.chunk[a.nchunk.to_u64()] = c
         a.nchunk += 1
         r.nchunk += 1
@@ -269,7 +276,7 @@ pub fn next_mesh(mut a: App, b: [u8]) needs { Js } {
         r.nspot = a.npatch - r.spot
     } else {
         for s in m.at {
-            if a.nspot > 699 { break }
+            if a.nspot.to_u64() >= codec.MAX_SPOT { break }
             a.spot[a.nspot.to_u64()] = s
             a.nspot += 1
             r.nspot += 1

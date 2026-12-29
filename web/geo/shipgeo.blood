@@ -125,7 +125,7 @@ pub fn inset(p: [V2], k: f64) -> Vec<V2> {
     }
     o
 }
-pub struct TileOpt { h: f64, dh: f64 = 0.0, gap: f64, bev: bool = true, tint: V3, mat: str = "tile", felt: f64 = 1.0 }
+pub struct TileOpt { h: f64, dh: f64 = 0.0, gap: f64, bev: bool = true, tint: V3, mat: str = "tile", felt: f64 = 1.0, cell: f64 = 0.042 }
 /// One flat tile: the outline in local 2D, and the map (x, y, height) to 3D.
 pub fn tile(mut g: Geo, poly: [V2], o: TileOpt, map: (f64, f64, f64) -> V3) {
     let n = poly.len().to_u32()
@@ -156,8 +156,7 @@ pub fn tile(mut g: Geo, poly: [V2], o: TileOpt, map: (f64, f64, f64) -> V3) {
 }
 @derive(Copy)
 priv struct Vk { x: i64, y: i64, i: u32 }
-priv fn lay(mut g: Geo, p: [V2], h: f64, map: (f64, f64, f64) -> V3) {
-    let c = 0.042
+priv fn lay(mut g: Geo, p: [V2], h: f64, c: f64, map: (f64, f64, f64) -> V3) {
     let id: Vec<Vk> = []
     let b = bounds(p)
     let i = (b.x0 / c).floor()
@@ -192,14 +191,15 @@ priv fn lay(mut g: Geo, p: [V2], h: f64, map: (f64, f64, f64) -> V3) {
 }
 /// One tile draped over a curved relief, cut on a global grid so that neighbouring cells share their points.
 pub fn drape(mut g: Geo, poly: [V2], o: TileOpt, map: (f64, f64, f64) -> V3) {
-    let c = 0.042
+    let c = o.cell
     let n = poly.len()
     g.mk("tile_felt", o.felt)
-    lay(mut g, poly, o.h - 0.0045, map)
+    // deeper on finely cut tiles: those bend round tight corners, where the felt would come through
+    lay(mut g, poly, o.h - (if c < 0.04 { 0.012 } else { 0.0045 }), c, map)
     g.m("tile")
     g.tint = o.tint
     let q = inset(poly, o.gap)
-    lay(mut g, q, o.h + o.dh, map)
+    lay(mut g, q, o.h + o.dh, c, map)
     for i in 0..n {
         let a = q[i]
         let b = q[(i + 1) % n]

@@ -94,6 +94,8 @@ pub struct Flow {
     pub co: f32 // uCo
     pub de: f32 // uDe
     pub bl: f32 // uBl
+    pub own: f32 // uOwn
+    pub wind: Four // uWind
     pub a: [Four; 2] // uA
     pub b: [Four; 2] // uB
     pub c: [Four; 2] // uC
@@ -101,7 +103,7 @@ pub struct Flow {
     pub ed: [Four; 33] // uEd
 }
 //! at pc.F.v[0].part
-pub fn fl() -> Flow { Flow { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), tone: four(0.0, 0.0, 0.0, 0.0), air: four(0.0, 0.0, 0.0, 0.0), w: all2(0.0), tt: 0.0, gn: 0.0, thru: 0.0, exg: 0.0, cut: 0.0, ne: 0.0, co: 0.0, de: 0.0, bl: 0.0, a: [four(0.0, 0.0, 0.0, 0.0); 2], b: [four(0.0, 0.0, 0.0, 0.0); 2], c: [four(0.0, 0.0, 0.0, 0.0); 2], en: [four(0.0, 0.0, 0.0, 0.0); 33], ed: [four(0.0, 0.0, 0.0, 0.0); 33] } }
+pub fn fl() -> Flow { Flow { mx: four(0.0, 0.0, 0.0, 0.0), my: four(0.0, 0.0, 0.0, 0.0), mz: four(0.0, 0.0, 0.0, 0.0), tone: four(0.0, 0.0, 0.0, 0.0), air: four(0.0, 0.0, 0.0, 0.0), w: all2(0.0), tt: 0.0, gn: 0.0, thru: 0.0, exg: 0.0, cut: 0.0, ne: 0.0, co: 0.0, de: 0.0, bl: 0.0, own: 0.0, wind: four(0.0, 0.0, 0.0, 0.0), a: [four(0.0, 0.0, 0.0, 0.0); 2], b: [four(0.0, 0.0, 0.0, 0.0); 2], c: [four(0.0, 0.0, 0.0, 0.0); 2], en: [four(0.0, 0.0, 0.0, 0.0); 33], ed: [four(0.0, 0.0, 0.0, 0.0); 33] } }
 pub struct Smoke {
     pub lo: simd<f32, 4> // uLo
     pub sz: simd<f32, 4> // uSz

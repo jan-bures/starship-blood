@@ -52,12 +52,13 @@ Azimuth in degrees, height in metres above the skirt. These came from a camera f
 
 - Hidden structure: engine bay plumbing behind the first row of engines, the inside of the hot-stage section, and the thrust-section piping.
 - The aft end of the booster behind the engines (thermal tiles in the centre, engine rings, sealing boots) and the gimbal hardware of the Raptors. Both follow photographs and a video of the real parts. Their depth and everything the pictures do not show is estimated.
+- How far the flaps, the grid fins and the engines turn, and how the actuators of the flaps move. The links and their pins follow photographs of the flaps at rest. How they fold is worked out from their lengths.
 - The payload bay, the satellite dispenser and the satellites. Apart from the door they are my own design after public pictures.
 - The back of the Raptor 3 powerhead. Good photographs show the front and one side.
 - The faces of the tower and mount that point away from the public road. This includes the tower side of the quick-disconnect arm hinge: its position and struts were matched to a photograph, the bearings and rotary pipe joints are my own design.
 - The flame bucket below the visible part of the trench.
 - The tank farm. It follows the layout in aerial photographs but is simplified. The parked vehicles, lifts, generators and stores are placed at random and do not match any particular day. The second pad in the distance is a copy of Pad 2.
-- The stand under the ship. It is my own design, so that the engine bay can be seen. The booster stand follows a photograph of a real transport stand, which holds the booster by its rim and leaves the engines free.
+- The inner side of the transport stand under the ship and the parts that no photo shows. Its legs, walkway, stairs, cabinets and transporter were measured on photographs of roll-outs. The booster stand follows a photograph of a real transport stand, which holds the booster by its rim and leaves the engines free.
 
 ## Files
 

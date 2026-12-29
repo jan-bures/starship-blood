@@ -51,13 +51,18 @@ namespace sh
     pub blur: f32
     /// How many samples of a pixel share one evaluation of a pattern.
     pub hold: u32
+    /// Which point the middle of every pixel shows, for calm.blood; 0 for nobody asks.
+    pub spots: u64
+    /// With `need` only the `v0` pixels in that list take more ways, and their sums are kept as large as if `whole` had been taken.
+    pub whole: u32
+    pub need: u64
 }
 /// Sums of a pixel over its samples: light, its square, and what the noise filter wants to know of the first surface; `part` counts the samples that met one.
 @repr(C) @derive(Copy) pub struct Sum { pub r: f32, pub g: f32, pub b: f32, pub q: f32 }
 @repr(C) @derive(Copy) pub struct Mark { pub r: f32, pub g: f32, pub b: f32, pub nx: f32, pub ny: f32, pub nz: f32, pub z: f32, pub part: f32, pub rough: f32, pub metal: f32 }
 
 //! as pc.F.v[0]
-pub fn shot() -> Shot { Shot { views: 0, verts: 0, tris: 0, mats: 0, bodies: 0, lamps: 0, owns: 0, nums: 0, skins: 0, whose: 0, sums: 0, marks: 0, sx: 0.0, sy: 0.0, sz: 1.0, sh: 0.0, sr: 0.0, sg: 0.0, sb: 0.0, sky: 1.0, wide: 1, high: 1, first: 0, count: 1, depth: 1, nlamps: 0, nviews: 1, nbodies: 0, limit: 0.0, split: 1, seed: 0, ntris: 0, air: 0, part: 0, layers: 0, veils: 0, dst: 0, pics: 0, v0: 0, v1: 0, v2: 0, v3: 0, v4: 0, shade: 0, deep: 1, round: 0, rounds: 1, jit: 0.0, spare: 0, blur: 0.0, hold: 1 } }
+pub fn shot() -> Shot { Shot { views: 0, verts: 0, tris: 0, mats: 0, bodies: 0, lamps: 0, owns: 0, nums: 0, skins: 0, whose: 0, sums: 0, marks: 0, sx: 0.0, sy: 0.0, sz: 1.0, sh: 0.0, sr: 0.0, sg: 0.0, sb: 0.0, sky: 1.0, wide: 1, high: 1, first: 0, count: 1, depth: 1, nlamps: 0, nviews: 1, nbodies: 0, limit: 0.0, split: 1, seed: 0, ntris: 0, air: 0, part: 0, layers: 0, veils: 0, dst: 0, pics: 0, v0: 0, v1: 0, v2: 0, v3: 0, v4: 0, shade: 0, deep: 1, round: 0, rounds: 1, jit: 0.0, spare: 0, blur: 0.0, hold: 1, spots: 0, whole: 1, need: 0 } }
 //! read pc.F.v[0].views
 pub fn view_at(i: u32) -> View { View { tlas: 0, ex: 0.0, ey: 0.0, ez: 0.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 0.0, uz: 1.0, fx: 0.0, fy: 1.0, fz: 0.0, cone: 0.0, fish: 0.0 } }
 //! read pc.F.v[0].verts
@@ -95,6 +100,12 @@ pub fn put_sum(i: u32, s: Sum) { }
 pub fn mark_at(i: u32) -> Mark { Mark { r: 0.0, g: 0.0, b: 0.0, nx: 0.0, ny: 0.0, nz: 0.0, z: 0.0, part: 0.0, rough: 0.0, metal: 0.0 } }
 //! write pc.F.v[0].marks
 pub fn put_mark(i: u32, s: Mark) { }
+
+/// Pixels in one row of an order that has a list.
+pub const ROW: u32 = 2048
+/// Pixel `i` of the list, or what a filter knows of pixel `i`.
+//! read pc.F.v[0].need
+pub fn need_at(i: u32) -> u32 { 0 }
 
 /// Picture number `i` at `p`; `lod` counts levels from the finest.
 //! as textureLod(tex[nonuniformEXT(#0)], #1, #2).rgb

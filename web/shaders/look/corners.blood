@@ -24,11 +24,18 @@ fn corner_out(p: simd<f32, 4>, n: simd<f32, 4>, u: simd<f32, 2>) {
     put_normal(normalize(turned(n)))
     let o = on_screen(w)
     // thin layers lie closer together than coarse triangles are true: each one counts as a little nearer than the one below it, and stays where it is on the screen
-    let b = a_layer() - 3.0
+    let code = a_layer()
+    let hull = step(127.5, code)
+    let limit = floor(mod(code, 128.0) / 16.0)
+    let k = mod(code, 16.0) - 3.0
+    let v = xyz(eye()) - w
+    let d = length(v)
+    // depth of one layer; what stands close in front of a surface limits it, see tools/veil.blood
+    let unit = steps().w + 1.2 * eye().w * d
+    let own = if limit > 0.5 { min(unit, 0.4 * exp2(-limit)) } else { unit }
+    let b = if hull > 0.5 { (k + 1.0) * own - unit } else { k * own }
     if b != 0.0 {
-        let v = xyz(eye()) - w
-        let d = length(v)
-        let near = on_screen(w + mul(v, b * (steps().w + 1.2 * eye().w * d) * 1.4 / d))
+        let near = on_screen(w + mul(v, b * 1.4 / d))
         if near.w > 0.1 { o = four(o.x, o.y, near.z / near.w * o.w, o.w) }
     }
     put_place(o)

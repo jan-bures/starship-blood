@@ -65,6 +65,35 @@ priv fn visit(mut a: App, i: u64) needs { Js } {
     let k = s.k * (if a.w < a.h { 1.45 } else { 1.0 })
     fly(mut a, view_of(t.mad(p.sub(t), k), t), 1700.0)
 }
+/// The largest tilt of an engine that steers, in degrees.
+const TILT: f64 = 7.5
+/// Text and dot of the pad for the engines. Seen from below, with the heat shield at the top.
+priv fn show_pad(a: App) needs { Js } {
+    let x = a.goal[6]
+    let y = a.goal[7]
+    let t = (x * x + y * y).sqrt()
+    Js.text("#tilt-out", "${tenth(t)}°")
+    Js.pad(y / TILT, -x / TILT)
+    let along = if x > 0.0 { "towards the heat shield" } else { "towards the steel side" }
+    let across = if y > 0.0 { "right" } else { "left" }
+    Js.text("#tilt-say", if t < 0.05 { "Engines straight" } else if x.abs() > y.abs() * 2.4 { "${tenth(t)} degrees $along" } else if y.abs() > x.abs() * 2.4 { "${tenth(t)} degrees $across" } else { "${tenth(t)} degrees $along and $across" })
+}
+priv fn tilt_to(mut a: App, x: f64, y: f64) needs { Js } {
+    let t = (x * x + y * y).sqrt()
+    let k = if t > TILT { TILT / t } else { 1.0 }
+    a.goal[6] = x * k
+    a.goal[7] = y * k
+    show_pad(a)
+}
+priv fn angle(mut a: App, i: u64, name: str, v: f64) needs { Js } {
+    a.goal[i] = v
+    Js.text("#$name-out", "${v.round().to_i64()}°")
+}
+pub fn open_moves(mut a: App, on: bool) needs { Js } {
+    a.moves = if on { 1 } else { 0 }
+    Js.flag("#moves", "open", a.moves)
+    Js.aria("#moves-open", "aria-expanded", a.moves)
+}
 /// A control of the page was used; the numbers are those of its data-e.
 pub fn control(mut a: App, id: u32, v: f64) needs { Js } {
     if id > 0 && id < 4 { set_mode(mut a, id - 1, true) }
@@ -74,13 +103,27 @@ pub fn control(mut a: App, id: u32, v: f64) needs { Js } {
         mark_mode(mut a, if v > 0.05 { 1 } else { 0 })
         if a.active < 0 { caption(mut a, -1) }
     }
-    if id == 5 {
-        a.goal[1] = v
-        Js.text("#arms-out", "${v.round().to_i64()}°")
-    }
-    if id == 6 {
-        a.goal[2] = v
-        Js.text("#qd-out", "${v.round().to_i64()}°")
+    match id {
+        5 => angle(mut a, 1, "arms", v)
+        6 => angle(mut a, 2, "qd", v)
+        7 => angle(mut a, 3, "fwd", v)
+        8 => angle(mut a, 4, "aft", v)
+        9 => angle(mut a, 5, "fins", v)
+        // the pad sends the two numbers one after the other
+        24 => { a.pad[0] = v }
+        25 => tilt_to(mut a, a.pad[0] * TILT, v * TILT)
+        26 => open_moves(mut a, a.moves == 0)
+        27 => tilt_to(mut a, a.goal[6] + v, a.goal[7])
+        28 => tilt_to(mut a, a.goal[6], a.goal[7] + v)
+        23 => {
+            for i in 0..5u64 {
+                let name = ["arms", "qd", "fwd", "aft", "fins"][i]
+                angle(mut a, i + 1, name, 0.0)
+                Js.set("#$name", "value", 0.0)
+            }
+            tilt_to(mut a, 0.0, 0.0)
+        }
+        _ => ()
     }
     if id > 9 && id < 16 {
         a.hide[id.to_u64() - 10] = if v > 0.5 { 0 } else { 1 }
@@ -152,14 +195,27 @@ pub fn elevation(a: App) needs { Js } {
 /// Moves the sliders' parts towards their goals.
 pub fn glide(mut a: App, dt: f64) -> bool {
     let on = false
-    let speed: [f64; 3] = [6.0, 30.0, 50.0]
-    for i in 0..3u64 {
+    let speed: [f64; 6] = [6.0, 30.0, 50.0, 20.0, 20.0, 60.0]
+    let bent = false
+    for i in 0..6u64 {
         let d = a.goal[i] - a.now[i]
         if d == 0.0 { continue }
         let s = if a.calm == 1 { d.abs() } else { speed[i] * dt }
         a.now[i] = if d.abs() <= s { a.goal[i] } else { a.now[i] + s.copysign(d) }
         on = true
+        if i > 2 { bent = true }
     }
+    // the engines swing straight to their goal
+    let x = a.goal[6] - a.now[6]
+    let y = a.goal[7] - a.now[7]
+    let t = (x * x + y * y).sqrt()
+    if t > 0.0 {
+        let k = if a.calm == 1 { 1.0 } else { (12.0 * dt / t).min(1.0) }
+        for i in 6..8u64 { a.now[i] = if k == 1.0 { a.goal[i] } else { a.now[i] + (a.goal[i] - a.now[i]) * k } }
+        on = true
+        bent = true
+    }
+    if bent { bend(mut a) }
     if on { a.shold = 0 }
     // the picture moves to the middle of what is free; its shadows stay
     let f = a.fold.to_f64() - a.folded

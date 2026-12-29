@@ -83,51 +83,103 @@ pub fn tessellate(mut m: Mesh, l: f64, h: f64, wide: bool = false) {
 priv struct Ed { a: u32, b: u32 }
 priv fn enc(a: Amb) -> [f32; 4] { [fmin(a.c.x / AMAX, 1.0).sqrt(), fmin(a.c.y / AMAX, 1.0).sqrt(), fmin(a.c.z / AMAX, 1.0).sqrt(), fmax(a.w, 0.0)] }
 /// Splits edges longer than `lmin` where the light in the middle is not what its ends suggest.
-pub fn refine(mut m: Mesh, s: Stage, e: Env, at: geo.M4, lmin: f64, h: f64, tol: f32, rounds: u64, wide: bool) needs { std.tasks.Tasks } {
+/// `use`: the pieces and which of their places counts; `h`: least height of a triangle, `tol`: how far the light may be off.
+pub fn refine(mut c: Card, l: Lit, side: bool, mut os: Vec<Obj>, use: [[u64; 2]], h: f64, tol: f32, rounds: u64) needs { std.tasks.Tasks, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
     let dirs = cosdirs(72)
-    let amb: Vec<Amb> = std.tasks.par_map_dynamic(m.v, 512) { v => gather(s, e, dirs, vf(at.pt(v.p)), vf(at.dir(v.n).norm())) }
+    let n = use.len()
+    let all: Vec<u64> = [i for i in 0..n]
+    let amb: Vec<Vec<Amb>> = light_of(mut c, l, side, dirs, std.tasks.par_map_dynamic(use, 1) { q => looks(os[q[0]].mesh.v, os[q[0]].at[q[1]].m(side)) })?
+    let live: Vec<bool> = Vec.filled(n, true)
     for round in 0..rounds {
-        let can = canon(m.v, 20000.0)
-        let seen: Map<u64, u32> = Map.new()
-        let es: Vec<Ed> = []
-        let t = 0u64
-        while t < m.i.len() {
-            if height(m, t) < h {
-                t += 3
-                continue
-            }
-            for k in 0..3u64 {
-                let a = m.i[t + k]
-                let b = m.i[t + (k + 1) % 3]
-                if m.v[a.to_u64()].p.dist(m.v[b.to_u64()].p) <= lmin * reach(m.v[a.to_u64()].p, m.v[b.to_u64()].p, wide) || at_edge(seen, a, b) != NONE { continue }
-                seen.insert(edge_key(a, b), es.len().to_u32())
-                es.push(Ed { a, b })
-            }
-            t += 3
+        let es: Vec<Vec<Ed>> = std.tasks.par_map_dynamic(all, 1) { i =>
+            let o = os[use[i][0]]
+            let r: Vec<Ed> = []
+            if live[i] { r = long_edges(o.mesh, o.edge, h, o.name == "site" || o.name == "terrain") }
+            r
         }
-        let ml: Vec<Amb> = std.tasks.par_map_dynamic(es, 256) { q =>
-            let v = middle(m.v[q.a.to_u64()], m.v[q.b.to_u64()])
-            gather(s, e, dirs, vf(at.pt(v.p)), vf(at.dir(v.n).norm()))
+        let ml: Vec<Vec<Amb>> = light_of(mut c, l, side, dirs, std.tasks.par_map_dynamic(all, 1) { i =>
+            let o = os[use[i][0]]
+            let v: Vec<Vt> = [middle(o.mesh.v[q.a.to_u64()], o.mesh.v[q.b.to_u64()]) for q in es[i]]
+            looks(v, o.at[use[i][1]].m(side))
+        })?
+        let new: Vec<Cut> = std.tasks.par_map_dynamic(all, 1) { i => if es[i].len() > 0 { cut_edges(os[use[i][0]].mesh, amb[i], es[i], ml[i], tol) } else { Cut {} } }
+        let any = false
+        for i in 0..n {
+            live[i] = new[i].amb.len() > 0
+            if !live[i] { continue }
+            any = true
+            os[use[i][0]].mesh = new[i].m.clone()
+            amb[i] = new[i].amb.clone()
         }
-        let want: Map<u64, u32> = Map.new()
-        for i in 0..es.len() {
-            let a = enc(amb[es[i].a.to_u64()])
-            let b = enc(amb[es[i].b.to_u64()])
-            let c = enc(ml[i])
-            let d: f32 = 0.0
-            for k in 0..4u64 { d = fmax(d, ((a[k] + b[k]) * 0.5 - c[k]).abs() * (if k == 3 { 0.7 } else { 1.0 })) }
-            if d > tol { want.insert(edge_key(can[es[i].a.to_u64()], can[es[i].b.to_u64()]), 1) }
-        }
-        if want.len() == 0 { break }
-        let mid: Map<u64, u32> = Map.new()
-        for i in 0..es.len() {
-            if at_edge(want, can[es[i].a.to_u64()], can[es[i].b.to_u64()]) == NONE { continue }
-            mid.insert(edge_key(es[i].a, es[i].b), m.v.len().to_u32())
-            m.v.push(middle(m.v[es[i].a.to_u64()], m.v[es[i].b.to_u64()]))
-            amb.push(ml[i])
-        }
-        split(mut m, mid)
+        if !any { return }
     }
+}
+/// A mesh after some of its edges were cut, and the light at its vertices; empty when nothing was to be cut.
+priv struct Cut { m: Mesh = Mesh {}, amb: Vec<Amb> = [] }
+/// Points and directions of vertices, as the card wants them.
+priv fn looks(v: [Vt], at: geo.M4) -> Vec<F3> {
+    let o: Vec<F3> = Vec.with_capacity(v.len() * 2)
+    for x in v {
+        o.push(vf(at.pt(x.p)))
+        o.push(vf(at.dir(x.n).norm()))
+    }
+    o
+}
+/// The light for several lists in one go.
+priv fn light_of(mut c: Card, l: Lit, side: bool, dirs: [F3], ps: [Vec<F3>]) -> Vec<Vec<Amb>> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let x: Vec<F3> = []
+    for p in ps { x.append_copy(p) }
+    let r = c.light(l, side, x, 1, dirs)?
+    let o: Vec<Vec<Amb>> = []
+    let k = 0u64
+    for p in ps {
+        o.push(r[k..k + p.len() / 2].to_vec())
+        k += p.len() / 2
+    }
+    o
+}
+priv fn long_edges(m: Mesh, lmin: f64, h: f64, wide: bool) -> Vec<Ed> {
+    let seen: Map<u64, u32> = Map.new()
+    let es: Vec<Ed> = []
+    let t = 0u64
+    while t < m.i.len() {
+        if height(m, t) < h {
+            t += 3
+            continue
+        }
+        for k in 0..3u64 {
+            let a = m.i[t + k]
+            let b = m.i[t + (k + 1) % 3]
+            if m.v[a.to_u64()].p.dist(m.v[b.to_u64()].p) <= lmin * reach(m.v[a.to_u64()].p, m.v[b.to_u64()].p, wide) || at_edge(seen, a, b) != NONE { continue }
+            seen.insert(edge_key(a, b), es.len().to_u32())
+            es.push(Ed { a, b })
+        }
+        t += 3
+    }
+    es
+}
+priv fn cut_edges(m0: Mesh, amb: [Amb], es: [Ed], ml: [Amb], tol: f32) -> Cut {
+    let can = canon(m0.v, 20000.0)
+    let want: Map<u64, u32> = Map.new()
+    for i in 0..es.len() {
+        let a = enc(amb[es[i].a.to_u64()])
+        let b = enc(amb[es[i].b.to_u64()])
+        let c = enc(ml[i])
+        let d: f32 = 0.0
+        for k in 0..4u64 { d = fmax(d, ((a[k] + b[k]) * 0.5 - c[k]).abs() * (if k == 3 { 0.7 } else { 1.0 })) }
+        if d > tol { want.insert(edge_key(can[es[i].a.to_u64()], can[es[i].b.to_u64()]), 1) }
+    }
+    if want.len() == 0 { return Cut {} }
+    let r = Cut { m: Mesh { v: m0.v.clone(), i: m0.i.clone() }, amb: amb.to_vec() }
+    let mid: Map<u64, u32> = Map.new()
+    for i in 0..es.len() {
+        if at_edge(want, can[es[i].a.to_u64()], can[es[i].b.to_u64()]) == NONE { continue }
+        mid.insert(edge_key(es[i].a, es[i].b), r.m.v.len().to_u32())
+        r.m.v.push(middle(r.m.v[es[i].a.to_u64()], r.m.v[es[i].b.to_u64()]))
+        r.amb.push(ml[i])
+    }
+    split(mut r.m, mid)
+    r
 }
 
 test "a long box is cut into short pieces and stays closed" {

@@ -1,0 +1,48 @@
+namespace codec
+
+/// How much of everything the viewer has room for. The baker refuses to write more.
+pub const MAX_MESH: u64 = 240
+pub const MAX_CHUNK: u64 = 3000
+pub const MAX_GROUP: u64 = 1500
+pub const MAX_SPOT: u64 = 1000
+pub const MAX_WAY: u64 = 256
+/// First number of a scene file: page and model belong together when it is the same for both.
+pub fn mark() -> u32 { 0x53540000 + geo.MATS.len().to_u32() }
+pub fn put_way(mut o: Out, m: geo.Motion) {
+    o.u32(m.kind | m.by << 4 | m.solve << 8 | m.from << 12 | m.to << 16 | (if m.long { 1u32 } else { 0 }) << 20)
+    for p in [m.c, m.axis, m.side, m.pt[0], m.pt[1], m.pt[2], m.pt[3], geo.v3(m.e.x, m.e.y, 0.0)] {
+        o.f32(p.x)
+        o.f32(p.y)
+        o.f32(p.z)
+    }
+}
+priv fn get3(b: [u8], mut p: Pos) -> geo.V3 {
+    let x = getf(b, mut p).to_f64()
+    let y = getf(b, mut p).to_f64()
+    geo.v3(x, y, getf(b, mut p).to_f64())
+}
+pub fn get_way(b: [u8], mut p: Pos) -> geo.Motion {
+    let k = get32(b, mut p)
+    let m = geo.Motion { kind: k & 15, by: k >> 4 & 15, solve: k >> 8 & 15, from: k >> 12 & 3, to: k >> 16 & 3, long: k >> 20 & 1 == 1, c: get3(b, mut p) }
+    m.axis = get3(b, mut p).norm()
+    m.side = get3(b, mut p).norm()
+    for i in 0..4u64 { m.pt[i] = get3(b, mut p) }
+    let e = get3(b, mut p)
+    m.e = geo.v2(e.x, e.y)
+    m
+}
+
+test "a joint survives packing" {
+    let a = geo.Motion { kind: geo.J_LINK, by: geo.J_AFT, solve: geo.S_BEND, from: geo.AT_Q, to: geo.AT_A, long: true, e: geo.v2(0.17, 0.15), c: geo.v3(0.27, 5.005, 1.0), axis: geo.v3(0.6, 0.0, 0.8), side: geo.v3(0.0, 1.0, 0.0), pt: [geo.v3(1.5, 2.0, 3.0), geo.v3(4.0, 5.0, 6.0), geo.v3(7.0, 8.0, 9.0), geo.v3(-1.0, -2.0, -3.0)] }
+    let o = Out {}
+    put_way(mut o, a)
+    let b = get_way(o.b, mut Pos { at: 0 })
+    assert b.kind == a.kind && b.by == a.by && b.solve == a.solve && b.from == a.from && b.to == a.to && b.long
+    let v: [f64; 5] = [0.0, 33.0, 0.0, 0.0, 0.0]
+    let q = geo.v3(1.0, 2.0, 3.0)
+    assert a.pose(v).pt(q).dist(b.pose(v).pt(q)) < 1.0e-5
+}
+test "a place keeps its part, layer and joint" {
+    let s = Spot { m: [0.0; 12], fa: 1.0, fb: 1.0, on: 3u32 | 2 << 4 | 7 << 8 | 134 << 16 }
+    assert s.rig() == 2 && s.layer() == 7 && s.way() == 134
+}

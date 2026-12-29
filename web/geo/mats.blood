@@ -18,7 +18,7 @@ pub struct Mat {
     pub q: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
 }
 
-pub const MATS: [Mat; 195] = [
+pub const MATS: [Mat; 197] = [
     Mat { name: "default", c: V3 { x: 0.5, y: 0.5, z: 0.5 }, m: 0.0, r: 0.6 },
     Mat { name: "eng_black", c: V3 { x: 0.02, y: 0.02, z: 0.021 }, m: 0.0, r: 0.46, cv: 0.4, rv: 0.14, ns: 9.0, b: 0.0006, bs: 45.0 },
     Mat { name: "eng_shroud", c: V3 { x: 0.022, y: 0.0225, z: 0.024 }, m: 0.0, r: 0.48, cv: 0.4, rv: 0.14, ns: 7.0, b: 0.0022, bs: 16.0 },
@@ -41,9 +41,9 @@ pub const MATS: [Mat; 195] = [
     Mat { name: "ring_mach", c: V3 { x: 0.62, y: 0.605, z: 0.58 }, m: 1.0, r: 0.27, cv: 0.25, rv: 0.1, ns: 2.6 },
     Mat { name: "dome_booster", c: V3 { x: 0.6, y: 0.585, z: 0.56 }, m: 1.0, r: 0.47, k: "dome", cv: 0.1, rv: 0.06, ns: 1.1 },
     Mat { name: "dome_spot", c: V3 { x: 0.085, y: 0.075, z: 0.066 }, m: 0.3, r: 0.6, cv: 0.4, ns: 5.0 },
-    Mat { name: "steel_panel", c: V3 { x: 0.56, y: 0.54, z: 0.51 }, m: 1.0, r: 0.3, cv: 0.25, rv: 0.13, ns: 2.4, b: 0.0012, bs: 7.0 },
+    Mat { name: "steel_panel", c: V3 { x: 0.56, y: 0.54, z: 0.51 }, m: 1.0, r: 0.3, cv: 0.1, rv: 0.06, ns: 2.4, b: 0.0012, bs: 7.0 },
     Mat { name: "steel_foil", c: V3 { x: 0.7, y: 0.69, z: 0.67 }, m: 1.0, r: 0.2, k: "foil", cv: 0.1, rv: 0.08, ns: 9.0, q: V3 { x: 9.0, y: 0.19, z: 1.0 } },
-    Mat { name: "steel_tube", c: V3 { x: 0.52, y: 0.5, z: 0.47 }, m: 1.0, r: 0.28, cv: 0.35, rv: 0.14, ns: 3.0 },
+    Mat { name: "steel_tube", c: V3 { x: 0.52, y: 0.5, z: 0.47 }, m: 1.0, r: 0.28, cv: 0.12, rv: 0.06, ns: 3.0 },
     Mat { name: "steel_strut", c: V3 { x: 0.6, y: 0.575, z: 0.54 }, m: 1.0, r: 0.38, k: "strut", cv: 0.3, rv: 0.14, ns: 2.2 },
     Mat { name: "steel_braid", c: V3 { x: 0.42, y: 0.41, z: 0.39 }, m: 1.0, r: 0.42, b: 0.003, bs: 220.0 },
     Mat { name: "truss_black", c: V3 { x: 0.012, y: 0.012, z: 0.013 }, m: 0.0, r: 0.42, cv: 0.4, rv: 0.15, ns: 8.0 },
@@ -64,8 +64,8 @@ pub const MATS: [Mat; 195] = [
     Mat { name: "stud_pale", c: V3 { x: 0.66, y: 0.67, z: 0.68 }, m: 0.3, r: 0.38 },
     Mat { name: "fin_dark", c: V3 { x: 0.105, y: 0.1, z: 0.099 }, m: 0.5, r: 0.55, k: "finrust", cv: 0.4, rv: 0.12, ns: 3.2 },
     Mat { name: "fin_pad", c: V3 { x: 0.2, y: 0.195, z: 0.19 }, m: 1.0, r: 0.3, cv: 0.5, rv: 0.16, ns: 7.0 },
-    Mat { name: "chine_skin", c: V3 { x: 0.4, y: 0.4, z: 0.4 }, m: 1.0, r: 0.36, cv: 0.35, rv: 0.15, ns: 2.2, b: 0.0012, bs: 7.0 },
-    Mat { name: "chine_tape", c: V3 { x: 0.52, y: 0.52, z: 0.515 }, m: 1.0, r: 0.27, k: "foil", cv: 0.2, rv: 0.12, ns: 9.0, q: V3 { x: 8.0, y: 0.13, z: 1.0 } },
+    Mat { name: "chine_skin", c: V3 { x: 0.565, y: 0.555, z: 0.54 }, m: 1.0, r: 0.4, cv: 0.05, rv: 0.05, ns: 0.9 },
+    Mat { name: "chine_tape", c: V3 { x: 0.6, y: 0.59, z: 0.575 }, m: 1.0, r: 0.36, cv: 0.05, rv: 0.05, ns: 1.5 },
     Mat { name: "blanket_black", c: V3 { x: 0.012, y: 0.0125, z: 0.015 }, m: 0.0, r: 0.72, cv: 0.4, ns: 6.0, b: 0.004, bs: 14.0 },
     Mat { name: "fin_steel", c: V3 { x: 0.24, y: 0.23, z: 0.22 }, m: 1.0, r: 0.42, cv: 0.4, rv: 0.15, ns: 6.0 },
     Mat { name: "dark_hole", c: V3 { x: 0.004, y: 0.004, z: 0.004 }, m: 0.0, r: 0.8 },
@@ -79,11 +79,11 @@ pub const MATS: [Mat; 195] = [
     Mat { name: "black_block", c: V3 { x: 0.0165, y: 0.017, z: 0.0185 }, m: 0.0, r: 0.43, cv: 0.18, rv: 0.1, ns: 2.2, b: 0.0006, bs: 60.0 },
     Mat { name: "block_seam", c: V3 { x: 0.007, y: 0.0068, z: 0.0066 }, m: 0.0, r: 0.9 },
     Mat { name: "steel_smooth", c: V3 { x: 0.57, y: 0.55, z: 0.52 }, m: 1.0, r: 0.24, cv: 0.18, rv: 0.1, ns: 1.7, b: 0.004, bs: 2.6 },
-    Mat { name: "steel_sheet", c: V3 { x: 0.56, y: 0.54, z: 0.515 }, m: 1.0, r: 0.27, cv: 0.22, rv: 0.12, ns: 1.3, b: 0.006, bs: 3.1 },
+    Mat { name: "steel_sheet", c: V3 { x: 0.56, y: 0.54, z: 0.515 }, m: 1.0, r: 0.27, cv: 0.08, rv: 0.05, ns: 1.3, b: 0.0015, bs: 3.1 },
     Mat { name: "duct_dark", c: V3 { x: 0.045, y: 0.044, z: 0.043 }, m: 0.2, r: 0.55 },
     Mat { name: "sealant", c: V3 { x: 0.74, y: 0.76, z: 0.78 }, m: 0.0, r: 0.6, cv: 0.12, ns: 9.0, b: 0.003, bs: 40.0 },
     Mat { name: "drogue", c: V3 { x: 0.04, y: 0.05, z: 0.072 }, m: 0.1, r: 0.42, cv: 0.2, rv: 0.08, ns: 5.0 },
-    Mat { name: "seam_red", c: V3 { x: 0.22, y: 0.045, z: 0.03 }, m: 0.0, r: 0.7 },
+    Mat { name: "seam_red", c: V3 { x: 0.130, y: 0.028, z: 0.030 }, m: 0.0, r: 0.7 },
     Mat { name: "tile_pin", c: V3 { x: 0.48, y: 0.47, z: 0.45 }, m: 0.0, r: 0.7, k: "pin" },
     Mat { name: "white_tile", c: V3 { x: 0.72, y: 0.72, z: 0.7 }, m: 0.0, r: 0.6 },
     Mat { name: "steel_ribbed", c: V3 { x: 0.58, y: 0.565, z: 0.54 }, m: 1.0, r: 0.33, k: "ribs", cv: 0.07, rv: 0.035, ns: 1.1 },
@@ -185,7 +185,7 @@ pub const MATS: [Mat; 195] = [
     Mat { name: "body_blue", c: V3 { x: 0.03, y: 0.07, z: 0.2 }, m: 0.2, r: 0.3 },
     Mat { name: "porta_blue", c: V3 { x: 0.03, y: 0.16, z: 0.42 }, m: 0.0, r: 0.5 },
     Mat { name: "lift_orange", c: V3 { x: 0.62, y: 0.19, z: 0.025 }, m: 0.0, r: 0.45 },
-    Mat { name: "cardboard", c: V3 { x: 0.36, y: 0.25, z: 0.14 }, m: 0.0, r: 0.85 },
+    Mat { name: "tile_bed", c: V3 { x: 0.0185, y: 0.021, z: 0.026 }, m: 0.0, r: 0.4, cv: 0.35, rv: 0.08, ns: 1.6, spec: 0.42 },
     Mat { name: "water", c: V3 { x: 0.066, y: 0.056, z: 0.03 }, m: 0.0, r: 0.06, k: "waves" },
     Mat { name: "tank_white", c: V3 { x: 0.78, y: 0.78, z: 0.76 }, m: 0.0, r: 0.4, k: "stain", q: V3 { x: 0.25, y: 0.0, z: 1.0 } },
     Mat { name: "tank_cream", c: V3 { x: 0.66, y: 0.59, z: 0.47 }, m: 0.0, r: 0.5, k: "stain", q: V3 { x: 0.35, y: 0.0, z: 1.0 } },
@@ -214,14 +214,16 @@ pub const MATS: [Mat; 195] = [
     Mat { name: "dome_weld", c: V3 { x: 0.72, y: 0.71, z: 0.69 }, m: 1.0, r: 0.3 },
     Mat { name: "hop_sheet", c: V3 { x: 0.555, y: 0.565, z: 0.58 }, m: 1.0, r: 0.19, cv: 0.34, rv: 0.08, ns: 0.62, b: 0.022, bs: 1.9 },
     Mat { name: "hop_steel", c: V3 { x: 0.56, y: 0.565, z: 0.575 }, m: 1.0, r: 0.3, cv: 0.22, rv: 0.08, ns: 1.1, b: 0.002, bs: 3.0 },
+    Mat { name: "stand_char", c: V3 { x: 0.0165, y: 0.0168, z: 0.0178 }, m: 0.0, r: 0.42, cv: 0.22, rv: 0.12, ns: 1.1 },
+    Mat { name: "spmt_grey", c: V3 { x: 0.027, y: 0.029, z: 0.032 }, m: 0.0, r: 0.42, cv: 0.12, rv: 0.1, ns: 2.0 },
 ]
 
-/// Place of a thin layer over the skin of the stages: -1 the skin itself, 0 what is fixed to it, 1 felt, the smooth shield and paint, 2 tiles and what is painted on paint, 3 pins in the tiles. Coarse levels keep each layer over the one below it.
+/// Place of a thin layer over the skin of the stages: -1 the skin itself, 0 what is fixed to it, 1 felt, the smooth shield and paint, 2 tiles, the square blocks on their sealant and what is painted on paint, 3 pins in the tiles. Coarse levels keep each layer over the one below it.
 pub fn Mat.cover(m: Mat) -> f64 {
     if m.k == "hull" || m.name == "liner" { return -1.0 }
     match m.name {
-        "tile_felt" | "shield" | "shield_flat" | "black_paint" => 1.0
-        "tile" | "tile_edge" | "white_paint" | "stencil" => 2.0
+        "tile_felt" | "tile_bed" | "shield" | "shield_flat" | "black_paint" => 1.0
+        "tile" | "tile_edge" | "black_block" | "white_paint" | "stencil" => 2.0
         "tile_pin" => 3.0
         _ => 0.0
     }

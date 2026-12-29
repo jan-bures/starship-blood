@@ -69,12 +69,17 @@ pub struct App {
     pub ngroup: u32
     pub nspot: u32
     pub npatch: u32
-    pub mesh: [Mesh; 64]
-    pub chunk: [codec.Chunk; 2000]
-    pub group: [Group; 900]
-    pub spot: [codec.Spot; 700]
+    pub mesh: [Mesh; 240]
+    pub chunk: [codec.Chunk; 3000]
+    pub group: [Group; 1500]
+    pub spot: [codec.Spot; 1000]
     pub patch: [Patch; 1600]
     pub origin: [[f32; 3]; 8]
+    /// Joints of the moving pieces and, while `bent` is set, the transform each of them gives at the moment.
+    pub nway: u32
+    pub bent: u32
+    pub way: [geo.Motion; 256]
+    pub turn: [geo.M4; 256]
     // the scene file and how far it is unpacked
     pub at: u64
     pub left: u32
@@ -97,6 +102,8 @@ pub struct App {
     /// Pictures of the surroundings in the engine bays, first as drawn, then blurred: which bay (0 none, 1 ship, 2 booster), how many of the seven steps are done, and the pose it was made for.
     pub bay: u32
     pub bay_step: u32
+    /// The bay that the finished picture shows, 0 before the first one.
+    pub bay_has: u32
     pub bay_for: f64
     pub bay_raw: u32
     pub bay_tex: u32
@@ -131,8 +138,14 @@ pub struct App {
     pub focal: f64
     // page
     pub mode: u32
-    pub now: [f64; 3]
-    pub goal: [f64; 3]
+    /// Height of the ship, angles of the chopsticks and the ship QD arm, then forward flaps, aft flaps, grid fins and the tilt of the engines along x and y.
+    pub now: [f64; 8]
+    pub goal: [f64; 8]
+    /// Where the finger is on the pad for the engines, and the tilt that the picture of the engine bay was taken with.
+    pub pad: [f64; 2]
+    pub bay_tilt: f64
+    /// 1 when the group of the moving parts is open.
+    pub moves: u32
     pub hide: [u32; 8]
     pub gliding: u32
     /// The panel with the text and the controls: 1 folded away, and how far the picture has followed (0 to 1).

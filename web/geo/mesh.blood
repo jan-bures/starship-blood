@@ -11,13 +11,49 @@ pub struct Geo {
     pub uv: Vec<V2> = []
     /// Colour per vertex, used by the terrain only.
     pub vc: Vec<V3> = []
-    /// First face that stays on the hull when the part swings; 0: none.
-    pub fixed: u64 = 0
+    /// Joints of the pieces that move by themselves, and from which face on each of them holds; -1: what follows stays.
+    pub ways: Vec<Motion> = []
+    pub marks: Vec<Mark> = []
     pub t: M4 = ID
     pub cur: u8 = 0
     pub tint: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
 }
 
+@derive(Copy)
+pub struct Mark { pub face: u64, pub way: i32 }
+pub struct Piece { pub g: Geo, pub way: i32 }
+
+/// What follows hangs on a joint, given in the current frame.
+pub fn Geo.hang(mut g: Geo, m: Motion) {
+    g.ways.push(m.placed(g.t))
+    g.marks.push(Mark { face: g.fs.len(), way: g.ways.len().to_i32() - 1 })
+}
+/// What follows hangs on a joint named before.
+pub fn Geo.again(mut g: Geo, way: i32) { g.marks.push(Mark { face: g.fs.len(), way }) }
+/// What follows stays where it is.
+pub fn Geo.still(mut g: Geo) { g.again(-1) }
+/// The mesh cut into what stays, first, and one piece for every joint that carries something.
+pub fn Geo.pieces(g: Geo) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for w in -1..g.ways.len().to_i32() {
+        let own: Vec<bool> = Vec.filled(g.fs.len(), w < 0)
+        for i in 0..g.marks.len() {
+            let to = if i + 1 < g.marks.len() { g.marks[i + 1].face } else { g.fs.len() }
+            for f in g.marks[i].face..to { own[f] = g.marks[i].way == w }
+        }
+        let any = false
+        for o in own { if o { any = true } }
+        if any { out.push(Piece { g: g.some(own, if w < 0 { g.name.clone() } else { "${g.name}_$w" }), way: w }) }
+    }
+    out
+}
+
+/// The mesh moved by a rigid transform.
+pub fn Geo.moved(g: Geo, m: M4) -> Geo {
+    let o = g.clone()
+    for p in mut o.p { p = m.pt(p) }
+    o
+}
 pub fn Geo.new(name: str) -> Geo { Geo { name: name.clone() } }
 pub fn Geo.m(mut g: Geo, name: str) { g.cur = mat_id(name) }
 pub fn Geo.shade(mut g: Geo, k: f64) { g.tint = v3(k, k, k) }
@@ -40,14 +76,13 @@ pub fn Geo.vp(mut g: Geo, p: V3) -> u32 {
     g.p.push(g.t.pt(p))
     g.p.len().to_u32() - 1
 }
-/// The faces from a to b as a mesh of their own.
-pub fn Geo.part(g: Geo, a: u64, b: u64, name: str) -> Geo {
+priv fn Geo.some(g: Geo, own: [bool], name: str) -> Geo {
     let o = Geo.new(name)
     let to: Vec<u32> = Vec.filled(g.p.len(), 0xFFFFFFFFu32)
     let c = 0u64
     for f in 0..g.fs.len() {
         let k = g.fs[f].to_u64()
-        if f >= a && f < b {
+        if own[f] {
             for i in c..c + k {
                 let v = g.fv[i].to_u64()
                 if to[v] == 0xFFFFFFFF {
@@ -539,8 +574,13 @@ pub fn Geo.merge(mut g: Geo, o: Geo, m: M4 = ID) {
 }
 
 /// Scene graph. Meshes live in one list so that several nodes can share one.
-pub struct Node { pub name: str, pub geo: i32 = -1, pub parent: i32, pub m: M4 = ID }
-pub struct Scene { pub geos: Vec<Geo> = [], pub nodes: Vec<Node> = [] }
+/// `way`: the joint that moves the node with everything below it, -1 for none; joints are given in the frame of the root of the tree.
+pub struct Node { pub name: str, pub geo: i32 = -1, pub parent: i32, pub m: M4 = ID, pub way: i32 = -1 }
+pub struct Scene { pub geos: Vec<Geo> = [], pub nodes: Vec<Node> = [], pub ways: Vec<Motion> = [] }
+pub fn Scene.hang(mut s: Scene, node: i32, m: Motion) {
+    s.nodes[node.to_u64()].way = s.ways.len().to_i32()
+    s.ways.push(m)
+}
 pub fn Scene.geo(mut s: Scene, move g: Geo) -> i32 {
     s.geos.push(move g)
     s.geos.len().to_i32() - 1

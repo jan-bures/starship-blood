@@ -3,7 +3,7 @@ Fast gas and cuts of light are found too; what counts is a regular beat or a who
 import subprocess, sys, glob, tempfile, numpy as np, multiprocessing as mp
 W, H, TX, TY = 384, 216, 16, 9
 def go(a):
-    d, n = a; f = tempfile.NamedTemporaryFile('w', suffix='.txt'); f.write('\n'.join(f"file '{p}'" for p in sorted(glob.glob(f'{d}/{n}_[0-9]*.mp4')))); f.flush()
+    d, n = a; f = tempfile.NamedTemporaryFile('w', suffix='.txt'); f.write('\n'.join(f"file '{p}'" for p in sorted(glob.glob(f'{d}/{n}_[0-9]*.mp4') or [f'{d}/{n}.mp4']))); f.flush()
     x = np.frombuffer(subprocess.run(['ffmpeg', '-v', 'error', '-threads', '2', '-f', 'concat', '-safe', '0', '-i', f.name, '-vf', f'scale={W}:{H}:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], capture_output=True).stdout, np.uint8).reshape(-1, H, W).astype(np.float32)
     c = np.abs(np.diff(x, axis=0)).reshape(len(x) - 1, TY, H // TY, TX, W // TX).mean((2, 4)); r = []
     for i in range(2, len(c) - 2):

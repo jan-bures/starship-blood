@@ -8,6 +8,7 @@
 /docs/deletion-list.md
 !/web/**
 /web/build/
+/web/lib/
 /web/index.html
 /web/ref/desk.sh
 /web/ref/new_port.sh

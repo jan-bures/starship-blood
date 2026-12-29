@@ -1,0 +1,208 @@
+// Keeps the last pictures on the card and averages each one over its neighbours in time (core/calm.blood). A picture is finished `CALM` pictures after it was traced.
+namespace film
+
+/// What stays of a picture until it is finished and no other one needs it.
+struct Kept { at: u64, spots: vk.Buf, seen: vk.Buf, bodies: vk.Buf, view: vk.Buf, far: vk.Buf, air: vk.Buf, open: bool = false, bright: f32 = 1.0 }
+pub struct Calm {
+    progs: Vec<vk.Prog>
+    ring: Vec<Kept>
+    /// Only pictures that wait to be finished need their layers.
+    layers: Vec<vk.Buf>
+    shots: vk.Buf
+    found: vk.Buf
+    pub light: vk.Buf
+    /// Sums, marks and light after the first half of the ways.
+    sums: vk.Buf
+    marks: vk.Buf
+    half: vk.Buf
+    pub need: vk.Buf
+    /// Pixels that take more ways, here and on the card, and how many ways that were in the last picture.
+    list: (vk.Buf, vk.Buf)
+    pub extra: u64 = 0
+    pub steps: Vec<(u32, u32, f64)> = []
+    /// Sums of sky and Earth, and their mean over time.
+    wide: vk.Buf
+    sky: vk.Buf
+    /// By how much of its own noise a picture may differ from the others and still count.
+    room: f32
+    pub ms: [f64; 4] = [0.0; 4]
+}
+const NONE: u64 = 0xffffffffffffffff
+/// `far`: sky and Earth are averaged too.
+pub fn Calm.new(mut s: Stage, room: f32, far: bool) -> Calm needs { std.Unsafe, std.sys.Fs, vk.Sys, vk.Call } fails { vk.Error, std.sys.IoError } {
+    let progs: Vec<vk.Prog> = []
+    for n in ["calm_keep", "calm_find", "calm_mix", "calm_need", "far_keep", "far_find"] { progs.push(s.d.compute(std.sys.Fs.read("gen/$n.spv")?, [])?) }
+    let px = s.wide.to_u64() * s.high.to_u64()
+    let ring: Vec<Kept> = []
+    let n = std.num.max(s.star.bodies, 1) * 64
+    for _ in 0..2 * sh.CALM + 1 { ring.push(Kept { at: NONE, spots: s.d.buf(px * 16, .Card)?, seen: s.d.buf(px * 16, .Card)?, bodies: s.d.buf(n, .Card)?, view: s.d.buf(64, .Card)?, far: s.d.buf(if far { px * 8 } else { 16 }, .Card)?, air: s.d.buf(1024, .Card)? }) }
+    let layers: Vec<vk.Buf> = []
+    for _ in 0..sh.CALM + 1 { layers.push(s.d.buf(px * 40, .Card)?) }
+    Calm { progs, ring, layers, shots: s.d.buf(64 * 512, .Send)?, found: s.d.buf(px * 8 * 2 * sh.CALM.to_u64(), .Card)?, light: s.d.buf(px * 16, .Card)?, sums: s.d.buf(px * 16, .Card)?, marks: s.d.buf(px * 40, .Card)?, half: s.d.buf(px * 16, .Card)?, need: s.d.buf(px * 4, .Card)?, list: (s.d.buf(px * 4, .Send)?, s.d.buf(px * 4, .Card)?), wide: s.d.buf(if far { px * 32 } else { 16 }, .Card)?, sky: s.d.buf(if far { px * 16 } else { 16 }, .Card)?, room }
+}
+fn Calm.slot(c: Calm, i: u64) -> u64 { i % c.ring.len() }
+/// Before picture `i` is traced: its layers and places go straight to where they stay.
+pub fn Calm.open(mut c: Calm, mut s: Stage, i: u64) {
+    let k = c.slot(i)
+    c.ring[k].at = NONE
+    c.ring[k].open = false
+    s.layers = c.layers[i % c.layers.len()]
+    s.spots = c.ring[k].spots.at
+}
+/// The picture after half of its ways, cleaned like the whole one.
+pub fn Calm.first(mut c: Calm, mut s: Stage, mut net: Cleaner, count: u32) needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let px = s.wide.to_u64() * s.high.to_u64()
+    s.d.begin()?
+    s.d.send(s.sums, 0, c.sums, 0, px * 16)
+    s.d.send(s.marks, 0, c.marks, 0, px * 40)
+    s.d.barrier()
+    s.d.finish()?
+    let own = (s.sums, s.marks, net.light)
+    s.sums = c.sums
+    s.marks = c.marks
+    net.light = c.half
+    net.run(mut s, count)?
+    s.sums = own.0
+    s.marks = own.1
+    net.light = own.2
+}
+/// Asks where `count` ways left more noise than `room`, and gives those pixels more, up to `most` for each. The network has seen half of the ways and all. Returns milliseconds on the card.
+pub fn Calm.more(mut c: Calm, mut s: Stage, p: vk.Prog, light: u64, bright: f32, count: u32, room: f32, most: u32, grain: u32) -> f64 needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let i: u64 = 0
+    s.d.begin()?
+    c.order(mut s, mut i, 3, sh.Shot { veils: light, part: c.half.at, dst: c.need.at, limit: bright, jit: room, v0: most, ..s.shot_of(0, count) })
+    s.d.barrier()
+    s.d.finish()?
+    // Pixels of one list keep every lane of the card busy. Those that need most come first, so every round takes a shorter part of it; neighbours stay together.
+    let need = s.raw(c.need, 4)?
+    let ends: Vec<u32> = [count]
+    while ends[ends.len() - 1] < most { let d = ends[ends.len() - 1]; ends.push(std.num.min(d + std.num.max(grain, d / 64 * 8), most)) }
+    let last = ends.len() - 1
+    // in how many rounds a pixel takes part
+    let part: Vec<u8> = Vec.filled(need.len() / 4, 0)
+    let many: Vec<u32> = Vec.filled(last + 1, 0)
+    for k in 0..part.len() {
+        let n = u(need, k * 4)
+        if n <= count { continue }
+        let r: u64 = 1
+        while r < last && ends[r] < n { r += 1 }
+        part[k] = r.to_u8()
+        many[r] += 1
+    }
+    let from: Vec<u32> = Vec.filled(last + 1, 0)
+    let sum: u32 = 0
+    for r in 0..last { from[last - r] = sum; sum += many[last - r] }
+    if sum == 0 { return 0.0 }
+    let list = std.bytes.Bytes.with_capacity(0)
+    let at: Vec<u32> = Vec.filled(sum.to_u64(), 0)
+    let (w, h) = (s.wide.to_u64(), s.high.to_u64())
+    for ty in 0..(h + 7) / 8 { for tx in 0..(w + 7) / 8 { for y in ty * 8..std.num.min(ty * 8 + 8, h) { for x in tx * 8..std.num.min(tx * 8 + 8, w) {
+        let r = part[y * w + x].to_u64()
+        if r > 0 { at[from[r]] = (y * w + x).to_u32(); from[r] += 1 }
+    } } } }
+    for x in at { list.push_u32_le(x) }
+    let _ = vk.Sys.put8(c.list.0.map, std.bytes.Bytes.into_vec(move list), sum.to_u64() * 4)
+    s.d.begin()?
+    s.d.send(c.list.0, 0, c.list.1, 0, sum.to_u64() * 4)
+    s.d.barrier()
+    s.d.finish()?
+    let ms: f64 = 0.0
+    c.extra = 0
+    c.steps = []
+    for r in 1..last + 1 {
+        // the end of the pixels that take part in round r
+        let n = from[r]
+        if n == 0 { break }
+        let t = s.trace_some(p, c.list.1.at, n, ends[r - 1], ends[r] - ends[r - 1], count)?
+        ms += t
+        c.steps.push((n, ends[r] - ends[r - 1], t))
+        c.extra += (n * (ends[r] - ends[r - 1])).to_u64()
+    }
+    ms
+}
+fn Calm.order(c: Calm, mut s: Stage, mut i: u64, p: u64, q: sh.Shot) needs { std.Unsafe, vk.Sys, vk.Call, Lay } {
+    let at = i * 512
+    i += 1
+    let _ = Lay.shots(c.shots.map + at, [q], std.mem.size_of<sh.Shot>())
+    let a = c.shots.at + at
+    s.d.run(c.progs[p], [(a & 0xffffffff).to_u32(), (a >> 32).to_u32()], q.wide, q.high)
+}
+/// After it was traced and the network has made `light` of it, whose brightness it took times `bright`.
+pub fn Calm.keep(mut c: Calm, mut s: Stage, i: u64, count: u32, half: u32, more: bool, light: u64, bright: f32) needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let k = c.slot(i)
+    let r = c.ring[k]
+    let mid = (s.nviews / 2).to_u64()
+    let n = s.star.bodies * 64
+    s.d.begin()?
+    let a = s.d.mark()
+    s.d.send(s.bodies.1, mid * n, r.bodies, 0, n)
+    s.d.send(s.views, mid * 64, r.view, 0, 64)
+    let j: u64 = 0
+    c.order(mut s, mut j, 0, sh.Shot { veils: light, part: c.half.at, dst: r.seen.at, limit: bright, v0: half, need: if more { c.need.at } else { 0 }, ..s.shot_of(0, count) })
+    s.d.barrier()
+    let b = s.d.mark()
+    s.d.finish()?
+    c.ring[k].at = i
+    c.ring[k].bright = bright
+    c.ms[0] = s.d.between(a, b)
+}
+/// Sky and Earth of picture `i`, which is picture `at` of the file, before it is mixed. `count`: ways that were traced, `rounds`: ways for the sky.
+pub fn Calm.sky(mut c: Calm, mut s: Stage, mut fx: Effects, i: u64, at: u64, rounds: u32, count: u32) needs { std.Unsafe, vk.Sys, vk.Call, Lay, Floats } fails { vk.Error } {
+    let k = c.slot(i)
+    let r = c.ring[k]
+    c.ms[2] = fx.far(mut s, at, rounds, count, c.wide, r.air)?
+    let j: u64 = 0
+    s.d.begin()?
+    c.order(mut s, mut j, 4, sh.Shot { sums: c.wide.at, dst: r.far.at, ..s.shot_of(0, count) })
+    s.d.barrier()
+    s.d.finish()?
+    c.ring[k].open = true
+}
+/// Where the mean of sky and Earth of picture `i` is, or 0.
+pub fn Calm.far(c: Calm, i: u64) -> u64 { let r = c.ring[c.slot(i)]; if r.at == i && r.open { c.sky.at } else { 0 } }
+/// The mean of picture `i` with its neighbours, in `c.light`; the stage gets its layers back.
+pub fn Calm.mix(mut c: Calm, mut s: Stage, i: u64) needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let me = c.ring[c.slot(i)]
+    s.layers = c.layers[i % c.layers.len()]
+    let px = s.wide.to_u64() * s.high.to_u64()
+    let q = sh.Shot { wide: s.wide, high: s.high, ..sh.shot() }
+    let there: u32 = 0
+    let n: u64 = 0
+    s.d.begin()?
+    let a = s.d.mark()
+    // what is not there counts as not found
+    s.d.fill(c.found, 0)
+    s.d.barrier()
+    for k in 0..sh.CALM.to_u64() * 2 {
+        let far = k % sh.CALM.to_u64() + 1
+        if k < sh.CALM.to_u64() && i < far { continue }
+        let j = if k < sh.CALM.to_u64() { i - far } else { i + far }
+        let o = c.ring[c.slot(j)]
+        if o.at != j { continue }
+        there |= 1 << k.to_u32()
+        c.order(mut s, mut n, 1, sh.Shot { views: o.view.at, bodies: o.bodies.at, layers: me.spots.at, veils: o.spots.at, sums: me.seen.at, part: o.seen.at, dst: c.found.at + k * px * 8, ..q })
+    }
+    s.d.barrier()
+    c.order(mut s, mut n, 2, sh.Shot { layers: c.found.at, sums: me.seen.at, dst: c.light.at, v1: there, v2: s.wide * s.high, limit: me.bright, jit: c.room, ..q })
+    s.d.barrier()
+    if me.open {
+        s.d.fill(c.found, 0)
+        s.d.barrier()
+        there = 0
+        for k in 0..sh.CALM.to_u64() * 2 {
+            let far = k % sh.CALM.to_u64() + 1
+            if k < sh.CALM.to_u64() && i < far { continue }
+            let j = if k < sh.CALM.to_u64() { i - far } else { i + far }
+            let o = c.ring[c.slot(j)]
+            if o.at != j || !o.open { continue }
+            there |= 1 << k.to_u32()
+            c.order(mut s, mut n, 5, sh.Shot { views: me.view.at, bodies: o.view.at, air: me.air.at, veils: o.air.at, sums: me.far.at, part: o.far.at, dst: c.found.at + k * px * 8, v3: 1, ..q })
+        }
+        s.d.barrier()
+        c.order(mut s, mut n, 2, sh.Shot { layers: c.found.at, sums: me.far.at, dst: c.sky.at, v1: there, v2: s.wide * s.high, limit: 1.0, jit: c.room, v3: 1, ..q })
+        s.d.barrier()
+    }
+    let b = s.d.mark()
+    s.d.finish()?
+    c.ms[1] = s.d.between(a, b)
+}

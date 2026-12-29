@@ -13,7 +13,7 @@ pub fn rigs(a: App) -> [geo.M4; 8] {
     let side = a.mode == SIDE
     let l = if side { 0.0 } else { a.now[0] }
     if side {
-        o[1] = geo.mt(49.0, 9.0, 8.55).mul(geo.rz(62.0))
+        o[1] = geo.mt(49.0, 9.0, 10.5).mul(geo.rz(62.0))
         o[2] = geo.mt(62.0, -27.0, 6.25).mul(geo.rz(14.0))
     } else {
         o[1] = geo.mt(0.0, 0.0, Z_SHIP + l)
@@ -33,6 +33,20 @@ priv fn mat_of(s: codec.Spot) -> geo.M4 {
     let m: [f64; 12] = [0.0; 12]
     for i in 0..12u64 { m[i] = s.m[i].to_f64() }
     geo.M4 { x: geo.v3(m[0], m[1], m[2]), y: geo.v3(m[3], m[4], m[5]), z: geo.v3(m[6], m[7], m[8]), o: geo.v3(m[9], m[10], m[11]) }
+}
+/// Where one place of a mesh stands now: the stage, then its joint, then the place.
+priv fn at_of(a: App, rig: [geo.M4; 8], s: codec.Spot) -> geo.M4 {
+    let k = s.way().to_u64()
+    if a.bent == 0 || k == 0 { return rig[s.rig().to_u64()].mul(mat_of(s)) }
+    rig[s.rig().to_u64()].mul(a.turn[k - 1]).mul(mat_of(s))
+}
+/// Works out the joints for the present positions.
+pub fn bend(mut a: App) {
+    let v: [f64; 5] = [a.now[3], a.now[4], a.now[5], a.now[6], a.now[7]]
+    a.bent = 0
+    for x in v { if x != 0.0 { a.bent = 1 } }
+    if a.bent == 0 { return }
+    for i in 0..a.nway.to_u64() { a.turn[i] = a.way[i].pose(v) }
 }
 /// One run of indices to draw; the key sorts by program, distance of the mesh, mesh and place.
 @derive(Copy)
@@ -54,7 +68,7 @@ priv fn collect(a: App, q: Ask, rig: [geo.M4; 8], mut tris: u32) -> Vec<Item> {
             let s = a.spot[si.to_u64()]
             if s.on & bit == 0 || a.hide[s.layer().to_u64() & 7] == 1 { continue }
             if s.layer() == 6 && a.hide[1] == 1 || s.layer() == 7 && a.hide[0] == 1 { continue }
-            let w = rig[s.rig().to_u64()].mul(mat_of(s))
+            let w = at_of(a, rig, s)
             let pl = planes_in(q.p, w)
             let e = local(w, q.eye)
             let near: f64 = 1.0e9
@@ -131,7 +145,7 @@ priv fn draw(mut a: App, items: [Item], rig: [geo.M4; 8]) needs { Js } {
                 Js.u4(a.prog[prog].l[U_STEP], m.step[0], m.step[1], m.step[2], m.err[if a.small == 1 { 1u64 } else { 0 }])
             }
             Js.u4(a.prog[prog].l[U_ORG], m.org[0], m.org[1], m.org[2], 4.0 * (if set == 0 { s.fa } else { s.fb }))
-            let w = rig[s.rig().to_u64()].mul(mat_of(s))
+            let w = at_of(a, rig, s)
             place(a, prog, w)
             // mirrored copies turn their corners the other way
             let m2 = w.det() < 0.0
@@ -329,7 +343,8 @@ priv fn scene(mut a: App, vp: [f64; 16], eye: geo.V3, px: f64, err: f64, sun: ge
     Js.bind_tex(8, TEX2, a.pic[2].tex)
     Js.bind_tex(9, TEX2, a.pic[3].tex)
     Js.bind_tex(10, TEX2, a.pic[0].tex)
-    let ready = a.bay_step == 7 && !bay
+    // while a new picture of the surroundings is taken the finished one stays, or the engines would reflect the open sky for a moment
+    let ready = a.bay > 0 && a.bay_has == a.bay && !bay
     let expo = exposure(a)
     Js.bind_tex(11, TEXC, if ready { a.bay_tex } else { a.cube })
     let mid = bay_at(a, rig)
@@ -395,7 +410,9 @@ priv fn bays(mut a: App, sun: geo.V3, rig: [geo.M4; 8]) needs { Js } {
     let s = ((11.0 - near) / 5.0).max(0.0).min(1.0) * up
     a.expo = 1.0 + 0.9 * s * s * (3.0 - 2.0 * s)
     if near > 36.0 { which = 0 }
-    let pose = a.mode.to_f64() * 1000.0 + a.now[0]
+    // engines that swing keep the old picture until they stand still again
+    if a.now[6] == a.goal[6] && a.now[7] == a.goal[7] { a.bay_tilt = a.now[6] * 0.0137 + a.now[7] * 0.000731 }
+    let pose = a.mode.to_f64() * 1000.0 + a.now[0] + a.bay_tilt
     if which != a.bay || pose != a.bay_for {
         a.bay = which
         a.bay_for = pose
@@ -460,6 +477,7 @@ priv fn bays(mut a: App, sun: geo.V3, rig: [geo.M4; 8]) needs { Js } {
         Js.on(0x0B71)
     }
     a.bay_step += 1
+    if a.bay_step == 7 { a.bay_has = a.bay }
     Js.bind_fbo(0)
 }
 /// Buffers for the average of many frames at the size of the picture.

@@ -1,0 +1,669 @@
+namespace geo
+
+// Transport stand of the ship, measured on photographs of the roll-outs: a ring on four raked box legs, two cross beams under them,
+// a twelve-sided walkway and a self-propelled transporter in two files. Axes of the ship: +x is the heat shield, z = 0 the lower edge of the skirt.
+
+const ST_X: f64 = 6.53
+const ST_Y: f64 = 7.29
+const ST_TOP: f64 = -1.22
+const ST_BEAM: f64 = -5.55
+const ST_BASE: f64 = -6.90
+const ST_DECK: f64 = -1.07
+/// Top of the handrail: the aft flaps pass over it by a hand's breadth.
+const ST_RAIL: f64 = -0.03
+const ST_RING: f64 = 5.35
+const ST_BOT: f64 = -2.24
+const ST_GROUND: f64 = -8.55
+const SP_TOP: f64 = -6.97
+const SP_Y: f64 = 4.30
+const SP_W: f64 = 1.50
+const SP_LINES: u64 = 16
+const SP_PITCH: f64 = 1.40
+const SP_X0: f64 = -9.75
+
+priv fn st_up() -> V3 { v3(0.0, 0.0, 1.0) }
+priv fn st_mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+const ST_N: u64 = 15
+/// Outline of the walkway: it widens over the four legs and runs out into a front platform. The stairs meet the edge from 3 to 4.
+priv fn st_edge() -> [V2; 15] {
+    [v2(8.85, -1.05), v2(8.85, 0.85), v2(8.45, 0.85), v2(4.72, 4.58), v2(4.13, 5.17), v2(3.95, 6.02), v2(0.0, 6.70), v2(-4.00, 6.08), v2(-5.54, 4.50), v2(-6.57, 0.85), v2(-6.57, -0.85), v2(-5.54, -4.50), v2(-4.00, -6.08), v2(0.0, -6.70), v2(4.00, -6.08)]
+}
+/// Flat plate of thickness t that stands along the azimuth az; the outline is given as distance from the axis and height.
+priv fn st_fin(mut g: Geo, az: f64, p: [V2], t: f64) {
+    let s = cylp(t / 2.0, az + 90.0, 0.0)
+    let n = p.len()
+    let q = ccw(p)
+    let up: Vec<V3> = [cylp(a.x, az, a.y).add(s) for a in q]
+    let dn: Vec<V3> = [cylp(a.x, az, a.y).sub(s) for a in q]
+    g.poly_rev(up)
+    g.poly(dn)
+    for i in 0..n {
+        let a = cylp(q[i].x, az, q[i].y)
+        let b = cylp(q[(i + 1) % n].x, az, q[(i + 1) % n].y)
+        g.poly([a.sub(s), a.add(s), b.add(s), b.sub(s)])
+    }
+}
+
+// ---- legs, beams, ring --------------------------------------------------------
+
+/// Cross-section of the leg in the corner +x +y at a height: a narrow outer face and two sides that open by 30 degrees towards the ring.
+priv fn st_leg_at(z: f64) -> [V2; 4] {
+    let t = clamp01((z - ST_BEAM) / (ST_TOP - ST_BEAM))
+    let sink = if z < ST_BEAM - 0.001 { 0.006 } else { 0.0 }
+    let a = v2(st_mix(ST_X, 5.15, t) - sink, st_mix(ST_Y - 0.66, 3.96, t))
+    let b = v2(st_mix(ST_X - 0.66, 3.53, t), st_mix(ST_Y, 5.53, t) - sink)
+    if z > -2.85 {
+        // the inner end stands upright from here to the ring
+        let q = st_leg_at(-2.85)
+        return [b, a, q[2], q[3]]
+    }
+    let l = if z > ST_BEAM { 3.60 - 0.98 * (-2.85 - z) / 2.70 } else { 2.62 - 1.44 * (ST_BEAM - z) / (ST_BEAM - ST_BASE) }
+    [b, a, v2(a.x - 0.5 * l, a.y - 0.866 * l), v2(b.x - 0.866 * l, b.y - 0.5 * l)]
+}
+priv fn st_leg(mut g: Geo, sx: f64, sy: f64) {
+    let zs: [f64; 5] = [ST_BASE, ST_BEAM - 0.002, ST_BEAM, -2.85, ST_TOP]
+    let rev = sx * sy > 0.0
+    g.m("stand_char")
+    for k in 0..4u64 {
+        let lo = st_leg_at(zs[k])
+        let hi = st_leg_at(zs[k + 1])
+        for i in 0..4u64 {
+            let j = (i + 1) % 4
+            g.poly_if([v3(lo[i].x * sx, lo[i].y * sy, zs[k]), v3(lo[j].x * sx, lo[j].y * sy, zs[k]), v3(hi[j].x * sx, hi[j].y * sy, zs[k + 1]), v3(hi[i].x * sx, hi[i].y * sy, zs[k + 1])], rev)
+        }
+    }
+    let c0: Vec<V3> = [v3(q.x * sx, q.y * sy, ST_BASE) for q in st_leg_at(ST_BASE)]
+    let c1: Vec<V3> = [v3(q.x * sx, q.y * sy, ST_TOP) for q in st_leg_at(ST_TOP)]
+    g.poly_if(c0, !rev)
+    g.poly_if(c1, rev)
+    // frame on the chamfer: x across it, y up along it, z out of it
+    let b = st_leg_at(ST_BEAM)
+    let t = st_leg_at(ST_TOP)
+    let lo = v3((b[0].x + b[1].x) / 2.0 * sx, (b[0].y + b[1].y) / 2.0 * sy, ST_BEAM)
+    let hi = v3((t[0].x + t[1].x) / 2.0 * sx, (t[0].y + t[1].y) / 2.0 * sy, ST_TOP)
+    let up = hi.sub(lo).norm()
+    let ac = v3(b[1].x * sx - b[0].x * sx, b[1].y * sy - b[0].y * sy, 0.0).norm()
+    let m = if ac.cross(up).dot(lo) > 0.0 { basis(ac, up, ac.cross(up), lo) } else { basis(ac.mul(-1.0), up, up.cross(ac), lo) }
+    g.with(m) { h =>
+        // weld line over the base, lugs for the crane near both ends
+        h.box(0.0, 0.0, 0.0, 0.94, 0.03, 0.016)
+        for y in [0.42f64, 4.55] { h.cbox(0.0, y, 0.06, 0.035, 0.30, 0.16, 0.012) }
+    }
+    // foot beside the transporter: it carries the stand once the transporter has lowered it
+    let f = v3((b[0].x + b[1].x) / 2.0 * sx, (b[0].y + b[1].y) / 2.0 * sy, 0.0)
+    let out = v3(-ac.y, ac.x, 0.0)
+    let o = if out.dot(f) > 0.0 { out } else { out.mul(-1.0) }
+    g.with(basis(o, st_up().cross(o), st_up(), f.mad(o, -0.42))) { h =>
+        h.cbox(0.0, 0.0, -7.16, 0.80, 0.86, 0.54, 0.012)
+        h.cbox(0.02, 0.0, -7.46, 0.88, 0.98, 0.07, 0.012)
+        // half-round gusset on the outer side
+        h.with(mt(0.408, 0.0, -7.42).mul(ry(90.0))) { q =>
+            let half: Vec<V2> = [v2(-0.30 * (PI * i.to_f64() / 14.0).sin(), 0.30 * (PI * i.to_f64() / 14.0).cos()) for i in 0..=14u64]
+            q.prism(half, 0.0, 0.03)
+        }
+        for y in [-0.44f64, 0.44] { h.box(0.0, y, -7.34, 0.60, 0.03, 0.18) }
+        // hook on the corner of the base
+        h.cbox(0.47, 0.0, -6.35, 0.10, 0.035, 0.34, 0.012)
+    }
+}
+/// The two cross beams that lie on the transporter, with the seams of the plates over their jacking pockets.
+priv fn st_beams(mut g: Geo) {
+    let w = ST_Y - 0.66
+    for s in [-1.0f64, 1.0] {
+        g.m("stand_char")
+        g.box(s * (ST_X - 0.50), 0.0, (ST_BEAM + ST_BASE) / 2.0, 1.0, 2.0 * w, ST_BEAM - ST_BASE)
+        // rim along the upper edge
+        g.box(s * (ST_X - 0.50), 0.0, ST_BEAM + 0.008, 1.03, 2.0 * w, 0.016)
+        // weld seams of the front plate
+        for y in [-3.82f64, -0.60, 0.60, 3.82] { g.box(s * ST_X, y, (ST_BEAM + ST_BASE) / 2.0, 0.012, 0.022, ST_BEAM - ST_BASE - 0.03) }
+        for y in [-2.53f64, 2.53] {
+            // lugs for the lashing chains
+            g.cbox(s * (ST_X - 0.32), y, ST_BEAM + 0.10, 0.20, 0.04, 0.20, 0.015)
+            g.with(mt(s * (ST_X - 0.32), y, ST_BEAM + 0.17).mul(rx(90.0))) { h => h.torus(0.065, 0.022, 0.0, 14, 7) }
+        }
+    }
+}
+/// Ring under the walkway, the lower ring on it and the cone of gussets below the skirt.
+priv fn st_ring(mut g: Geo) {
+    g.m("stand_char")
+    let r = ST_RING
+    g.revolve([v2(4.72, ST_TOP), v2(r, ST_TOP), v2(r, ST_BOT), v2(r + 0.07, ST_BOT), v2(r + 0.07, ST_BOT - 0.045), v2(4.62, ST_BOT - 0.045), v2(4.62, ST_BOT), v2(4.72, ST_BOT), v2(4.72, ST_TOP)], 160)
+    for i in 0..12u64 { g.with(rz(30.0 * i.to_f64() + 9.0)) { h => h.box(r + 0.004, 0.0, (ST_TOP + ST_BOT) / 2.0, 0.016, 0.028, ST_TOP - ST_BOT - 0.01) } }
+    // upper ring, stands on the walkway level
+    g.revolve([v2(4.30, -0.46), v2(5.40, -0.46), v2(5.45, -0.50), v2(5.45, -0.60), v2(5.41, -0.62), v2(5.41, -0.84), v2(5.47, -0.85), v2(5.47, -0.90), v2(5.41, -0.91), v2(5.41, ST_TOP), v2(4.30, ST_TOP), v2(4.30, -0.46)], 160)
+    g.revolve([v2(4.36, -0.02), v2(4.60, -0.02), v2(4.60, -0.06), v2(4.54, -0.08), v2(4.54, -0.46), v2(4.36, -0.46), v2(4.36, -0.02)], 160)
+    g.m("steel_cast")
+    g.revolve([v2(4.56, 0.0), v2(4.56, -0.022), v2(4.40, -0.022), v2(4.40, 0.0)], 160)
+    g.m("stand_char")
+    for i in 0..60u64 { st_fin(mut g, 6.0 * i.to_f64() + 3.0, [v2(4.53, -0.07), v2(4.53, -0.462), v2(5.22, -0.462), v2(5.22, -0.43)], 0.025) }
+    g.m("steel_cast")
+    for i in 0..120u64 { g.bolt(cylp(5.32, 3.0 * i.to_f64(), -0.462), st_up(), 0.020, 0.022, 6) }
+}
+/// Six hold-down clamps on the ring.
+priv fn st_clamps(mut g: Geo) {
+    for a in [36.0f64, 90.0, 144.0, 216.0, 270.0, 324.0] {
+        let low = a == 90.0 || a == 270.0
+        let top = if low { -0.03 } else { 0.13 }
+        g.with(rz(a)) { h =>
+            h.m("mount_panel")
+            h.cbox(4.95, 0.0, -0.325, 0.62, 0.94, 0.27, 0.05)
+            h.m("steel_cast")
+            h.cbox(4.82, 0.0, (top - 0.20) / 2.0, 0.34, 0.46, top + 0.20, 0.012)
+            h.cbox(4.90, 0.0, -0.165, 0.46, 0.74, 0.05, 0.010)
+            for i in 0..5u64 {
+                let y = -0.16 + 0.08 * i.to_f64()
+                h.cyl(v3(4.99, y, top - 0.05), v3(5.02, y, top - 0.05), 0.018, 0.016, 6)
+                h.cyl(v3(5.05, y * 1.6, -0.14), v3(5.05, y * 1.6, -0.11), 0.022, 0.020, 6)
+            }
+            h.m("stand_char")
+            for s in [-1.0f64, 1.0] {
+                let q: [V2; 4] = [v2(s * 0.50, -0.46), v2(s * 0.78, -0.46), v2(s * 0.60, -0.10), v2(s * 0.50, -0.10)]
+                for x in [4.75f64, 5.05] {
+                    let f0: Vec<V3> = [v3(x, p.x, p.y) for p in q]
+                    let f1: Vec<V3> = [v3(x - 0.03, p.x, p.y) for p in q]
+                    h.poly_if(f0, s < 0.0)
+                    h.poly_if(f1, s > 0.0)
+                    h.beam(v3(x - 0.015, q[1].x, q[1].y), v3(x - 0.015, q[2].x, q[2].y), 0.03, 0.02, v3(1.0, 0.0, 0.0))
+                    h.beam(v3(x - 0.015, q[2].x, q[2].y), v3(x - 0.015, q[3].x, q[3].y), 0.03, 0.02, v3(1.0, 0.0, 0.0))
+                }
+            }
+        }
+    }
+}
+
+// ---- walkway ------------------------------------------------------------------
+
+/// Distance from the axis to the edge of the walkway in a direction.
+priv fn st_reach(az: f64) -> f64 {
+    let d = cylp(1.0, az, 0.0)
+    let e = st_edge()
+    let far = 0.0
+    for i in 0..ST_N {
+        let a = e[i]
+        let b = e[(i + 1) % ST_N]
+        let w = v2(b.x - a.x, b.y - a.y)
+        let k = d.x * w.y - d.y * w.x
+        if k.abs() < 0.000001 { continue }
+        let t = (a.x * w.y - a.y * w.x) / k
+        let u = (a.x * d.y - a.y * d.x) / k
+        if t > 0.0 && u > -0.000001 && u < 1.000001 { far = far.max(t) }
+    }
+    far
+}
+priv fn st_walkway(mut g: Geo) {
+    let e = st_edge()
+    let az: Vec<f64> = [i.to_f64() * 6.0 + 3.0 for i in 0..60u64]
+    for p in e {
+        let a = p.y.atan2(p.x) / D2R
+        az.push(if a < 0.0 { a + 360.0 } else { a })
+    }
+    az.sort()
+    let outer: Vec<V2> = [v2(st_reach(a) * (a * D2R).cos(), st_reach(a) * (a * D2R).sin()) for a in az]
+    let inner: Vec<V2> = [v2(5.40 * (a * D2R).cos(), 5.40 * (a * D2R).sin()) for a in az]
+    g.m("duct_dark")
+    g.plate_hole(outer, inner, ST_DECK - 0.03, ST_DECK)
+    // channel round the edge
+    g.m("stand_char")
+    for i in 0..ST_N {
+        let a = v3(e[i].x, e[i].y, ST_DECK - 0.075)
+        let b = v3(e[(i + 1) % ST_N].x, e[(i + 1) % ST_N].y, ST_DECK - 0.075)
+        g.beam(a, b, 0.21, 0.07, st_up(), 0.030)
+    }
+    // brackets from the ring to the edge, and a bearer half-way out
+    for i in 0..24u64 {
+        let a = 15.0 * i.to_f64()
+        let r = st_reach(a) - 0.03
+        if r > 7.3 { continue }
+        st_fin(mut g, a, [v2(ST_RING, ST_DECK - 0.03), v2(r, ST_DECK - 0.03), v2(r, ST_DECK - 0.17), v2(ST_RING, ST_DECK - 0.46)], 0.016)
+        g.beam(cylp(ST_RING, a, ST_DECK - 0.46), cylp(r, a, ST_DECK - 0.17), 0.012, 0.12, cylp(1.0, a + 90.0, 0.0).cross(cylp(r - ST_RING, a, 0.29)).norm())
+    }
+    g.torus(6.02, 0.035, ST_DECK - 0.07, 72, 6)
+    // deep frame below the front platform
+    g.box(7.40, -0.10, ST_DECK - 0.36, 2.86, 1.86, 0.62)
+    g.m("stand_drum")
+    for x in [6.55f64, 7.75] { for y in [-1.04f64, 0.84] { g.box(x, y, ST_DECK - 0.36, 0.06, 0.03, 0.60) } }
+}
+/// One bay of black square handrail with its two end posts.
+priv fn st_bay(mut g: Geo, a: V3, b: V3) {
+    let l = a.dist(b)
+    let d = b.sub(a).norm()
+    let n = jround(l / 1.75).max(1.0)
+    let p = a.mad(d, 0.06)
+    let q = b.mad(d, -0.06)
+    let top = ST_RAIL - 0.025 - a.z
+    let zz = st_up()
+    g.beam(p.mad(zz, top), q.mad(zz, top), 0.05, 0.05, zz, 0.025)
+    g.beam(p.mad(zz, top * 0.52), q.mad(zz, top * 0.52), 0.036, 0.036, zz)
+    for i in 0..=n.to_u64() {
+        let c = p.lerp(q, i.to_f64() / n)
+        g.beam(c.mad(zz, -0.16), c.mad(zz, top), 0.05, 0.05, d)
+    }
+    g.beam(a.mad(zz, 0.05), b.mad(zz, 0.05), 0.10, 0.012, zz)
+}
+/// Yellow swing gate between two posts.
+priv fn st_gate(mut g: Geo, a: V3, b: V3) {
+    let d = b.sub(a).norm()
+    let zz = st_up()
+    let p = a.mad(d, 0.07)
+    let q = b.mad(d, -0.05)
+    let hi = ST_RAIL - 0.03 - a.z
+    let lo = hi - 0.52
+    g.m("stair_black")
+    for c in [a, b] { g.beam(c.mad(zz, -0.16), c.mad(zz, ST_RAIL - a.z), 0.06, 0.06, d) }
+    g.m("rail_yellow")
+    g.pipe([p.mad(zz, hi), q.mad(zz, hi), q.mad(zz, lo), p.mad(zz, lo)], 0.026, 0.09, 8)
+    g.beam(p.mad(zz, lo - 0.03), p.mad(zz, hi + 0.03), 0.05, 0.05, d)
+    g.m("steel_cast")
+    for z in [lo + 0.05, hi - 0.05] { g.cbox(p.x - d.x * 0.03, p.y - d.y * 0.03, p.z + z, 0.09, 0.09, 0.07, 0.01) }
+}
+priv fn st_rails(mut g: Geo) {
+    let e = st_edge()
+    let z = ST_DECK
+    for i in 0..ST_N {
+        let a = v3(e[i].x, e[i].y, z)
+        let b = v3(e[(i + 1) % ST_N].x, e[(i + 1) % ST_N].y, z)
+        let d = b.sub(a).norm()
+        if i == 3 {
+            // head of the stairs; both gates are folded back against the handrail
+            st_gate(mut g, a.add(v3(0.0, -0.12, 0.0)), v3(5.20, 3.98, z))
+            st_gate(mut g, b.add(v3(-0.10, 0.06, 0.0)), v3(3.86, 5.90, z))
+        } else if i == 8 {
+            g.m("stair_black")
+            st_bay(mut g, a, a.mad(d, 2.58))
+            st_bay(mut g, a.mad(d, 3.50), b)
+            st_gate(mut g, a.mad(d, 2.58), a.mad(d, 3.50))
+        } else {
+            g.m("stair_black")
+            st_bay(mut g, a, b)
+        }
+    }
+}
+/// Stairs with pale treads between black stringers; both handrails end in an upright.
+priv fn st_stairs(mut g: Geo, p0: V3, p1: V3, w: f64) {
+    let zz = st_up()
+    let d = v3(p1.x - p0.x, p1.y - p0.y, 0.0).norm()
+    let s = v3(-d.y, d.x, 0.0)
+    let n = jround((p1.z - p0.z).abs() / 0.225)
+    g.m("stair_black")
+    for k in [-1.0f64, 1.0] {
+        let a = p0.mad(s, k * w / 2.0)
+        let b = p1.mad(s, k * w / 2.0)
+        g.beam(a, b, 0.22, 0.03, zz, 0.04)
+        for h in [0.98f64, 0.52] { g.cyl(a.mad(zz, h), b.mad(zz, h), 0.022, 0.022, 7) }
+        for j in 0..=3u64 {
+            let q = a.lerp(b, j.to_f64() / 3.0)
+            g.cyl(q, q.mad(zz, 0.98), 0.022, 0.022, 7)
+        }
+    }
+    g.m("stair_grey")
+    for i in 0..n.to_u64() {
+        g.with(basis(d, s, zz, p0.lerp(p1, (i.to_f64() + 0.5) / n))) { b => b.box(0.0, 0.0, 0.0, 0.24, w - 0.04, 0.035) }
+    }
+}
+/// Outer stairs down the narrow face of the leg: the posts of both handrails stand square to the slope.
+priv fn st_stairs_out(mut g: Geo, p0: V3, p1: V3, w: f64) {
+    let zz = st_up()
+    let d = v3(p1.x - p0.x, p1.y - p0.y, 0.0).norm()
+    let s = v3(-d.y, d.x, 0.0)
+    let u = p1.sub(p0).norm()
+    let o = s.cross(u).norm()
+    let off = if o.z > 0.0 { o } else { o.mul(-1.0) }
+    let fall = p0.z - p1.z
+    let end = p0.lerp(p1, 1.03)
+    let head = p0.lerp(p1, -(ST_DECK - 0.02 - p0.z) / fall)
+    for k in [-1.0f64, 1.0] {
+        let q = s.mul(k * w / 2.0)
+        g.m("stair_black")
+        g.beam(head.add(q), end.add(q), 0.20, 0.035, off, 0.045)
+        g.box((end.x + p1.x) / 2.0 + q.x, (end.y + p1.y) / 2.0 + q.y, (end.z + ST_BEAM) / 2.0, 0.05, 0.05, end.z - ST_BEAM)
+        let r0 = p0.lerp(p1, -0.21).add(q).mad(off, 0.80)
+        let r1 = p0.lerp(p1, 0.795).add(q).mad(off, 0.80)
+        let foot = v3(r1.x, r1.y, p1.z + 0.02)
+        let tie = p1.add(q)
+        g.pipe([v3(r0.x - d.x * 0.32, r0.y - d.y * 0.32, r0.z), r0, r1, foot, tie], 0.024, 0.10, 8)
+        for t in [0.05f64, 0.30, 0.55] {
+            let c = p0.lerp(p1, t).add(q)
+            g.cyl(c, c.mad(off, 0.80), 0.020, 0.020, 7)
+        }
+    }
+    g.m("stair_grey")
+    for i in 0..16u64 {
+        g.with(basis(d, s, zz, p0.lerp(p1, i.to_f64() / 15.0))) { b =>
+            b.box(0.0, 0.0, -0.012, 0.25, w - 0.05, 0.024)
+            b.box(0.118, 0.0, -0.030, 0.014, w - 0.05, 0.060)
+        }
+    }
+}
+priv fn st_access(mut g: Geo) {
+    st_stairs_out(mut g, v3(4.42, 5.02, -1.34), v3(6.20, 6.83, -5.18), 0.80)
+    // below the ring: from the transporter up to a landing that hangs on the leg
+    let a = v3(0.76, 3.18, -2.76)
+    let d = v3(0.8783, -0.4781, 0.0)
+    g.with(basis(d, st_up().cross(d), st_up(), a)) { h =>
+        h.m("grating")
+        h.box(0.58, 0.0, -0.015, 1.16, 0.84, 0.03)
+        h.m("stair_black")
+        for y in [-0.42f64, 0.42] { h.box(0.58, y, -0.06, 1.16, 0.04, 0.14) }
+        h.box(1.16, 0.0, -0.06, 0.04, 0.84, 0.14)
+        for x in [0.24f64, 0.98] { h.beam(v3(x, 0.40, -0.08), v3(x + 0.30, 1.42, -0.08), 0.12, 0.06, st_up()) }
+    }
+    st_stairs(mut g, a, v3(-2.12, 4.74, SP_TOP + 0.05), 0.76)
+}
+
+// ---- equipment ----------------------------------------------------------------
+
+/// Shelter with the pump skid on the front platform.
+priv fn st_shelter(mut g: Geo) {
+    let z = ST_DECK
+    g.m("clamp_grey")
+    for x in [6.86f64, 8.62] { for y in [-1.00f64, 0.80] { g.box(x, y, z + (if x > 8.0 { 0.87 } else { 0.95 }), 0.07, 0.07, if x > 8.0 { 1.74 } else { 1.90 }) } }
+    g.with(mt(7.74, -0.10, z + 1.86).mul(ry(5.0))) { h =>
+        h.m("clamp_grey")
+        h.cbox(0.0, 0.0, 0.0, 2.10, 2.10, 0.05, 0.01)
+        for y in [-0.98f64, 0.98] { h.box(0.0, y, -0.06, 2.06, 0.05, 0.08) }
+    }
+    // skid with pockets for a fork lift
+    g.m("clamp_grey")
+    g.cbox(7.74, -0.10, z + 0.13, 1.66, 1.74, 0.24, 0.02)
+    g.m("dark_hole")
+    for y in [-0.55f64, 0.35] { g.box(8.572, y, z + 0.13, 0.006, 0.26, 0.09) }
+    g.m("sat_dark")
+    g.cbox(7.92, -0.52, z + 0.52, 0.86, 0.62, 0.42, 0.04)
+    g.m("sat_dark")
+    g.cyl(v3(7.45, 0.32, z + 0.52), v3(8.30, 0.32, z + 0.52), 0.20, 0.20, 22)
+    g.m("steel_cast")
+    g.cyl(v3(8.30, 0.32, z + 0.52), v3(8.42, 0.32, z + 0.52), 0.13, 0.13, 18)
+    g.cyl(v3(8.10, -0.45, z + 0.72), v3(8.10, -0.45, z + 1.18), 0.085, 0.085, 16)
+    g.cyl(v3(8.10, -0.20, z + 0.72), v3(8.10, -0.20, z + 1.02), 0.060, 0.060, 14)
+    g.with(mt(8.10, -0.45, z + 1.22)) { h => h.torus(0.10, 0.012, 0.0, 18, 6) }
+    g.m("body_grey")
+    g.cbox(7.18, 0.18, z + 0.86, 0.34, 0.92, 1.20, 0.02)
+    g.m("dark_panel")
+    g.box(7.354, 0.30, z + 1.12, 0.008, 0.42, 0.34)
+    g.m("hose_black")
+    g.pipe([v3(8.10, -0.45, z + 0.95), v3(8.40, -0.45, z + 0.95), v3(8.45, 0.05, z + 0.55), v3(8.38, 0.32, z + 0.52)], 0.030, 0.16, 8)
+    g.pipe([v3(7.60, -0.52, z + 0.72), v3(7.55, -0.30, z + 1.05), v3(7.38, 0.0, z + 0.80)], 0.022, 0.14, 8)
+    // two lines run from the skid down to the ring
+    g.m("rail_grey")
+    for k in 0..2u64 {
+        let y = -1.34 - 0.16 * k.to_f64()
+        g.pipe([v3(8.20 - 0.2 * k.to_f64(), -1.0, z + 0.34), v3(8.20 - 0.2 * k.to_f64(), y, z + 0.34), v3(8.20 - 0.2 * k.to_f64(), y, -2.62 - 0.12 * k.to_f64()), v3(4.95, y, -2.62 - 0.12 * k.to_f64())], 0.042, 0.16, 10)
+    }
+    // small tank on three legs
+    g.m("cabinet_grey")
+    g.cyl(v3(7.35, 1.40, z + 0.78), v3(7.35, 1.40, z + 1.22), 0.21, 0.21, 24)
+    g.sphere(7.35, 1.40, z + 1.22, 0.21, 20, 8, 0.4)
+    for i in 0..3u64 {
+        let p = cylp(0.19, 120.0 * i.to_f64() + 20.0, 0.0)
+        g.cyl(v3(7.35 + p.x, 1.40 + p.y, z), v3(7.35 + p.x, 1.40 + p.y, z + 0.84), 0.018, 0.018, 6)
+    }
+}
+/// Switch cabinets on posts at the front edge and one at the back, with their conduits.
+priv fn st_cabinets(mut g: Geo) {
+    let z = ST_DECK
+    g.with(rz(45.0)) { h =>
+        // y runs along the edge, x outwards; the edge lies at 6.57
+        for c in [v3(-2.70, 0.80, 0.97), v3(-3.86, 0.78, 0.90)] {
+            h.m("stair_black")
+            for s in [-1.0f64, 1.0] { h.box(6.70, c.x + s * (c.y / 2.0 + 0.06), (z - 0.2 + 1.10) / 2.0, 0.09, 0.09, 1.10 - z + 0.2) }
+        }
+        h.m("tank_cream")
+        h.cbox(6.83, -2.70, 0.33, 0.36, 0.78, 1.28, 0.02)
+        h.m("body_silver")
+        h.cbox(6.76, -3.86, 0.61, 0.20, 0.66, 0.86, 0.015)
+        h.m("dark_panel")
+        h.box(6.864, -3.86, 0.61, 0.006, 0.58, 0.78)
+        h.m("gse_steel")
+        for k in 0..3u64 {
+            let y = -2.84 + 0.17 * k.to_f64()
+            h.cyl(v3(6.73, y, -0.30), v3(6.73, y, -2.50), 0.048, 0.048, 12)
+            h.cyl(v3(6.73, y, -2.50), v3(6.73, y, -2.76), 0.070, 0.070, 12)
+        }
+        // from their feet in to the ring
+        h.pipe([v3(6.73, -2.84, -2.72), v3(6.10, -2.84, -2.84), v3(4.36, -3.06, -2.84)], 0.040, 0.2, 10)
+        h.m("pipe_white")
+        h.pipe([v3(6.80, -3.80, 0.16), v3(7.04, -3.80, 0.05), v3(7.04, -3.80, -1.52)], 0.045, 0.12, 10)
+    }
+    // back: a box on the handrail over the leg on the -x -y side; its conduits run down the chamfer to the base
+    g.with(rz(225.0)) { h =>
+        h.m("cabinet_grey")
+        h.cbox(7.36, 1.12, 0.45, 0.30, 0.58, 0.70, 0.02)
+        h.m("stair_black")
+        for y in [0.80f64, 1.44] { h.box(7.17, y, -0.10, 0.08, 0.08, 2.10) }
+    }
+    let b = st_leg_at(ST_BEAM)
+    let t = st_leg_at(ST_TOP)
+    g.m("gse_steel")
+    for k in 0..4u64 {
+        let u = 0.52 + 0.13 * k.to_f64()
+        let n = 0.58 + 0.065 * k.to_f64()
+        let top = v3(-st_mix(t[1].x, t[0].x, n) - 0.22, -st_mix(t[1].y, t[0].y, n) - 0.22, ST_TOP - 0.26)
+        let low = v3(-st_mix(b[1].x, b[0].x, u) - 0.052, -st_mix(b[1].y, b[0].y, u) - 0.052, ST_BEAM)
+        let foot = v3(low.x, low.y, -6.10)
+        if k == 3 {
+            // this one climbs to the box
+            let head = cylp(7.42, 225.0 + 8.0, 0.12)
+            g.pipe([head, v3(head.x, head.y, ST_DECK - 0.20), top, low, foot], 0.040, 0.22, 10)
+        } else {
+            // these three turn along the edge of the walkway and meet in its pale conduit
+            let z = -1.24 - 0.09 * k.to_f64()
+            let r = 1.0 + 0.012 * k.to_f64()
+            let q = low.lerp(top, (-1.72 - low.z) / (top.z - low.z))
+            g.pipe([v3(-3.30, -6.30, z), v3(-4.04 * r, -6.18 * r, z), v3(q.x, q.y, z), q, low, foot], 0.040, 0.14, 10)
+        }
+    }
+    for k in 0..2u64 {
+        let c = cylp(7.42, 225.0 + 9.2 + 1.2 * k.to_f64(), 0.0)
+        g.cyl(v3(c.x, c.y, 0.12), v3(c.x, c.y, -1.18), 0.036, 0.036, 10)
+        g.cyl(v3(c.x, c.y, -1.12), v3(c.x, c.y, -1.40), 0.055, 0.055, 10)
+    }
+    g.cbox(-3.26, -6.30, -1.32, 0.16, 0.12, 0.34, 0.012)
+    g.with(rz(225.0)) { h =>
+        h.m("cabinet_grey")
+        for y in [-0.23f64, 0.23] { h.cbox(9.38, y + 0.62, -6.24, 0.18, 0.40, 0.36, 0.015) }
+        h.m("gse_steel")
+        for zz in [-2.6f64, -4.3] { h.box(6.43 + (ST_TOP - zz) * 0.664 + 0.10, 0.64, zz, 0.03, 0.60, 0.045) }
+    }
+}
+/// Pipes round the walkway and under the ring.
+priv fn st_pipes(mut g: Geo) {
+    // pale conduit along the outside of the walkway, round the front
+    let e = st_edge()
+    let way: Vec<V3> = []
+    for i in [12u64, 13, 14, 0, 1, 2] {
+        let p = e[i]
+        let k = 1.0 + 0.10 / hyp(p.x, p.y)
+        way.push(v3(p.x * k, p.y * k, -1.30))
+    }
+    way.push(v3(6.12, 3.32, -1.30))
+    g.m("pipe_white")
+    g.pipe(way, 0.045, 0.20, 10)
+    // white pipe bows inside the handrail beside the flap
+    let p0 = v3(e[5].x, e[5].y, 0.0)
+    let p1 = v3(e[6].x, e[6].y, 0.0)
+    let pd = p1.sub(p0).norm()
+    let pl = p0.dist(p1)
+    let pn = v3(pd.y, -pd.x, 0.0)
+    let at = p0.mad(if pn.dot(p0) > 0.0 { pn.mul(-1.0) } else { pn }, 0.07)
+    g.m("pipe_white")
+    g.pipe([at.mad(pd, 0.08).add(v3(0.0, 0.0, -0.56)), at.mad(pd, 0.08).add(v3(0.0, 0.0, -0.13)), at.mad(pd, pl - 0.08).add(v3(0.0, 0.0, -0.13)), at.mad(pd, pl - 0.08).add(v3(0.0, 0.0, -0.56))], 0.038, 0.16, 10)
+    g.cyl(at.mad(pd, pl * 0.54).add(v3(0.0, 0.0, -0.13)), at.mad(pd, pl * 0.54).add(v3(0.0, 0.0, -0.56)), 0.038, 0.038, 10)
+    // rail that hangs below the ring between the legs
+    for a in [0.0f64, 87.0, 185.5] {
+        let w = if a == 0.0 || a == 185.5 { 20.5 } else { 14.5 }
+        let r = 4.80
+        let hz = if a == 185.5 { -3.02 } else { if a == 87.0 { -2.72 } else { -2.84 } }
+        let arc: Vec<V3> = [cylp(r, a - w + 2.0 * w * i.to_f64() / 8.0, hz) for i in 0..=8u64]
+        g.m("gse_steel")
+        g.tube(arc, 0.040, 10)
+        for i in [1u64, 4, 7] {
+            let p = arc[i]
+            g.cyl(p, v3(p.x, p.y, ST_BOT - 0.04), 0.022, 0.022, 7)
+            g.cyl(v3(p.x, p.y, hz - 0.09), v3(p.x, p.y, hz + 0.09), 0.062, 0.062, 12)
+        }
+    }
+    // upright tube that comes out of the sloping inner face of the legs on the -y side
+    g.m("duct_dark")
+    for x in [-3.30f64, 3.30] { g.cyl(v3(x, -2.80, ST_BOT), v3(x, -2.80, -3.34), 0.21, 0.21, 28) }
+    // dark red hoists of the engine bay, against the ring
+    for a in [86.0f64, 180.0] {
+        g.with(rz(a)) { h =>
+            h.m("seam_red")
+            h.cyl(v3(4.52, -0.62, -2.44), v3(4.52, 0.62, -2.44), 0.115, 0.115, 16)
+            h.m("steel_cast")
+            h.cyl(v3(4.52, 0.62, -2.44), v3(4.52, 0.74, -2.44), 0.075, 0.075, 12)
+        }
+    }
+}
+
+// ---- transporter --------------------------------------------------------------
+
+/// Tyre with its rim; w is the side that shows.
+priv fn sp_wheel(mut g: Geo, x: f64, y: f64, w: f64, shown: bool) {
+    g.with(mt(x, y, ST_GROUND + 0.42).mul(rx(-90.0))) { q =>
+        q.m("rubber")
+        q.revolve([v2(0.22, -0.12), v2(0.33, -0.15), v2(0.395, -0.135), v2(0.42, -0.095), v2(0.42, 0.095), v2(0.395, 0.135), v2(0.33, 0.15), v2(0.22, 0.12)], 26)
+        if shown {
+            // lugs of the tread
+            for i in 0..24u64 { q.with(rz(15.0 * i.to_f64())) { t => t.box(0.415, 0.0, w * 0.085, 0.036, 0.055, 0.12) } }
+        }
+        q.m("clamp_grey")
+        q.revolve([v2(0.25, w * 0.115), v2(0.215, w * 0.135), v2(0.185, w * 0.05), v2(0.115, w * 0.05), v2(0.10, w * 0.15), v2(0.0, w * 0.15)], 22, Rev { flip: w < 0.0 })
+        if shown {
+            q.m("steel_cast")
+            for b in 0..8u64 {
+                let c = cylp(0.15, 45.0 * b.to_f64(), 0.0)
+                q.cyl(v3(c.x, c.y, w * 0.05), v3(c.x, c.y, w * 0.08), 0.014, 0.012, 5)
+            }
+        }
+    }
+}
+/// One file: deck, side panels, sixteen axle lines, coupling at the back and the power pack in front.
+priv fn sp_file(mut g: Geo, y0: f64) {
+    let len = SP_LINES.to_f64() * SP_PITCH + 0.10
+    let xm = SP_X0 + len / 2.0
+    let near = if y0 > 0.0 { 1.0 } else { -1.0 }
+    g.m("spmt_grey")
+    g.box(xm, y0, SP_TOP - 0.02, len, 2.0 * SP_W - 0.10, 0.04)
+    g.box(xm, y0, SP_TOP - 0.30, len - 0.1, 1.0, 0.52)
+    for i in 0..=SP_LINES { g.box(SP_X0 + 0.05 + i.to_f64() * SP_PITCH, y0, SP_TOP - 0.20, 0.12, 2.0 * SP_W - 0.12, 0.32) }
+    let cell = len / 8.0
+    for s in [-1.0f64, 1.0] {
+        let y = y0 + s * (SP_W - 0.04)
+        for i in 0..8u64 {
+            let x = SP_X0 + (i.to_f64() + 0.5) * cell
+            g.m("spmt_grey")
+            g.cbox(x, y, SP_TOP - 0.215, cell - 0.03, 0.08, 0.43, 0.012)
+            if s == near {
+                g.m("stencil")
+                text(mut g, "SPACEX", 0.13, Txt { w: 1.1 }) { a, b => v3(x - near * a - 0.35, y + s * 0.0412, SP_TOP - 0.29 + b) }
+                g.m("dark_hole")
+                for d in [-1.22f64, -0.92, 0.62, 0.92, 1.22] { g.cyl(v3(x + d, y + s * 0.038, SP_TOP - 0.10), v3(x + d, y + s * 0.0415, SP_TOP - 0.10), 0.020, 0.020, 8) }
+            }
+            g.m("stand_orange")
+            g.cbox(x + 0.45, y + s * 0.045, SP_TOP - 0.40, 0.12, 0.03, 0.05, 0.006)
+        }
+        // pale brackets that hang from the side frame
+        g.m("hood_tan")
+        for i in 0..SP_LINES {
+            if i % 4 == 3 { continue }
+            let x = SP_X0 + 0.05 + (i.to_f64() + 1.0) * SP_PITCH
+            let z = SP_TOP - 0.43
+            let p: [V3; 4] = [v3(x - 0.18, y + s * 0.02, z), v3(x + 0.18, y + s * 0.02, z), v3(x + 0.10, y + s * 0.02, z - 0.40), v3(x - 0.10, y + s * 0.02, z - 0.40)]
+            g.poly_if(p, s > 0.0)
+            let back: Vec<V3> = [v3(q.x, q.y - s * 0.03, q.z) for q in p]
+            g.poly_if(back, s < 0.0)
+        }
+        g.m("hose_black")
+        g.tube([v3(SP_X0 + 0.1, y - s * 0.16, SP_TOP - 0.50), v3(SP_X0 + len - 0.1, y - s * 0.16, SP_TOP - 0.50)], 0.03, 6)
+    }
+    for i in 0..SP_LINES {
+        let x = SP_X0 + 0.05 + (i.to_f64() + 0.5) * SP_PITCH
+        for t in [-1.0f64, 1.0] {
+            let y = y0 + t * 0.95
+            let z = ST_GROUND
+            g.m("spmt_grey")
+            g.cyl(v3(x, y, SP_TOP - 0.34), v3(x, y, SP_TOP - 0.52), 0.30, 0.27, 18)
+            g.beam(v3(x - 0.04, y, SP_TOP - 0.46), v3(x + 0.36, y, z + 0.66), 0.20, 0.17, v3(0.0, 1.0, 0.0))
+            g.beam(v3(x + 0.36, y, z + 0.66), v3(x, y, z + 0.42), 0.18, 0.15, v3(0.0, 1.0, 0.0))
+            g.cyl(v3(x - 0.18, y, SP_TOP - 0.50), v3(x - 0.10, y, z + 0.74), 0.062, 0.062, 10)
+            g.m("steel_bright")
+            g.cyl(v3(x - 0.10, y, z + 0.76), v3(x - 0.05, y, z + 0.50), 0.038, 0.038, 9)
+            g.m("spmt_grey")
+            g.cyl(v3(x, y - 0.44, z + 0.42), v3(x, y + 0.44, z + 0.42), 0.085, 0.085, 10)
+            for w in [-1.0f64, 1.0] { sp_wheel(mut g, x, y + w * 0.35, w, w == t && t == near) }
+        }
+    }
+    // coupling plate at the back with three lugs and their pin
+    let xb = SP_X0 - 0.06
+    g.m("spmt_grey")
+    g.with(mt(xb, y0, SP_TOP).mul(basis(v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(-1.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)))) { h =>
+        h.prism([v2(-1.30, -0.04), v2(-1.30, -0.30), v2(-0.52, -0.74), v2(0.52, -0.74), v2(1.30, -0.30), v2(1.30, -0.04)], 0.0, 0.07)
+        h.m("stencil")
+        h.cyl(v3(0.0, -0.42, 0.070), v3(0.0, -0.42, 0.073), 0.085, 0.085, 20)
+        h.m("spmt_grey")
+        for x in [-0.30f64, -0.12, 0.06] { h.with(mt(x, -0.88, 0.16).mul(ry(90.0))) { q => q.cyl(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.05), 0.20, 0.20, 18) } }
+        h.m("clamp_dark")
+        h.cyl(v3(-0.40, -0.92, 0.18), v3(0.72, -0.92, 0.18), 0.085, 0.085, 16)
+        h.m("light_glass")
+        for x in [-1.12f64, 1.12] { for z in [-0.12f64, -0.24] { h.cyl(v3(x, z, 0.07), v3(x, z, 0.09), 0.034, 0.034, 12) } }
+        h.m("red_cap")
+        for x in [-0.96f64, 0.96] { h.cyl(v3(x, -0.12, 0.07), v3(x, -0.12, 0.09), 0.034, 0.034, 12) }
+    }
+    // power pack
+    let xp = SP_X0 + len + 0.35
+    g.m("spmt_grey")
+    g.box(xp - 0.10, y0, SP_TOP - 0.40, 0.70, 1.1, 0.24)
+    g.cbox(xp + 2.05, y0, SP_TOP - 0.36, 4.0, 2.60, 0.80, 0.04)
+    g.m("cabinet_grey")
+    for s in [-1.0f64, 1.0] { g.cbox(xp + 2.05, y0 + s * 1.31, SP_TOP - 0.34, 3.7, 0.03, 0.62, 0.008) }
+    g.cbox(xp + 2.05, y0, SP_TOP + 0.05, 3.9, 2.5, 0.05, 0.02)
+    g.m("dark_hole")
+    for s in [-1.0f64, 1.0] { for i in 0..8u64 { g.box(xp + 2.70 + i.to_f64() * 0.14, y0 + s * 1.327, SP_TOP - 0.34, 0.08, 0.006, 0.44) } }
+    g.m("dark_panel")
+    text(mut g, "SPACEX", 0.20, Txt { w: 1.1 }) { a, b => v3(xp + 1.20 - near * a, y0 + near * 1.327, SP_TOP - 0.44 + b) }
+    g.m("steel_cast")
+    g.cyl(v3(xp + 3.4, y0 + 0.7, SP_TOP + 0.05), v3(xp + 3.4, y0 + 0.7, SP_TOP + 0.45), 0.07, 0.07, 14)
+    // stack of black weights on the deck in front of the stand
+    g.m("stand_drum")
+    for k in 0..5u64 { g.cbox(10.05 + 0.33 * k.to_f64(), y0, SP_TOP + 0.37, 0.27, 1.90, 0.70, 0.02) }
+    g.m("wood_pole")
+    for y in [-0.7f64, 0.7] { g.box(10.71, y0 + y, SP_TOP + 0.012, 1.8, 0.16, 0.024) }
+    // boards between the deck and the beams of the stand
+    for x in [-1.0f64, 1.0] { for i in 0..9u64 { g.box(x * (ST_X - 0.50), y0 - 1.24 + 0.31 * i.to_f64(), (SP_TOP + ST_BASE) / 2.0, 1.30, 0.27, ST_BASE - SP_TOP) } }
+    // lashing chains from the back beam to the deck, planks beside their feet
+    g.m("wood_pole")
+    for i in 0..4u64 { g.box(-9.05 + 0.27 * i.to_f64(), y0, SP_TOP + 0.035, 0.24, 2.60, 0.07) }
+    g.m("seam_rust")
+    let top = v3(-ST_X - 0.03, near * 2.53, ST_BEAM + 0.08)
+    for y in [2.98f64, 4.10] {
+        let foot = v3(-8.42 + 0.25 * (y - 2.98), near * y, SP_TOP + 0.02)
+        let n = 26u64
+        for i in 0..n {
+            let a = top.lerp(foot, i.to_f64() / n.to_f64())
+            let b = top.lerp(foot, (i.to_f64() + 1.25) / n.to_f64())
+            g.beam(a, b, 0.055, 0.020, if i % 2 == 0 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 1.0) })
+        }
+    }
+    g.box(-ST_X + 0.12, near * 2.53, ST_BEAM + 0.14, 0.36, 0.12, 0.05)
+}
+/// Transport stand that carries a ship on its own.
+pub fn build_ship_stand(mut s: Scene) -> i32 {
+    let g = Geo.new("Ship_Stand")
+    for x in [-1.0f64, 1.0] { for y in [-1.0f64, 1.0] { st_leg(mut g, x, y) } }
+    st_beams(mut g)
+    st_ring(mut g)
+    st_clamps(mut g)
+    st_walkway(mut g)
+    st_rails(mut g)
+    st_access(mut g)
+    st_shelter(mut g)
+    st_cabinets(mut g)
+    st_pipes(mut g)
+    let t = Geo.new("Ship_Stand_Transporter")
+    for y in [-SP_Y, SP_Y] { sp_file(mut t, y) }
+    let root = s.one(-1, move g)
+    let tg = s.geo(move t)
+    s.node("Ship_Stand_Transporter", root, tg)
+    root
+}

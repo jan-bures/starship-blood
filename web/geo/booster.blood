@@ -71,8 +71,8 @@ priv fn DomePlate.depth(p: DomePlate, q: V2) -> f64 {
 }
 priv fn booster_dome_plates() -> Vec<DomePlate> {
     [
-        booster_dome_plate(DOME_INNER, 0.28, 0.0, false), booster_dome_plate(DOME_INNER, 0.0, 120.0, false), booster_dome_plate(DOME_INNER, 0.0, 240.0, false),
-        booster_dome_plate(DOME_OUTER, 0.0, 60.0, true), booster_dome_plate(DOME_OUTER, 0.0, 300.0, true), booster_dome_plate(DOME_OUTER, -0.5, 180.0, true)
+        booster_dome_plate(DOME_INNER, 0.28, 180.0, false), booster_dome_plate(DOME_INNER, 0.0, 300.0, false), booster_dome_plate(DOME_INNER, 0.0, 60.0, false),
+        booster_dome_plate(DOME_OUTER, 0.0, 240.0, true), booster_dome_plate(DOME_OUTER, 0.0, 120.0, true), booster_dome_plate(DOME_OUTER, -0.5, 0.0, true)
     ]
 }
 /// The sheet covers the dome down to a band of about a third of a metre over the rim (Flight 16).
@@ -300,14 +300,31 @@ pub fn booster_hull() -> Geo {
     g
 }
 
+/// Cross-section of a stringer that stands `x` proud of the skin.
+priv fn stringer_section(x: f64) -> Vec<V2> {
+    let w = 0.036
+    let c = 0.011
+    [v2(-0.02, -w), v2(x - c, -w), v2(x, -w + c), v2(x, w - c), v2(x - c, w), v2(-0.02, w)]
+}
 /// Common-dome stiffener band around the hull.
 priv fn booster_stiffener_band(mut g: Geo) {
-    for i in 0..112u64 {
-        let a = 360.0 * i.to_f64() / 112.0
+    for i in 0..100u64 {
+        let a = 3.6 * i.to_f64()
         if ((a + 180.0).rem_euclid(360.0) - 180.0).abs() < 4.0 || (a - 180.0).abs() < 9.0 { continue }
         g.m("steel_panel")
-        g.with(radial(BOOSTER_R, a, 47.15)) { h =>
-            h.cbox(0.024, 0.0, 0.0, 0.07, 0.064, 1.16 + (if i % 2 == 1 { 0.06 } else { 0.0 }), 0.014)
+        g.with(radial(BOOSTER_R, a, 0.0)) { h =>
+            let z0 = 46.56
+            let z1 = 47.74 + (if i % 2 == 1 { 0.05 } else { 0.0 })
+            // half width and height at the foot and at the top edge, with a small chamfer
+            let lo = stringer_section(0.075)
+            let mid = stringer_section(0.066)
+            let hi = stringer_section(0.004)
+            for k in 0..5u64 {
+                h.poly([v3(lo[k].x, lo[k].y, z0), v3(lo[k + 1].x, lo[k + 1].y, z0), v3(mid[k + 1].x, mid[k + 1].y, z1 - 0.2), v3(mid[k].x, mid[k].y, z1 - 0.2)])
+                h.poly([v3(mid[k].x, mid[k].y, z1 - 0.2), v3(mid[k + 1].x, mid[k + 1].y, z1 - 0.2), v3(hi[k + 1].x, hi[k + 1].y, z1), v3(hi[k].x, hi[k].y, z1)])
+            }
+            let foot: Vec<V3> = [v3(q.x, q.y, z0) for q in lo]
+            h.poly_rev(foot)
         }
     }
     g.m("steel_cast")
@@ -486,29 +503,65 @@ priv fn booster_access_ring(mut h: Geo, p: [V2], z: f64) -> Vec<u32> {
     [h.v(q.x, q.y, z + booster_sag(q)) for q in p]
 }
 
-/// Splayed exhaust canister under the common-dome band.
-priv fn booster_canister(mut g: Geo, a: f64, k: f64) {
-    g.with(radial(BOOSTER_R, a, 45.8)) { h =>
-        let p0 = v3(0.13, -k * 0.12, 0.42)
-        let p1 = v3(0.30, k * 0.13, -0.44)
-        let u = p1.sub(p0).norm()
-        h.m("steel_smooth")
-        h.cyl(p0, p1, 0.205, 0.205, 32, Cyl { cap1: false })
-        h.sphere(p0.x, p0.y, p0.z, 0.205, 28, 12)
-        h.m("steel_cast")
-        h.cyl(p1.mad(u, -0.05), p1, 0.216, 0.216, 32, Cyl { cap1: false })
+priv fn vent_diamond(k: f64) -> Vec<V2> {
+    [v2(0.47 * k, 0.0), v2(0.2 * k, 0.215 * k), v2(0.0, 0.3 * k), v2(-0.2 * k, 0.215 * k), v2(-0.47 * k, 0.0), v2(-0.2 * k, -0.215 * k), v2(0.0, -0.3 * k), v2(0.2 * k, -0.215 * k)]
+}
+/// Diamond doubler of the vents below the common dome, with its weld line.
+priv fn booster_vent_plate(mut g: Geo, a: f64, z: f64) {
+    g.m("steel_cast")
+    wrap_plate(mut g, vent_diamond(1.03), BOOSTER_R, a, z, 0.0, 0.004)
+    g.m("steel_panel")
+    wrap_plate(mut g, vent_diamond(1.0), BOOSTER_R, a, z, 0.004, 0.009)
+}
+
+/// Vent below the common dome: a plain open pipe that leaves the skin at a shallow angle, pointing aft and to the side (`k` in metres per metre).
+priv fn booster_vent_pipe(mut g: Geo, a: f64, k: f64) {
+    booster_vent_plate(mut g, a, 45.86)
+    g.with(radial(BOOSTER_R, a, 45.86)) { h =>
+        let u = v3(0.6, k, -1.0).norm()
+        let p0 = v3(-0.18, -k * 0.3, 0.3)
+        let p1 = p0.mad(u, 0.96)
+        h.m("steel_tube")
+        h.cyl(p0, p1, 0.222, 0.222, 40, Cyl { cap0: false, cap1: false })
+        // the wall at the cut end, and the inside
         h.with(along(p0, p1, v3(0.0, 0.0, 1.0))) { w =>
+            let l = p0.dist(p1)
+            w.m("steel_bright")
+            w.revolve([v2(0.222, l), v2(0.219, l + 0.003), v2(0.213, l + 0.003), v2(0.21, l)], 40)
             w.m("duct_dark")
-            w.cyl(v3(0.0, 0.0, 0.3), v3(0.0, 0.0, p0.dist(p1) - 0.004), 0.19, 0.197, 28, Cyl { cap0: true, cap1: false })
+            w.revolve([v2(0.21, l), v2(0.21, 0.2), v2(0.0, 0.2)], 40)
         }
-        h.m("duct_dark")
-        h.cyl(p1.mad(u, -0.12), p1.mad(u, -0.02), 0.197, 0.197, 28)
-        h.m("steel_panel")
-        h.cbox(0.03, 0.0, 0.1, 0.08, 0.34, 0.62, 0.02)
+        // weld bead where the pipe meets the skin
         h.m("steel_cast")
-        for z in [0.3f64, -0.1] {
-            h.cbox(0.09, -k * 0.02 + (if z < 0.0 { k * 0.06 } else { -k * 0.06 }), z, 0.2, 0.46, 0.035, 0.008)
+        let ring: Vec<V3> = []
+        for i in 0..=48u64 {
+            let t = 7.5 * i.to_f64() * D2R
+            let e = v3(0.0, 1.0, 0.0)
+            let sx = u.cross(e).norm()
+            let sy = sx.cross(u)
+            let o = p0.mad(sx, 0.225 * t.cos()).mad(sy, 0.225 * t.sin())
+            // run along the pipe to the round skin
+            let q = o
+            for _ in 0..4u64 {
+                let r = hyp(BOOSTER_R + q.x, q.y)
+                q = q.mad(u, (BOOSTER_R + 0.01 - r) / u.x)
+            }
+            ring.push(q)
         }
+        h.tube(ring, 0.012, 6)
+    }
+}
+
+/// The same vent without a pipe: a round opening flush with the skin.
+priv fn booster_vent_flush(mut g: Geo, a: f64) {
+    booster_vent_plate(mut g, a, 45.98)
+    g.with(radial(BOOSTER_R, a, 45.98).mul(ry(90.0))) { h =>
+        h.m("steel_cast")
+        h.revolve([v2(0.232, -0.01), v2(0.232, 0.018), v2(0.224, 0.026), v2(0.196, 0.026), v2(0.188, 0.018)], 44)
+        h.m("steel_tube")
+        h.revolve([v2(0.188, 0.018), v2(0.188, 0.012), v2(0.12, 0.011)], 44)
+        h.m("duct_dark")
+        h.revolve([v2(0.12, 0.0115), v2(0.0, 0.0115)], 44)
     }
 }
 
@@ -540,12 +593,6 @@ priv fn booster_small_hardware(mut g: Geo) {
             for y in [-0.07f64, 0.07] { h.cyl(v3(0.028, y, 0.0), v3(0.031, y, 0.0), 0.018, 0.018, 10) }
         }
     }
-    for a in [142.0f64, 158.0, 202.0, 218.0] {
-        g.with(radial(BOOSTER_R, a, 42.0 + (a.to_u64() % 7).to_f64())) { h =>
-            h.m("dark_panel")
-            h.cbox(0.02, 0.0, 0.0, 0.04, 0.42, 0.42, 0.03)
-        }
-    }
     for i in 0..90u64 {
         let a = 4.0 * i.to_f64() + 2.0
         if (a > 56.0 && a < 65.0) || (a > 295.0 && a < 304.0) || (a > 155.0 && a < 205.0) { continue }
@@ -570,8 +617,8 @@ priv fn booster_small_hardware(mut g: Geo) {
     }
     for k in [-1.0f64, 1.0] {
         g.m("blanket_black")
-        let outline: Vec<V2> = [v2(if k > 0.0 { -p.x } else { p.x }, p.y) for p in [v2(-1.95, -0.75), v2(1.85, -0.75), v2(1.05, 0.74), v2(-1.80, 0.70)]]
-        wrap_plate(mut g, outline, BOOSTER_R, if k > 0.0 { 100.5 } else { 259.5 }, 5.72, 0.0, 0.035, 0.15)
+        let outline: Vec<V2> = [v2(if k > 0.0 { -p.x } else { p.x }, p.y) for p in [v2(-2.95, -0.75), v2(2.95, -0.75), v2(2.15, 0.94), v2(-2.15, 0.94)]]
+        wrap_plate(mut g, outline, BOOSTER_R, if k > 0.0 { 109.5 } else { 250.5 }, 5.72, 0.0, 0.035, 0.15)
     }
 }
 
@@ -587,11 +634,12 @@ pub fn booster_details() -> Geo {
     booster_black_vent(mut g, 0.0, 50.07, 0.31)
     port(mut g, BOOSTER_R, 270.0, 53.6, 0.15, Port { bolts: 12 })
     port(mut g, BOOSTER_R, 90.0, 53.6, 0.15, Port { bolts: 12 })
-    port(mut g, BOOSTER_R, 236.0, 45.6, 0.2, Port { bolts: 14 })
     booster_access(mut g, 323.6)
     booster_access(mut g, 128.0)
-    booster_canister(mut g, 258.0, -1.0)
-    booster_canister(mut g, 281.0, 1.0)
+    booster_vent_flush(mut g, 221.5)
+    booster_vent_flush(mut g, 239.5)
+    booster_vent_pipe(mut g, 258.5, -0.36)
+    booster_vent_pipe(mut g, 278.7, 0.28)
     booster_small_hardware(mut g)
     g
 }
@@ -602,10 +650,14 @@ priv fn booster_chine_xr(z: f64, h: f64, z0: f64, zk: f64, h0: f64, zr: f64, zt:
 priv fn booster_chine_seam(z: f64, z0: f64, pitch: f64) -> bool {
     let f = (z - BOOSTER_AFT) / pitch
     let d = (f - jround(f)).abs() * pitch
-    d < 0.056 || z < z0 + 0.07
+    d < 0.036 || z < z0 + 0.05
 }
+/// The face stands a little proud of the seams; narrow grooves divide every panel into flat strips.
 priv fn booster_chine_off(z: f64, t: f64, z0: f64, pitch: f64, rib: f64) -> f64 {
-    if booster_chine_seam(z, z0, pitch) || t < 0.05 || t > 0.95 { 0.0 } else { 0.012 * ((PI * (z - BOOSTER_AFT) / rib).sin().abs()).pow(0.8) }
+    if booster_chine_seam(z, z0, pitch) || t < 0.06 || t > 0.94 { return 0.0 }
+    let f = (z - BOOSTER_AFT) / rib
+    let d = (f - jround(f)).abs() * rib
+    if d < 0.003 { 0.0 } else if d < 0.016 { 0.0065 * (d / 0.013).min(1.0) } else { 0.0065 + 0.0013 * (2.0 * d / rib).min(1.0) }
 }
 priv fn booster_chine_pt(z: f64, t: f64, sd: f64, h: f64, hw: f64, w: f64, root: f64, z0: f64, zk: f64, h0: f64, zr: f64, zt: f64, pitch: f64, rib: f64) -> V3 {
     let xr = booster_chine_xr(z, h, z0, zk, h0, zr, zt)
@@ -620,30 +672,42 @@ priv fn booster_chine_top(y: f64, t: f64, o: f64, hw: f64, h: f64, root: f64, zr
     v3(root + (h - root) * t + n.x * o, y, zt + (zr - zt) * t + n.y * o)
 }
 
-/// One aerodynamic chine: COPV housing with ribbed faces and a foil-taped ridge.
+/// Measures of one chine: points on its forward slope and on its two faces.
+priv struct ChineAt { h: f64, hw: f64, w: f64, root: f64, z0: f64, zk: f64, h0: f64, zr: f64, zt: f64 }
+priv fn ChineAt.top(p: ChineAt, y: f64, t: f64, o: f64) -> V3 { booster_chine_top(y, t, o, p.hw, p.h, 0.0, p.zr, p.zt) }
+priv fn ChineAt.field(p: ChineAt, y: f64, a: f64, b: f64, o: f64) -> [V3; 4] { [p.top(-y, a, o), p.top(-y, b, o), p.top(y, b, o), p.top(y, a, o)] }
+priv fn ChineAt.face(p: ChineAt, sd: f64, z: f64, t: f64, o: f64) -> V3 {
+    let xr = booster_chine_xr(z, p.h, p.z0, p.zk, p.h0, p.zr, p.zt)
+    let y = sd * p.hw * (1.0 - t * (if z > p.zr { xr / p.h } else { 1.0 }))
+    v3(p.root * (1.0 - t) + xr * t + (p.hw / p.w) * o, y + (sd * p.h / p.w) * o, z)
+}
+
+/// One aerodynamic chine: COPV housing of flat grooved panels with riveted seams.
 priv fn booster_chine(mut g: Geo, az: f64, h: f64, hw: f64, zr: f64, zt: f64) {
     let z0 = BOOSTER_AFT + 0.02
     let zk = z0 + 0.78
     let h0 = h * 0.45
     let pitch = (BOOSTER_TOP - BOOSTER_AFT) / 35.0
-    let rib = pitch / 9.0
+    let rib = pitch / 8.0
     let w = hyp(h, hw)
     let root = -0.075 * (hw / 0.62) * (hw / 0.62)
     g.with(radial(BOOSTER_R, az, 0.0)) { q =>
         let zs: Vec<f64> = [z0, zk, zr, zt]
         let z: f64 = z0
         while z < zt {
-            zs.push(z)
-            z += rib / 5.0
-        }
-        let k = 1u64
-        while BOOSTER_AFT + k.to_f64() * pitch < zt {
-            zs.push(BOOSTER_AFT + k.to_f64() * pitch - 0.055)
-            zs.push(BOOSTER_AFT + k.to_f64() * pitch + 0.055)
-            k += 1
+            // both edges of a groove and the middle of a strip
+            let i = ((z - BOOSTER_AFT) / rib + 0.5).floor()
+            let c = BOOSTER_AFT + i * rib
+            if (i / 8.0 - jround(i / 8.0)).abs() < 0.001 {
+                for d in [-0.052f64, -0.037, 0.037, 0.052] { if c + d > z0 && c + d < zt { zs.push(c + d) } }
+            } else {
+                for d in [-0.014f64, 0.0, 0.014] { if c + d > z0 && c + d < zt { zs.push(c + d) } }
+            }
+            if c + rib / 2.0 < zt { zs.push(c + rib / 2.0) }
+            z += rib
         }
         zs.sort()
-        let ts: [f64; 5] = [0.0, 0.07, 0.5, 0.925, 1.0]
+        let ts: [f64; 6] = [0.0, 0.055, 0.09, 0.91, 0.945, 1.0]
         for sd in [-1.0f64, 1.0] {
             for i in 0..zs.len() - 1 {
                 let a = zs[i]
@@ -651,9 +715,12 @@ priv fn booster_chine(mut g: Geo, az: f64, h: f64, hw: f64, zr: f64, zt: f64) {
                 if b - a < 0.0001 { continue }
                 let sm = booster_chine_seam((a + b) / 2.0, z0, pitch)
                 let bay = ((a - BOOSTER_AFT) / pitch + 0.000001).floor()
-                for t in 0..4u64 {
-                    let tape = sm || t == 0 || t == 3
-                    q.mk(if tape { "chine_tape" } else { "chine_skin" }, 0.93 + 0.12 * (((bay * 31.0 + (if sd > 0.0 { 3.0 } else { 0.0 })).rem_euclid(7.0)) / 7.0))
+                for t in 0..5u64 {
+                    let tape = sm || t == 0 || t == 4
+                    let c = (a + b) / 2.0
+                    // the grooves hold dirt and shadow
+                    let dark = b - a < 0.02 && t > 0 && t < 4 && !(sm && c < z0 + 0.05)
+                    q.mk(if tape { "chine_tape" } else { "chine_skin" }, (if dark { 0.62 } else { 1.0 }) * (0.985 + 0.03 * (((bay * 31.0 + (if sd > 0.0 { 3.0 } else { 0.0 })).rem_euclid(7.0)) / 7.0)))
                     let p0 = booster_chine_pt(a, ts[t], sd, h, hw, w, root, z0, zk, h0, zr, zt, pitch, rib)
                     let p1 = booster_chine_pt(a, ts[t + 1], sd, h, hw, w, root, z0, zk, h0, zr, zt, pitch, rib)
                     let p2 = booster_chine_pt(b, ts[t + 1], sd, h, hw, w, root, z0, zk, h0, zr, zt, pitch, rib)
@@ -669,24 +736,49 @@ priv fn booster_chine(mut g: Geo, az: f64, h: f64, hw: f64, zr: f64, zt: f64) {
         q.shade(1.0)
         q.m("chine_skin")
         q.poly([v3(root, -hw, z0), v3(root, hw, z0), v3(h0, 0.0, z0)])
-        q.m("white_paint")
-        q.poly([booster_chine_top(-hw * 0.97, 0.01, 0.006, hw, h, root, zr, zt), booster_chine_top(0.0, 0.985, 0.006, hw, h, root, zr, zt), booster_chine_top(hw * 0.97, 0.01, 0.006, hw, h, root, zr, zt)])
-        q.m("steel_cast")
-        q.poly([booster_chine_top(-hw * 0.34, 0.09, 0.012, hw, h, root, zr, zt), booster_chine_top(-hw * 0.34, 0.26, 0.012, hw, h, root, zr, zt), booster_chine_top(hw * 0.34, 0.26, 0.012, hw, h, root, zr, zt), booster_chine_top(hw * 0.34, 0.09, 0.012, hw, h, root, zr, zt)])
-        q.m("steel_panel")
-        q.poly([booster_chine_top(-hw * 0.24, 0.115, 0.018, hw, h, root, zr, zt), booster_chine_top(-hw * 0.24, 0.235, 0.018, hw, h, root, zr, zt), booster_chine_top(hw * 0.24, 0.235, 0.018, hw, h, root, zr, zt), booster_chine_top(hw * 0.24, 0.115, 0.018, hw, h, root, zr, zt)])
+        // the slope at the forward end, with a black framed opening and a camera
+        let p = ChineAt { h: h, hw: hw, w: w, root: root, z0: z0, zk: zk, h0: h0, zr: zr, zt: zt }
+        q.poly([p.top(-hw, 0.0, 0.0), p.top(0.0, 1.0, 0.0), p.top(hw, 0.0, 0.0)])
+        q.poly([p.top(-hw, 0.0, 0.0), p.top(hw, 0.0, 0.0), v3(-0.12, hw, zt), v3(-0.12, -hw, zt)])
+        q.m("steel_bright")
+        q.poly(p.field(hw * 0.47, 0.095, 0.3, 0.012))
         q.m("dark_hole")
-        q.poly([booster_chine_top(-0.03, 0.4, 0.012, hw, h, root, zr, zt), booster_chine_top(-0.03, 0.46, 0.012, hw, h, root, zr, zt), booster_chine_top(0.03, 0.46, 0.012, hw, h, root, zr, zt), booster_chine_top(0.03, 0.4, 0.012, hw, h, root, zr, zt)])
+        q.poly(p.field(hw * 0.43, 0.108, 0.287, 0.016))
+        q.m("steel_bright")
+        q.cyl(p.top(0.0, 0.45, 0.0), p.top(0.0, 0.45, 0.03), 0.045, 0.04, 14)
+        q.m("dark_hole")
+        q.cyl(p.top(0.0, 0.45, 0.03), p.top(0.0, 0.45, 0.033), 0.026, 0.026, 12)
+        // thin bright edges
         q.m("chine_tape")
-        q.tube([v3(h0 + 0.004, 0.0, z0), v3(h + 0.004, 0.0, zk), v3(h + 0.004, 0.0, zr - 0.01)], 0.013, 6)
+        q.tube([v3(h0 + 0.002, 0.0, z0), v3(h + 0.002, 0.0, zk), v3(h + 0.002, 0.0, zr)], 0.011, 6)
         for sd in [-1.0f64, 1.0] {
-            q.m("chine_tape")
-            q.box(root + 0.012, sd * (hw + 0.045), (z0 + zt) / 2.0, 0.02, 0.11, zt - z0)
-            q.m("steel_bright")
-            let z: f64 = z0 + 0.1
-            while z < zt {
-                q.cyl(v3(root + 0.02, sd * (hw + 0.055), z), v3(root + 0.032, sd * (hw + 0.055), z), 0.011, 0.01, 6, Cyl { cap0: false })
-                z += 0.23
+            let n = v3(hw / w, sd * h / w, 0.0)
+            // rivets along the foot, the ridge and the seams
+            q.m("steel_cast")
+            let z: f64 = z0 + 0.12
+            while z < zr {
+                if z > zk { q.bolt(p.face(sd, z, 0.972, 0.0), n, 0.0095, 0.006, 5) }
+                q.bolt(p.face(sd, z, 0.026, 0.0), n, 0.0105, 0.007, 5)
+                z += 0.18
+            }
+            let k = 1u64
+            while BOOSTER_AFT + k.to_f64() * pitch < zr {
+                let c = BOOSTER_AFT + k.to_f64() * pitch
+                if c > zk {
+                    for i in 0..12u64 { q.bolt(p.face(sd, c, 0.075 + 0.0773 * i.to_f64(), 0.0), n, 0.0085, 0.005, 5) }
+                }
+                k += 1
+            }
+            // the row of small square holes near the forward end
+            q.m("dark_hole")
+            let zs = BOOSTER_AFT + (((zr + (zt - zr) * 0.4 - BOOSTER_AFT) / rib).floor() + 0.5) * rib
+            // the share of the face per metre at this height
+            let per = h / w / booster_chine_xr(zs, h, z0, zk, h0, zr, zt)
+            for i in 0..5u64 {
+                let a = (0.2 * w + 0.105 * i.to_f64()) * per
+                let b = a + 0.08 * per
+                let c = [p.face(sd, zs - 0.045, a, 0.013), p.face(sd, zs - 0.045, b, 0.013), p.face(sd, zs + 0.045, b, 0.013), p.face(sd, zs + 0.045, a, 0.013)]
+                if sd < 0.0 { q.poly(c) } else { q.poly_rev(c) }
             }
         }
         q.m("aft_black")
@@ -716,7 +808,9 @@ pub fn build_booster(mut s: Scene) -> i32 {
     engine_fit(mut s, root)
     let fi = s.geo(grid_fin())
     for a in [0.0f64, 90.0, 270.0] {
-        s.node("Grid_Fin_${a.to_u64()}", root, fi, radial(BOOSTER_R + 0.12, a, 65.35))
+        let m = radial(BOOSTER_R + 0.12, a, 65.35)
+        let n = s.node("Grid_Fin_${a.to_u64()}", root, fi, m)
+        s.hang(n, Motion { kind: J_TURN, by: J_FIN, c: m.o, axis: m.x })
     }
     root
 }

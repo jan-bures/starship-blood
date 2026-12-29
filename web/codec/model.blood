@@ -1,11 +1,12 @@
 namespace codec
 
 pub const LODS: u64 = 5
-/// One place of a mesh on the part that carries it, as three columns and an origin, with the brightness of its light in the two arrangements. `on`: bits 0 and 1 for the arrangements, then the moving part and the layer.
+/// One place of a mesh on the part that carries it, as three columns and an origin, with the brightness of its light in the two arrangements. `on`: bits 0 and 1 for the arrangements, then the moving part, the layer and, from bit 16, the number of its joint plus one.
 @repr(C) @derive(Copy)
 pub struct Spot { pub m: [f32; 12], pub fa: f32, pub fb: f32, pub on: u32 }
 pub fn Spot.rig(s: Spot) -> u32 { s.on >> 4 & 15 }
-pub fn Spot.layer(s: Spot) -> u32 { s.on >> 8 }
+pub fn Spot.layer(s: Spot) -> u32 { s.on >> 8 & 255 }
+pub fn Spot.way(s: Spot) -> u32 { s.on >> 16 }
 /// Triangles that are drawn together: number of the group that shares a level of detail, kind of shader, count.
 @derive(Copy)
 pub struct Lump { pub group: u32, pub kind: u32, pub n: u32 }

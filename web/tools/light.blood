@@ -4,7 +4,9 @@ namespace tools
 pub struct Obj { pub name: str, pub mesh: Mesh = Mesh {}, pub at: Vec<Place> = [], pub edge: f64 = 0.8, pub high: [u64; 10] = [0; 10] }
 /// Where a copy stands in the two arrangements: a = ship lifted 9.5 m above the booster, b = stages side by side. `fa`, `fb` scale its light; `m` is its place on the moving part `rig`, `layer` the switch that hides it.
 @derive(Copy)
-pub struct Place { pub a: geo.M4, pub b: geo.M4, pub fa: f64 = 1.0, pub fb: f64 = 1.0, pub in_a: bool = true, pub in_b: bool = true, pub m: geo.M4, pub rig: u32, pub layer: u32 }
+pub struct Place { pub a: geo.M4, pub b: geo.M4, pub fa: f64 = 1.0, pub fb: f64 = 1.0, pub in_a: bool = true, pub in_b: bool = true, pub m: geo.M4, pub rig: u32, pub layer: u32, pub way: i32 = -1, pub turned: [geo.M4; 4] = [geo.ID; 4] }
+/// Positions of the controls that count when hidden surfaces are looked for: at rest, halfway, and three times at the end with other directions of fins and engines.
+pub const POSES: [[f64; 5]; 5] = [[0.0; 5], [37.0, 30.0, 15.0, 5.0, 0.0], [74.0, 60.0, 30.0, -7.5, 0.0], [74.0, 60.0, -30.0, 0.0, 7.5], [56.0, 45.0, 0.0, 0.0, -7.5]]
 
 pub const SUN: F3 = F3 { x: 0.7776, y: -0.3142, z: 0.5446 }
 const SUNC: F3 = F3 { x: 14.99, y: 12.487, z: 9.303 }
@@ -41,7 +43,8 @@ pub struct Stage { pub bvh: Bvh = Bvh {}, pub rad: Vec<F3> = [], pub from: Vec<[
 fn Place.m(p: Place, side: bool) -> geo.M4 { if side { p.b } else { p.a } }
 fn Place.on(p: Place, side: bool) -> bool { if side { p.in_b } else { p.in_a } }
 
-pub fn Stage.build(os: [Obj], side: bool) -> Stage {
+/// The arrangement with the parts in one of the POSES; other poses than the first count for the stands only. Without `tree` only the card can look for its triangles, and they stay in their order.
+pub fn Stage.build(os: [Obj], side: bool, pose: u64 = 0, tree: bool = true) -> Stage {
     let tr: Vec<Tr> = []
     let s = Stage { side }
     for oi in 0..os.len() {
@@ -49,7 +52,7 @@ pub fn Stage.build(os: [Obj], side: bool) -> Stage {
         for pi in 0..os[oi].at.len() {
             let pl = os[oi].at[pi]
             if !pl.on(side) { continue }
-            let m = pl.m(side)
+            let m = if pose == 0 { pl.m(side) } else { pl.turned[pose - 1] }
             let turned = m.det() < 0.0
             let w: Vec<F3> = [vf(m.pt(v.p)) for v in os[oi].mesh.v]
             let t = 0u64
@@ -66,7 +69,7 @@ pub fn Stage.build(os: [Obj], side: bool) -> Stage {
             }
         }
     }
-    s.bvh = Bvh.build(tr)
+    s.bvh = if tree { Bvh.build(tr) } else { Bvh { tri: move tr } }
     s
 }
 /// Evenly spread directions about z with a cosine density.
@@ -93,72 +96,13 @@ fn turned_to(n: F3, d: F3) -> F3 { turn(n, frame(n), d) }
 priv fn turn(n: F3, f: Fr, d: F3) -> F3 { f3(f.x.x * d.x + f.y.x * d.y + n.x * d.z, f.x.y * d.x + f.y.y * d.y + n.y * d.z, f.x.z * d.x + f.y.z * d.y + n.z * d.z) }
 
 /// Work lights on the walls below the launch mount (the first four) and under the two stands, as crews use them to light an engine bay: place and strength in candela.
-const LAMPS: [[f32; 4]; 7] = [[-4.04, 7.89, 5.5, 300.0], [-8.74, 1.41, 5.5, 300.0], [4.04, -7.89, 5.5, 300.0], [8.74, -1.41, 5.5, 300.0], [63.6, -31.2, 4.4, 130.0], [60.4, -22.8, 4.4, 130.0], [49.0, 9.4, 3.35, 260.0]]
-priv fn lamps(s: Stage, p: F3, n: F3) -> F3 {
-    let e: f32 = 0.0
-    if s.side || p.z < 24.0 && p.x * p.x + p.y * p.y < 900.0 {
-        for i in 0..7u64 {
-            let l = LAMPS[i]
-            if s.side != (i > 3) { continue }
-            let d = f3(l[0] - p.x, l[1] - p.y, l[2] - p.z)
-            let q = d.dot(d)
-            if q > 676.0 { continue }
-            let r = q.sqrt()
-            let u = d.mul(1.0 / r)
-            let c = n.dot(u)
-            if c <= 0.0 || s.bvh.trace(p, u, 0.0, r, true).t < r { continue }
-            let w = 1.0 - (q / 676.0) * (q / 676.0)
-            e += l[3] * IPI * c * w * w / fmax(q, 0.6)
-        }
-    }
-    f3(e, e * 0.896, e * 0.76)
-}
+pub const LAMPS: [[f32; 4]; 7] = [[-4.04, 7.89, 5.5, 300.0], [-8.74, 1.41, 5.5, 300.0], [4.04, -7.89, 5.5, 300.0], [8.74, -1.41, 5.5, 300.0], [63.6, -31.2, 4.4, 130.0], [60.4, -22.8, 4.4, 130.0], [49.0, 9.4, 5.3, 260.0]]
 /// Ambient radiance and open sky seen from a point; `w` < 0 marks a point inside a solid.
 @derive(Copy)
 pub struct Amb { pub c: F3, pub w: f32 }
-fn gather(s: Stage, e: Env, dirs: [F3], p: F3, n: F3) -> Amb {
-    let f = frame(n)
-    let o = p.mad(n, 0.012)
-    let c = f3(0.0, 0.0, 0.0)
-    let open = 0u32
-    let back = 0u32
-    for q in dirs {
-        let d = turn(n, f, q)
-        let h = s.bvh.trace(o, d, 0.0, 400.0, false)
-        if h.t > 1.0e20 {
-            c = c.add(e.at(d))
-            open += 1
-        } else if h.back { back += 1 } else { c = c.add(s.rad[s.bvh.tri[h.tri.to_u64()].tag.to_u64()]) }
-    }
-    let k = 1.0 / fmax((dirs.len() - back.to_u64()).to_f32(), 1.0)
-    let m = dirs.len().to_f32()
-    if back.to_f32() > 0.35 * m { Amb { c, w: -1.0 } } else { Amb { c: c.mul(k).add(lamps(s, o, n)), w: open.to_f32() / m } }
-}
-/// The same from the three places of a vertex, with the rays shared out between them; places inside a solid do not count.
-priv fn gather3(s: Stage, e: Env, dirs: [F3], q: Pt) -> Amb {
-    let third = dirs.len() / 3
-    let c = f3(0.0, 0.0, 0.0)
-    let w: f32 = 0.0
-    let n: f32 = 0.0
-    for k in 0..3u64 {
-        let a = gather(s, e, dirs[k * third..(k + 1) * third], q.p[k], q.n)
-        if a.w < 0.0 { continue }
-        c = c.add(a.c)
-        w += a.w
-        n += 1.0
-    }
-    if n == 0.0 { Amb { c, w: -1.0 } } else { Amb { c: c.mul(1.0 / n), w: w / n } }
-}
-/// Sunlight that reaches a point, as irradiance.
-priv fn sunlight(s: Stage, p: F3, n: F3) -> f32 {
-    let c = n.dot(SUN)
-    if c <= 0.0 { return 0.0 }
-    if s.bvh.trace(p.mad(n, 0.012), SUN, 0.0, 600.0, true).t > 1.0e20 { c } else { 0.0 }
-}
 /// Where the light of a vertex is looked up: up to three points a little inside the largest triangles round it. The vertex itself often touches or enters another part and would be black.
-@derive(Copy)
-priv struct Pt { p: [F3; 3], n: F3 }
-priv fn places(m: Mesh, at: geo.M4) -> Vec<Pt> {
+/// Four entries for each vertex: the three points and the direction it looks to.
+priv fn places(m: Mesh, at: geo.M4) -> Vec<F3> {
     let nv = m.v.len()
     let best: Vec<[u32; 3]> = Vec.filled(nv, [0xFFFFFFFFu32; 3])
     let size: Vec<[f32; 3]> = Vec.filled(nv, [-1.0f32; 3])
@@ -183,9 +127,11 @@ priv fn places(m: Mesh, at: geo.M4) -> Vec<Pt> {
             }
         }
     }
-    let o: Vec<Pt> = Vec.with_capacity(nv)
+    let o: Vec<F3> = Vec.with_capacity(nv * 4)
+    // the sheet under the tiles gets the light that falls on the tiles
+    let bed = geo.mat_id("tile_bed")
     for v in 0..nv {
-        let q = Pt { p: [w[v]; 3], n: vf(at.dir(m.v[v].n).norm()) }
+        let q: [F3; 3] = [w[v]; 3]
         for k in 0..3u64 {
             // missing ones repeat the first
             let t = if best[v][k] != 0xFFFFFFFF { best[v][k] } else { best[v][0] }
@@ -193,44 +139,15 @@ priv fn places(m: Mesh, at: geo.M4) -> Vec<Pt> {
             let c = f3(0.0, 0.0, 0.0)
             for e in 0..3u64 { c = c.add(w[m.i[t.to_u64() * 3 + e].to_u64()]) }
             let d = c.mul(0.333333).sub(w[v])
-            q.p[k] = w[v].mad(d, fmin(0.3, 0.5 / fmax(d.dot(d).sqrt(), 0.001)))
+            q[k] = w[v].mad(d, fmin(0.3, 0.5 / fmax(d.dot(d).sqrt(), 0.001)))
         }
-        o.push(q)
+        let n = vf(at.dir(m.v[v].n).norm())
+        for x in q { o.push(if m.v[v].m == bed { x.mad(n, 0.035) } else { x }) }
+        o.push(n)
     }
     o
 }
 
-/// Light of every vertex of an object in one arrangement; copies are averaged and get a factor of their own.
-priv fn bake_obj(s: Stage, e: Env, dirs: [F3], o: Obj) -> Vec<Amb> needs { std.tasks.Tasks } {
-    let nv = o.mesh.v.len()
-    if o.plant() { return Vec.filled(nv, Amb { c: f3(0.42, 0.46, 0.52), w: 0.8 }) }
-    let sum: Vec<Amb> = Vec.filled(nv, Amb { c: f3(0.0, 0.0, 0.0), w: 0.0 })
-    let use: Vec<u64> = [i for i in 0..o.at.len() if o.at[i].on(s.side)]
-    let step = std.num.max(1, use.len() / 4)
-    let k = 0u64
-    let cnt = 0u64
-    while k < use.len() {
-        let m = o.at[use[k]].m(s.side)
-        let pts = places(o.mesh, m)
-        let r: Vec<Amb> = std.tasks.par_map_dynamic(pts, 512) { q => gather3(s, e, dirs, q) }
-        for i in 0..nv {
-            let a = r[i]
-            let b = sum[i]
-            sum[i] = Amb { c: b.c.add(a.c), w: if a.w < 0.0 || b.w < 0.0 { -1.0 } else { b.w + a.w } }
-        }
-        cnt += 1
-        k += step
-    }
-    if cnt > 1 {
-        let f: f32 = 1.0 / cnt.to_f32()
-        for a in mut sum {
-            a.c = a.c.mul(f)
-            if a.w > 0.0 { a.w = a.w * f }
-        }
-    }
-    heal(o.mesh, mut sum)
-    sum
-}
 /// Points inside a solid take the light of their neighbours; one round of smoothing follows.
 priv fn heal(m: Mesh, mut a: Vec<Amb>) {
     let n = a.len()
@@ -266,60 +183,90 @@ priv fn heal(m: Mesh, mut a: Vec<Amb>) {
 }
 
 /// Sunlight on every triangle as radiance before reflection; the stage starts to give off the first bounce.
-fn sun_up(mut s: Stage, os: [Obj]) -> Vec<F3> needs { std.tasks.Tasks } {
-    let sun: Vec<f32> = std.tasks.par_map_dynamic(s.bvh.tri, 1024) { t =>
-        let n = t.e1.cross(t.e2).norm()
-        let k: f32 = 0.33333
-        (sunlight(s, t.a.mad(t.e1, 0.1).mad(t.e2, 0.1), n) + sunlight(s, t.a.mad(t.e1, 0.8).mad(t.e2, 0.1), n) + sunlight(s, t.a.mad(t.e1, 0.1).mad(t.e2, 0.8), n)) * k
+fn sun_up(mut c: Card, l: Lit, mut s: Stage, os: [Obj]) -> Vec<F3> needs { std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let r = c.sun(l, s.side)?
+    let dir: Vec<F3> = Vec.with_capacity(r.len())
+    for i in 0..r.len() {
+        let o = os[s.from[i][0].to_u64()]
+        let al = albedo(o.mesh.v[o.mesh.i[s.from[i][1].to_u64()].to_u64()])
+        let d = SUNC.mul(r[i].a * IPI)
+        let e = r[i].b
+        dir.push(d)
+        s.rad[i] = f3((d.x + e) * al.x, (d.y + e * 0.896) * al.y, (d.z + e * 0.76) * al.z)
     }
-    let dir: Vec<F3> = Vec.filled(s.rad.len(), f3(0.0, 0.0, 0.0))
-    for i in 0..s.bvh.tri.len() {
-        let g = s.bvh.tri[i].tag.to_u64()
-        dir[g] = SUNC.mul(sun[i] * IPI)
-        let o = os[s.from[g][0].to_u64()].mesh.i[s.from[g][1].to_u64()].to_u64()
-        let al = albedo(os[s.from[g][0].to_u64()].mesh.v[o])
-        let q = dir[g]
-        if s.side {
-            let t = s.bvh.tri[i]
-            let n = t.e1.cross(t.e2).norm()
-            q = q.add(lamps(s, t.a.mad(t.e1, 0.333).mad(t.e2, 0.333).mad(n, 0.012), n))
-        }
-        s.rad[g] = f3(q.x * al.x, q.y * al.y, q.z * al.z)
-    }
+    c.fill_points(l.gives, s.rad)?
     dir
 }
 /// Two bounces: the open sky first, then the light that surfaces pass on, with more rays in the last round.
-pub fn bake(mut os: Vec<Obj>, e: Env, side: bool, rays: [u64]) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+pub fn bake(mut c: Card, mut os: Vec<Obj>, side: bool, rays: [u64]) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
     let t0 = std.sys.Clock.now()
-    let s = Stage.build(os, side)
-    say("  ${s.rad.len()} triangles in the tracer, ${(std.sys.Clock.now() - t0) / 1000000} ms")
-    let dir = sun_up(mut s, os)
-    say("  sun ${(std.sys.Clock.now() - t0) / 1000000} ms")
+    let s = Stage.build(os, side, 0, false)
+    let l = c.load(s)?
+    say("  ${s.rad.len()} triangles in the tracer, ${ms_since(t0)} ms")
+    let dir = sun_up(mut c, l, mut s, os)?
+    say("  sun ${ms_since(t0)} ms")
+    // of many copies up to four are looked at; the light is their mean
+    let ask: Vec<[u64; 2]> = []
+    for i in 0..os.len() {
+        if os[i].plant() { continue }
+        let use: Vec<u64> = [k for k in 0..os[i].at.len() if os[i].at[k].on(side)]
+        let step = std.num.max(1, use.len() / 4)
+        let k = 0u64
+        while k < use.len() {
+            ask.push([i, use[k]])
+            k += step
+        }
+    }
+    let at: Vec<Vec<F3>> = std.tasks.par_map_dynamic(ask, 1) { q => places(os[q[0]].mesh, os[q[0]].at[q[1]].m(side)) }
+    say("  places ${ms_since(t0)} ms")
     let light: Vec<Vec<Amb>> = []
     for r in rays {
         // every third of the list covers the whole half sphere
         let even = cosdirs(r - r % 3)
         let dirs: Vec<F3> = []
         for k in 0..3u64 { for i in 0..even.len() / 3 { dirs.push(even[i * 3 + k]) } }
-        light.clear()
-        for o in os { light.push(bake_obj(s, e, dirs, o)) }
+        let sum: Vec<Vec<Amb>> = [Vec.filled(o.mesh.v.len(), if o.plant() { Amb { c: f3(0.42, 0.46, 0.52), w: 0.8 } } else { Amb { c: f3(0.0, 0.0, 0.0), w: 0.0 } }) for o in os]
+        let cnt: Vec<u64> = Vec.filled(os.len(), 0u64)
+        for k in 0..ask.len() {
+            let i = ask[k][0]
+            let g = c.light(l, side, at[k], 3, dirs)?
+            for v in 0..g.len() {
+                let (a, b) = (g[v], sum[i][v])
+                sum[i][v] = Amb { c: b.c.add(a.c), w: if a.w < 0.0 || b.w < 0.0 { -1.0 } else { b.w + a.w } }
+            }
+            cnt[i] += 1
+        }
+        let all: Vec<u64> = [i for i in 0..os.len()]
+        light = std.tasks.par_map_dynamic(all, 1) { i =>
+            let a = sum[i].clone()
+            if cnt[i] > 1 {
+                let f: f32 = 1.0 / cnt[i].to_f32()
+                for x in mut a {
+                    x.c = x.c.mul(f)
+                    if x.w > 0.0 { x.w = x.w * f }
+                }
+            }
+            if cnt[i] > 0 { heal(os[i].mesh, mut a) }
+            a
+        }
         for i in 0..s.rad.len() {
             let oi = s.from[i][0].to_u64()
             let t = s.from[i][1].to_u64()
-            let c = f3(0.0, 0.0, 0.0)
+            let e = f3(0.0, 0.0, 0.0)
             let q = f3(0.0, 0.0, 0.0)
             for k in 0..3u64 {
                 let v = os[oi].mesh.i[t + k].to_u64()
                 let a = light[oi][v].c.add(dir[i])
                 let al = albedo(os[oi].mesh.v[v])
-                c = c.add(f3(a.x * al.x, a.y * al.y, a.z * al.z))
-                let em = vf(geo.MATS[os[oi].mesh.v[v].m.to_u64()].emit)
-                q = q.add(em)
+                e = e.add(f3(a.x * al.x, a.y * al.y, a.z * al.z))
+                q = q.add(vf(geo.MATS[os[oi].mesh.v[v].m.to_u64()].emit))
             }
-            s.rad[i] = c.mul(0.33333).add(q.mul(0.33333))
+            s.rad[i] = e.mul(0.33333).add(q.mul(0.33333))
         }
-        say("  $r rays: ${(std.sys.Clock.now() - t0) / 1000000} ms")
+        c.fill_points(l.gives, s.rad)?
+        say("  $r rays: ${ms_since(t0)} ms")
     }
+    c.unload(l)
     for oi in 0..os.len() {
         for i in 0..os[oi].mesh.v.len() {
             let a = light[oi][i]
@@ -331,63 +278,23 @@ pub fn bake(mut os: Vec<Obj>, e: Env, side: bool, rays: [u64]) needs { std.tasks
 
 /// Which sides of the triangles of a stage can be seen from outside, with some tolerance for what is seen through others: bit 0 the front, bit 1 the back.
 /// `need` holds the sides to look for, by the number of the triangle in the stage.
-pub fn seen(s: Stage, need: [u8]) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Stdio } {
-    let n = s.bvh.tri.len()
+pub fn seen(mut c: Card, s: Stage, need: [u8]) -> Vec<u8> needs { std.sys.Stdio, std.Unsafe, vk.Sys, vk.Call, Lay } fails { vk.Error } {
+    let l = c.load(s)?
     let dirs = cosdirs(22)
-    let all: Vec<u32> = [i.to_u32() for i in 0..n if need[s.bvh.tri[i].tag.to_u64()] != 0]
-    let first: Vec<u8> = std.tasks.par_map_dynamic(all, 512) { i => look_out(s, i.to_u64(), dirs, need[s.bvh.tri[i.to_u64()].tag.to_u64()], 0, []) }
-    let code: Vec<u8> = Vec.filled(n, 0u8)
-    for i in 0..all.len() { code[all[i].to_u64()] = first[i] }
-    // what sees a place that sees the sky, then what sees a small face that can be seen
-    for round in 1..3u64 {
-        let left: Vec<u32> = [i for i in all if need[s.bvh.tri[i.to_u64()].tag.to_u64()] & (3 ^ code[i.to_u64()]) != 0]
-        let r: Vec<u8> = std.tasks.par_map_dynamic(left, 128) { i => look_out(s, i.to_u64(), dirs, need[s.bvh.tri[i.to_u64()].tag.to_u64()] & (3 ^ code[i.to_u64()]), round, code) }
-        for i in 0..left.len() { code[left[i].to_u64()] |= r[i] }
-        say("    round $round: ${left.len()} triangles left")
-    }
-    let o: Vec<u8> = Vec.filled(n, 0u8)
-    for i in 0..n { o[s.bvh.tri[i].tag.to_u64()] = code[i] }
-    o
-}
-/// Places on a triangle from which it looks out: its middle, the middles of its sides and its corners.
-const SPOTS: [[f32; 2]; 9] = [[0.333, 0.333], [0.48, 0.04], [0.04, 0.48], [0.48, 0.48], [0.05, 0.05], [0.9, 0.05], [0.05, 0.9], [0.2, 0.2], [0.6, 0.2]]
-/// The sides in `ask` from which the triangle sees something open.
-priv fn look_out(s: Stage, i: u64, dirs: [F3], ask: u8, round: u64, known: [u8]) -> u8 {
-    let t = s.bvh.tri[i]
-    let r = 0u8
-    for side in 0..2u32 {
-        let bit: u8 = if side == 0 { 1 } else { 2 }
-        if ask & bit == 0 { continue }
-        let n = t.e1.cross(t.e2).norm().mul(if side == 0 { 1.0 } else { -1.0 })
-        let f = frame(n)
-        for at in SPOTS {
-            let p = t.a.mad(t.e1, at[0]).mad(t.e2, at[1]).mad(n, 0.0015)
-            for q in dirs {
-                let d = turn(n, f, q)
-                let h = s.bvh.trace(p, d, 0.0, 300.0, false)
-                if round == 0 {
-                    if h.t > 1.0e20 { r |= bit }
-                } else if h.t > 0.12 && h.t < 1.0e20 {
-                    let g = s.bvh.tri[h.tri.to_u64()]
-                    let hb: u8 = if h.back { 2 } else { 1 }
-                    if known[h.tri.to_u64()] & hb != 0 {
-                        let size = g.e1.dot(g.e1) + g.e2.dot(g.e2)
-                        if size < 4.0 { r |= bit } else if round == 1 {
-                            // a large face may be open somewhere else: look from the very place that was hit
-                            let m = g.e1.cross(g.e2).norm().mul(if h.back { -1.0 } else { 1.0 })
-                            let x = p.mad(d, h.t).mad(m, 0.004)
-                            let e = frame(m)
-                            for j in 0..6u64 { if s.bvh.trace(x, turn(m, e, dirs[j * 3 + 1]), 0.0, 300.0, true).t > 1.0e20 {
-                                r |= bit
-                                break
-                            } }
-                        }
-                    }
-                }
-                if r & bit != 0 { break }
-            }
-            if r & bit != 0 { break }
+    let code: Vec<u8> = Vec.filled(need.len(), 0u8)
+    // what sees the sky, what sees a place that sees the sky, then what sees a small face that can be seen
+    for round in 0..3u64 {
+        let left = 0u64
+        let ask: Vec<u32> = Vec.with_capacity(need.len())
+        for i in 0..need.len() {
+            let a = need[i] & (3 ^ code[i])
+            if a != 0 { left += 1 }
+            ask.push((code[i] | a << 2).to_u32())
         }
+        let r = c.look(l, dirs, round, ask)?
+        for i in 0..r.len() { code[i] |= r[i].to_u8() }
+        if round > 0 { say("    round $round: $left triangles left") }
     }
-    r
+    c.unload(l)
+    code
 }

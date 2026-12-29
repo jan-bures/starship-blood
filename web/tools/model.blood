@@ -85,6 +85,35 @@ priv fn model_mesh(g: geo.Geo) -> Vec<u8> {
     } }
     o
 }
+priv fn joint_v(a: geo.V3) -> str { "[${a.x},${a.y},${a.z}]" }
+/// The joints of the flaps for the film, as JSON: how every piece of the ship that moves with them follows.
+pub fn model_joints() -> Vec<str> {
+    let s = geo.Scene {}
+    let _ = geo.build_ship(mut s, false)
+    let o: Vec<str> = []
+    for n in s.nodes {
+        if n.way < 0 || s.ways[n.way.to_u64()].by == geo.J_ENG { continue }
+        let w = s.ways[n.way.to_u64()]
+        o.push("\"${n.name}\": { \"kind\": ${w.kind}, \"by\": ${w.by}, \"solve\": ${w.solve}, \"from\": ${w.from}, \"to\": ${w.to}, \"long\": ${w.long}, \"e\": [${w.e.x},${w.e.y}], \"c\": ${joint_v(w.c)}, \"axis\": ${joint_v(w.axis)}, \"side\": ${joint_v(w.side)}, \"pt\": [${joint_v(w.pt[0])},${joint_v(w.pt[1])},${joint_v(w.pt[2])},${joint_v(w.pt[3])}] }")
+    }
+    o
+}
+/// Poses of all these pieces at a few angles, to check the film's own arithmetic against.
+pub fn model_poses() -> Vec<str> {
+    let s = geo.Scene {}
+    let _ = geo.build_ship(mut s, false)
+    let o: Vec<str> = []
+    for v in [geo.v2(0.0, 0.0), geo.v2(12.5, 3.0), geo.v2(34.0, 56.0), geo.v2(74.0, 60.0), geo.v2(-4.0, -4.0)] {
+        for n in s.nodes {
+            if n.way < 0 || s.ways[n.way.to_u64()].by == geo.J_ENG { continue }
+            let w = s.ways[n.way.to_u64()]
+            let a: [f64; 5] = [v.x, v.y, 0.0, 0.0, 0.0]
+            let m = if w.kind == geo.J_LINK { w.frame(a) } else { w.pose(a) }
+            o.push("{ \"n\": \"${n.name}\", \"v\": [${v.x},${v.y}], \"m\": [${joint_v(m.x)},${joint_v(m.y)},${joint_v(m.z)},${joint_v(m.o)}] }")
+        }
+    }
+    o
+}
 /// The model file for the film.
 pub fn model_file() -> Vec<u8> needs { std.tasks.Tasks } {
     let ids: Vec<u64> = [i for i in 0..MODEL_TREES.len()]
